@@ -1,0 +1,4 @@
+numpy==2.5.4
+opencv_python==4.13.0.92
+PyQt5==5.15.11
+pyqt5_sip==12.18.0

@@ -4,6 +4,10 @@ from uuid import UUID
 
 from fastapi.testclient import TestClient
 
+from backend.config.settings import Settings
+from backend.main import create_app
+from backend.services.kit_service import KitService
+
 
 def test_health_envelope_and_request_id(client: TestClient) -> None:
     response = client.get("/api/v1/health")
@@ -54,3 +58,24 @@ def test_openapi_only_lists_implemented_endpoints(client: TestClient) -> None:
         "/api/v1/kits/{kit_id}/standard-image",
         "/api/v1/files/{file_id}",
     }
+
+
+def test_unexpected_error_hides_exception_details(
+    settings: Settings, monkeypatch
+) -> None:
+    def boom(self, **kwargs):
+        raise RuntimeError("C:\\secret\\path\\should-not-leak")
+
+    monkeypatch.setattr(KitService, "list", boom)
+    app = create_app(settings)
+
+    with TestClient(app, raise_server_exceptions=False) as test_client:
+        response = test_client.get("/api/v1/kits")
+
+    assert response.status_code == 500
+    error = response.json()["error"]
+    assert error["code"] == "internal_error"
+    assert error["message"] == "服务器内部错误"
+    assert error["request_id"]
+    assert "secret" not in response.text
+    assert "Traceback" not in response.text

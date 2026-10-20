@@ -12,7 +12,7 @@
 - 套件图片列表、按 `file_id` 访问文件
 - 本地 JSON + 目录持久化、原子写入、上传失败回滚
 - 删除套件时清理图片目录与文件登记
-- pytest 测试：37 个用例
+- pytest 测试：38 个用例
 
 ### 新增/修改文件
 
@@ -63,7 +63,7 @@
 .\.venv\Scripts\python.exe -m pytest backend\tests -q
 ```
 
-结果：`37 passed, 1 warning in 0.92s`。唯一 warning 为 FastAPI/Starlette TestClient 对 `httpx` 的弃用提示，不影响用例结果。
+结果：`38 passed, 1 warning in 1.00s`。唯一 warning 为 FastAPI/Starlette TestClient 对 `httpx` 的弃用提示，不影响用例结果。其中包含未预期异常用例：响应为 `500 internal_error`，不泄露堆栈和本机路径。
 
 2. 真实进程启动：
 

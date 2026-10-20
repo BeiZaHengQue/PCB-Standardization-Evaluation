@@ -11,7 +11,7 @@
 - [x] 图片列表、按 `file_id` 访问
 - [x] 本地 JSON + 目录持久化、原子写、上传回滚
 - [x] 删除套件清理图片和文件登记
-- [x] pytest：37 个用例通过
+- [x] pytest：38 个用例通过
 - [x] 真实 uvicorn 进程 health 验证
 - [x] README / 架构 / API 口径 / 开发记录
 

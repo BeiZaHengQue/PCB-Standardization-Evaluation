@@ -14,6 +14,9 @@ venv/
 .vscode/
 *.swp
 
+# Claude Code local settings
+.claude/
+
 # Runtime data (legacy PyQt data/ and new app data)
 #data/
 

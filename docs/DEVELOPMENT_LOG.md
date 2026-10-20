@@ -1,5 +1,81 @@
 # 开发记录
 
+## 2026-10-20：拼接任务 API 与标准图闭环
+
+### 本次完成
+
+- `backend/services/job_service.py`
+  - `ThreadPoolExecutor(max_workers=1)` 串行执行拼接，避免与相机抓帧线程抢 CPU
+  - 任务持久化、进度/阶段更新、成功结果落盘、失败原因与诊断图返回
+  - 成功拼接图写入套件图片目录、登记文件、追加 `images.json`（`kind=standard_stitched`）
+  - 可选 `set_as_standard`；切换失败只加 warning，不丢弃已生成拼接图
+  - `from-stitch` 核对“本套件 + 成功拼接任务”，拒绝任意图片冒充拼接结果
+  - 启动扫描遗留任务，`queued/running` 统一改为 `failed`（`job_interrupted`）
+- `backend/storage/job_store.py`
+  - 每任务一个 JSON：`data/jobs/{job_id}.json`，原子写
+  - 损坏任务文件跳过并记日志，不阻塞服务启动
+- `backend/schemas/job.py`：创建、查询、结果、错误、from-stitch 模型
+- `backend/api/v1/jobs.py`、`backend/api/v1/stitching.py`
+- `Container` 增加 `job_store`/`job_service`；lifespan 退出时先关闭任务执行器
+- 新增稳定错误码：`job_not_found`（404）、`job_interrupted`、`stitching_insufficient_images`（422）、`stitching_failed`（任务状态）、`image_quality_rejected`（422）
+
+### 设计原因
+
+1. 拼接是 CPU 长任务，放线程池而不是 HTTP 请求线程，接口用 `202 + job_id` 立即返回。
+2. 默认只开 1 个工作线程：相机抓帧线程需要持续运行，多个拼接并发会拖垮预览和拍摄。
+3. 任务先持久化再提交执行器，保证前端拿到 `job_id` 后一定能查到；执行器不可用时任务写入失败状态。
+4. 失败不生成拼接图，只在 `error.details` 返回原因、数值指标和诊断图，避免前端误用半成品。
+5. `from-stitch` 不信任调用方传入的任意 `image_id`，必须能反查到本套件的成功任务；这是防止“随便上传一张图当拼接结果”的边界。
+6. 服务重启不尝试恢复拼接：线程和 OpenCV 状态已丢失，恢复半成品风险高于重新提交，因此统一标记 `job_interrupted`。
+7. `score` 继续返回 `null`，不因任务化而编造质量分。
+
+### 实际执行的验证
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests/test_stitching_jobs.py -q
+```
+
+结果：`7 passed, 1 warning in 2.53s`。
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+结果：`66 passed, 1 warning in 7.56s`。warning 仍是 TestClient 对 `httpx` 的弃用提示。
+
+测试覆盖：
+- 假相机连续采集 4 张蛇形重叠切片 → 拼接成功 → 文件/诊断图可访问 → `from-stitch` 切换标准图
+- `set_as_standard=true` 自动切换标准图
+- 空白帧导致 `blur` 失败，错误详情包含质量指标和诊断图
+- 少于 2 帧、重复 ID、非 UUID、缺失 ID、未知套件、未知字段的 422/404
+- `from-stitch` 拒绝非拼接图片
+- 二次调用 `from-stitch` 幂等、`auto_annotate=false` 无 warning
+- `queued`/`running` 任务重启后变为 `job_interrupted`
+- 未知任务、非法任务 UUID 的稳定错误
+
+### 未执行/未验证
+
+- 未用真实电子显微镜 + 真实 PCB 多帧走完整“拍摄 → 拼接任务 → 标准图”链路；本次使用假相机和合成 PCB。
+- 未测试高分辨率多帧（如 4K × 10 张）的耗时、内存峰值和前端轮询体验。
+- 未测试多个任务排队、服务退出时仍在运行的任务、磁盘写满等异常。
+- 未实现任务取消、队列上限、历史任务清理。
+- 未做前端实际联调；任务结构和新增错误码需前端确认。
+
+### 已知问题与风险
+
+- 任务队列无上限：短时间提交大量任务会占用内存和磁盘，后续需要限制或拒绝。
+- 任务 JSON 永久保留，尚无清理策略。
+- 单进程内存状态：多 worker 部署会让任务文件锁失效，且执行器不共享；当前只支持单进程 uvicorn。
+- `from-stitch` 只验证任务来源，不重新验证图片内容；若拼接图文件后来被外部篡改，不会再次检查。
+- 拼接图质量门槛基于合成图，真实 PCB 仍需复调阈值。
+
+### 下一步
+
+1. 真实显微镜多帧拍摄验证与阈值复调。
+2. 单帧删除接口与前端拍摄引导。
+3. `system/capabilities`、BOM 上传/解析（无法提取位号返回 422）。
+4. 模型就绪后再做自动标注，不提前造框。
+
 ## 2026-10-20：相机采集与预览接口
 
 ### 本次完成

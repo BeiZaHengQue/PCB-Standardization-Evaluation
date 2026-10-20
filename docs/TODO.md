@@ -33,10 +33,19 @@
 - [x] 真实 index 0 验证：1280×720 打开、预览、拍摄、文件访问、关闭均成功
 - [x] 相机测试 11 个用例，全量 59 passed
 
+## 已完成（2026-10-20，拼接任务闭环）
+
+- [x] 异步拼接任务：持久化到 `data/jobs/{job_id}.json`、单工作线程、进度/阶段更新
+- [x] `POST /kits/{kit_id}/stitching-jobs`（202）、`GET /stitching-jobs/{job_id}`、`GET /jobs/{job_id}`
+- [x] 拼接结果落盘、文件登记、追加套件图片列表（`standard_stitched`）
+- [x] 失败原因、质量指标与诊断图 URL 通过任务 `error.details` 返回
+- [x] 重启时遗留 `queued/running` 任务标记 `failed`，错误码 `job_interrupted`
+- [x] `POST /kits/{kit_id}/standard-image/from-stitch`，只接受本套件成功拼接图
+- [x] 拼接任务与 from-stitch 测试 7 个用例，全量 66 passed
+
 ## P0 剩余（建议顺序）
 
 - [ ] `GET /api/v1/system/capabilities`：真实探测 Python、torch、CUDA、摄像头、各检查模块状态，不硬编码
-- [ ] `GET /api/v1/jobs/{job_id}` 与任务持久化：重启后把遗留 `queued/running` 置失败，错误码 `job_interrupted`（需前端确认）
 - [ ] BOM 上传/解析/读取：
   - [ ] CSV，编码 `utf-8-sig`/`gb18030` 回退，逗号/制表符分隔
   - [ ] 列识别失败返回 `422 bom_columns_unrecognized`
@@ -61,9 +70,10 @@
 - [x] 实时预览接口 `GET /camera/sessions/{id}/preview`（JPEG 快照，需前端同步）
 - [x] 多帧保存（保留原帧）
 - [ ] 每帧删除接口（主契约提到，尚未实现）
-- [ ] 拼接任务持久化、查询、进度、失败原因落到 API
-- [ ] 把拼接图设为标准图 `POST /kits/{id}/standard-image/from-stitch`
-- [ ] 前端同步：预览接口、`camera_session_not_found`/`camera_session_closed`、`camera_capture` kind、会话响应新增字段
+- [x] 拼接任务持久化、查询、进度、失败原因落到 API
+- [x] 把拼接图设为标准图 `POST /kits/{id}/standard-image/from-stitch`
+- [ ] 前端同步：预览接口、`camera_session_not_found`/`camera_session_closed`、`camera_capture`/`standard_stitched` kind、会话响应新增字段、拼接任务与 from-stitch 结构
+- [ ] 任务取消接口与并发/优先级配置（当前单工作线程，无取消）
 - [ ] 真实电子显微镜校准：分辨率、视野、重叠比例、曝光/对焦锁定能力
 - [ ] 前端拍摄引导：相邻拍摄方向、重叠提示、补拍循环
 - [ ] 用真实 PCB 多帧验证拼接成功率，复调阈值

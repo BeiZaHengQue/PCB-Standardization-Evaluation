@@ -5,9 +5,11 @@ from dataclasses import dataclass
 from backend.config.settings import Settings
 from backend.services.camera_service import CameraService
 from backend.services.image_service import ImageService
+from backend.services.job_service import JobService
 from backend.services.kit_service import KitService
 from backend.storage.camera_store import CameraStore
 from backend.storage.file_registry import FileRegistry
+from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
 from backend.vision.camera import CameraBackend
 
@@ -21,6 +23,8 @@ class Container:
     image_service: ImageService
     camera_store: CameraStore
     camera_service: CameraService
+    job_store: JobStore
+    job_service: JobService
 
     @classmethod
     def create(
@@ -36,6 +40,16 @@ class Container:
         camera_service = CameraService(
             settings, registry, camera_store, backend=camera_backend
         )
+        job_store = JobStore(settings)
+        job_service = JobService(
+            settings,
+            job_store,
+            kit_store,
+            kit_service,
+            image_service,
+            camera_service,
+            registry,
+        )
         return cls(
             settings=settings,
             registry=registry,
@@ -44,4 +58,6 @@ class Container:
             image_service=image_service,
             camera_store=camera_store,
             camera_service=camera_service,
+            job_store=job_store,
+            job_service=job_service,
         )

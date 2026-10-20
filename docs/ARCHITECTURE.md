@@ -45,6 +45,10 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/services/camera_service.py` | 采集会话、后台抓帧线程、单帧保存、预览、关闭与重启恢复 |
 | `backend/storage/camera_store.py` | 会话 JSON、采集帧 JPEG 的原子落盘 |
 | `backend/api/v1/camera.py` | 相机设备、会话、拍摄、帧列表、预览、关闭路由 |
+| `backend/services/job_service.py` | 单工作线程任务执行、拼接结果落盘、进度持久化、重启中断恢复 |
+| `backend/storage/job_store.py` | `data/jobs/{job_id}.json` 的原子读写 |
+| `backend/api/v1/jobs.py` | 通用任务查询 |
+| `backend/api/v1/stitching.py` | 创建/查询拼接任务、把拼接图设为标准图 |
 
 ## 请求生命周期
 
@@ -54,7 +58,8 @@ vision/     纯图像算法（独立于 Web 与存储）
 4. 成功响应显式构造 `SingleResponse` / `ListResponse`，包含 `data`、可选 `meta`、`request_id`。
 5. 业务错误抛 `AppError(status, code, message, details)`；异常处理器输出契约错误结构。
 6. 未预期异常写日志（含堆栈），对外只返回 `internal_error`，不暴露绝对路径或环境变量。
-7. FastAPI lifespan 在进程退出时调用 `camera_service.close_all()`，释放所有相机句柄。
+7. FastAPI lifespan 在进程退出时先关闭任务执行器，再调用 `camera_service.close_all()` 释放所有相机句柄。
+8. 拼接任务由进程内 `ThreadPoolExecutor` 串行执行；HTTP 请求只创建/查询任务，不阻塞等待算法完成。
 
 ## 存储
 
@@ -66,6 +71,7 @@ data/kits/{kit_id}/images/*.png|jpg 原图，文件名为后端生成的 file_id
 data/file_registry.json             file_id → 相对路径/类型/套件
 data/camera/sessions/{session_id}/session.json   会话状态与帧元数据
 data/camera/sessions/{session_id}/captures/*.jpg 相机原始帧（逐帧独立保存）
+data/jobs/{job_id}.json                          任务状态、进度、结果/错误
 ```
 
 - `kit_id` 必须是 UUID，解析后再拼接路径，防止目录穿越。
@@ -119,6 +125,19 @@ data/camera/sessions/{session_id}/captures/*.jpg 相机原始帧（逐帧独立�
 - 融合使用距离变换羽化权重，不生成假质量分；`score` 为 `null`。
 - 任一对相邻帧失败则整体失败，保留诊断图、匹配数、内点数、重叠率、重投影误差和明确失败原因。
 
+## 拼接任务
+
+- HTTP 层只做参数校验和任务创建；实际拼接在 `ThreadPoolExecutor(max_workers=job_worker_count)` 中执行，默认 1 个工作线程，避免与相机抓帧线程争抢 CPU。
+- 创建任务时先校验套件、`capture_ids` 数量/重复/归属和采集帧文件存在，再写 `data/jobs/{job_id}.json`，最后提交执行器；只有已持久化的任务才会执行。
+- 任务状态：`queued` → `running` → `succeeded` / `failed`；`stage` 依次为 `queued`、`loading`、`matching`、`saving`、`completed`/`failed`。
+- 进度和阶段在任务线程内写回 JSON；同一任务的更新由服务级锁串行化，读取方轮询接口看到的是最近一次持久化状态。
+- 成功：写拼接 JPEG（质量 95）到套件图片目录、登记文件、追加 `images.json`（`kind=standard_stitched`），可选切换标准图；诊断图单独登记，不进入 `images.json`。
+- `set_as_standard=true` 时，若拼接成功但切换标准图失败，任务仍记为 `succeeded` 并在 `quality.warnings` 附加 `set_standard_failed`，避免丢失已生成的拼接图。
+- 失败：`error` 写入稳定错误码、中文消息、`details.reason`、完整质量指标和诊断图 URL；不生成拼接图资产。
+- `from-stitch` 会核对“该图片属于本套件且来自成功拼接任务”，通过后才切换标准图；任意其他图片返回 `422 image_quality_rejected`。
+- 启动时扫描任务目录，把遗留 `queued`/`running` 任务改为 `failed`，错误码 `job_interrupted`，不尝试恢复半成品。
+- 进程退出时 `shutdown(wait=False, cancel_futures=True)`；被取消的排队任务在下次启动时按中断处理。
+
 ## 旧代码边界
 
 - `backend/ui/`、`main_teacher.py`、`main_student.py`、`core/` 下的旧业务模块保留原位作为参考。
@@ -129,10 +148,10 @@ data/camera/sessions/{session_id}/captures/*.jpg 相机原始帧（逐帧独立�
 ## 尚未决策/未实现
 
 - BOM 解析与逐位号展开（已确认方向：`R1-R6` 展开为 6 条 Item）。
-- 标注 CRUD、发布接口、异步任务持久化与重启恢复。
+- 标注 CRUD、发布接口、标注任务持久化与重启恢复。
 - `GET annotations` 的可选 `image_id` 过滤（已确认方向，需与前端同步）。
 - 自动标注任务在模型未就绪时的 job 状态（当前未创建 job）。
-- 拼接任务 API、把拼接图设为标准图。
+- 任务取消、优先级、并发数配置；当前只有单工作线程和查询接口。
 - 相机参数锁定（曝光/白平衡/对焦）与设备友好名称。
 - 评估、报告。
 - 前端工程与构建产物托管。

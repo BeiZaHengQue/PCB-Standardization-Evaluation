@@ -29,6 +29,7 @@ def create_app(
         try:
             yield
         finally:
+            container.job_service.shutdown()
             container.camera_service.close_all()
 
     application = FastAPI(

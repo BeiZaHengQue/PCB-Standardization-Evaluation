@@ -31,6 +31,7 @@ class Settings:
     camera_capture_quality: int = 95
     camera_max_preview_width: int = 1920
     camera_read_failure_limit: int = 10
+    job_worker_count: int = 1
 
     @property
     def kits_dir(self) -> Path:
@@ -44,10 +45,15 @@ class Settings:
     def camera_sessions_dir(self) -> Path:
         return self.data_dir / "camera" / "sessions"
 
+    @property
+    def jobs_dir(self) -> Path:
+        return self.data_dir / "jobs"
+
     def ensure_directories(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.kits_dir.mkdir(parents=True, exist_ok=True)
         self.camera_sessions_dir.mkdir(parents=True, exist_ok=True)
+        self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
 
 

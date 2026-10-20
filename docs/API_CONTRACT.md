@@ -72,6 +72,10 @@
 | GET | `/api/v1/camera/sessions/{session_id}/captures` | 200 | 帧列表 |
 | GET | `/api/v1/camera/sessions/{session_id}/preview` | 200 | 原始 JPEG 预览（新增） |
 | DELETE | `/api/v1/camera/sessions/{session_id}` | 200 | 关闭会话 |
+| GET | `/api/v1/jobs/{job_id}` | 200 | 通用任务查询 |
+| POST | `/api/v1/kits/{kit_id}/stitching-jobs` | 202 | 创建异步拼接任务 |
+| GET | `/api/v1/stitching-jobs/{job_id}` | 200 | 查询拼接任务 |
+| POST | `/api/v1/kits/{kit_id}/standard-image/from-stitch` | 201 | 把成功拼接图设为标准图 |
 
 ## 3. 具体模型
 
@@ -323,7 +327,152 @@ GET /api/v1/camera/sessions/{session_id}/preview?width=960
 - `width` 可选，160–1920，只缩小不放大。
 - 关闭后返回 `409 camera_session_closed`；暂无画面返回 `503 camera_unavailable`。
 
-## 8. 已实现的稳定错误码
+## 8. 拼接任务
+
+### 创建
+
+```text
+POST /api/v1/kits/{kit_id}/stitching-jobs
+```
+
+```json
+{"capture_ids": ["uuid", "uuid"], "set_as_standard": false}
+```
+
+- `capture_ids` 顺序即拍摄顺序；引擎只配准相邻帧，因此相邻拍摄必须在空间上连续且有重叠。
+- 至少 2 张、最多 200 张；少于 2 张返回 `422 stitching_insufficient_images`，`details` 为 `{"provided": 1, "minimum": 2}`。
+- 重复的 `capture_id` 返回 `422 validation_error`，`details.duplicates` 列出重复值。
+- 非 UUID 或不属于任何采集会话的 `capture_id` 返回 `422 validation_error`。
+- 套件不存在返回 `404 kit_not_found`；套件存在于 `draft`/`annotating`/`ready` 均可创建任务。
+- `set_as_standard` 可选，默认 `false`。
+
+成功 `202`：
+
+```json
+{
+  "data": {"job_id": "uuid", "status": "queued"},
+  "request_id": "uuid"
+}
+```
+
+### 查询
+
+```text
+GET /api/v1/stitching-jobs/{job_id}
+GET /api/v1/jobs/{job_id}
+```
+
+两个接口返回相同结构；后者是通用任务入口，路径不存在或任务不存在均返回 `404 job_not_found`。
+
+```json
+{
+  "data": {
+    "id": "uuid",
+    "type": "stitching",
+    "status": "running",
+    "progress": 0.2,
+    "stage": "matching",
+    "message": "正在配准相邻帧",
+    "result": null,
+    "error": null
+  },
+  "request_id": "uuid"
+}
+```
+
+- `status`：`queued`、`running`、`succeeded`、`failed`、`cancelled`。当前没有取消接口，不会返回 `cancelled`。
+- `progress` 为 0–1；`stage` 依次为 `queued`、`loading`、`matching`、`saving`、`completed` / `failed`。
+- 任务串行执行（默认 1 个工作线程），建议前端每 500 ms 左右轮询一次。
+- 任务持久化在 `data/jobs/{job_id}.json`。服务重启后，遗留 `queued`/`running` 统一变为 `failed`，`error.code=job_interrupted`，需重新提交。
+
+成功时：
+
+```json
+{
+  "status": "succeeded",
+  "progress": 1.0,
+  "stage": "completed",
+  "message": "拼接完成",
+  "result": {
+    "image_id": "uuid",
+    "width": 2310,
+    "height": 1740,
+    "relative_url": "/api/v1/files/uuid",
+    "quality": {
+      "passed": true,
+      "score": null,
+      "warnings": []
+    },
+    "diagnostic_image_url": "/api/v1/files/uuid"
+  },
+  "error": null
+}
+```
+
+- 拼接图追加到套件图片列表，`ImageAsset.kind=standard_stitched`。
+- 诊断图是可访问的登记文件，但不加入 `images.json`，因此不会出现在套件图片列表中。
+- `quality.score` 固定为 `null`，当前没有经验证的质量评分方法；`warnings` 目前可能包含 `duplicate_capture`、`low_coverage`、`downscaled_output`、`set_standard_failed`。
+- `set_as_standard=true` 但切换标准图失败时，任务仍为 `succeeded`，`warnings` 增加 `set_standard_failed`，可改用 `from-stitch` 重试。
+
+失败时：
+
+```json
+{
+  "status": "failed",
+  "progress": 1.0,
+  "stage": "failed",
+  "message": "第 1 张与第 2 张特征匹配不足",
+  "result": null,
+  "error": {
+    "code": "stitching_failed",
+    "message": "第 1 张与第 2 张特征匹配不足",
+    "details": {
+      "reason": "feature_insufficient",
+      "quality": {
+        "passed": false,
+        "score": null,
+        "warnings": [],
+        "coverage_ratio": null,
+        "failure_code": "stitching_failed",
+        "failure_reason": "feature_insufficient",
+        "failure_message": "...",
+        "frames": [],
+        "pairs": []
+      },
+      "diagnostic_image_url": "/api/v1/files/uuid"
+    }
+  }
+}
+```
+
+- `details.reason` 取值：`blur`、`exposure_mismatch`、`feature_insufficient`、`overlap_insufficient`、`geometry_inconsistent`、`homography_failed`、`output_too_large`、`invalid_frame`、`capture_decode_failed`、`kit_deleted`。
+- `details.quality` 含每帧清晰度/亮度、每对匹配数/内点数/重叠率/重投影误差，供前端提示补拍。
+- 失败任务不会产生 `result`，也不会生成拼接图资产；诊断图仍可访问。
+- `error.code` 直接返回 HTTP 的只有创建请求的 `stitching_insufficient_images`。`stitching_failed`、`job_interrupted` 是任务状态里的错误码，不是 HTTP 响应错误。
+
+### 设为标准图
+
+```text
+POST /api/v1/kits/{kit_id}/standard-image/from-stitch
+```
+
+```json
+{"image_id": "uuid", "auto_annotate": true}
+```
+
+- 只接受“本套件中已成功拼接任务产出的图片”；其他图片返回 `422 image_quality_rejected`。
+- 成功 `201`，响应与标准图上传相同：`image.kind=standard_stitched`，`annotation_job=null`。
+- `auto_annotate=true`（默认）时返回 `auto_annotation_unavailable` 警告；不会创建假标注任务。
+- 幂等：重复调用同一张成功拼接图仍返回 `201`。
+- 切换后套件状态为 `annotating`（`draft`/`ready` 均如此）。
+
+### 前端注意
+
+1. 拍摄时必须给用户明确的蛇形/连续路径引导，并保证相邻视野重叠；引擎不会自动重排帧。
+2. 质量门槛只能证明帧之间能稳定配准，不能证明 PCB 已拍全；必须展示拼接结果让人工确认，必要时补拍。
+3. 拼接任务耗时取决于帧数和分辨率，不要把创建任务当作同步上传处理。
+
+## 9. 已实现的稳定错误码
 
 | Code | HTTP | 场景 |
 |---|---|---|
@@ -337,33 +486,42 @@ GET /api/v1/camera/sessions/{session_id}/preview?width=960
 | `capture_failed` | 500 | 拍摄/预览编码失败 |
 | `camera_session_not_found` | 404 | 会话不存在（新增稳定码） |
 | `camera_session_closed` | 409 | 会话已关闭（新增稳定码） |
+| `job_not_found` | 404 | 任务不存在 |
+| `stitching_insufficient_images` | 422 | 创建拼接任务时少于 2 帧 |
+| `image_quality_rejected` | 422 | `from-stitch` 的图片不是本套件成功拼接结果 |
+| `stitching_failed` | 任务状态 | 拼接运行失败，出现在 `job.error.code` |
+| `job_interrupted` | 任务状态 | 服务重启导致任务中断，出现在 `job.error.code` |
 | `not_found` | 404 | 路由不存在 |
 | `method_not_allowed` | 405 | 方法不允许 |
 | `internal_error` | 500 | 未预期异常 |
 
 主契约建议表中的其余错误码会在对应功能实现时启用。
 
-## 9. 尚未实现（不要据此联调）
+## 10. 尚未实现（不要据此联调）
 
 - `GET /api/v1/system/capabilities`
-- `GET /api/v1/jobs/{job_id}`
+- 单帧删除接口 `DELETE /camera/sessions/{session_id}/captures/{capture_id}`
 - BOM 上传/读取/修改
 - 自动标注、标注 CRUD、批量复核
 - 发布接口
-- 拼接任务、把拼接图设为标准图、评估、报告
+- 评估、报告
 - `GET annotations` 的 `image_id` 过滤
+- 任务取消、优先级、并发配置
 
-## 10. 开发期 CORS
+## 11. 开发期 CORS
 
 允许来源正则：`^https?://(127\.0\.0\.1|localhost)(:\d+)?$`。
 
 生产形态下前端构建产物如何由后端托管尚未实现；Vite 开发服务器可直接跨端口调用。
 
-## 11. 需要前端确认的扩展
+## 12. 需要前端确认的扩展
 
 1. `annotation_summary`、`publish_check`、`BomSummary` 的具体字段（见本文第 3 节）。
 2. 标注接口的 `image_id` 过滤参数（后续切片）。
 3. 异步任务重启恢复时的 `job_interrupted` 错误码（后续切片，属主契约建议表之外的新增稳定码）。
 4. 相机预览接口 `GET /camera/sessions/{id}/preview`（本文第 7 节）：返回原始 JPEG，不是 JSON 包裹。
 5. 相机新增错误码 `camera_session_not_found`（404）、`camera_session_closed`（409），以及会话响应中的 `capture_count`/`created_at`/`closed_at`/`last_error` 字段。
-6. `ImageAsset.kind` 新增 `camera_capture`。
+6. `ImageAsset.kind` 新增 `camera_capture`、`standard_stitched`。
+7. 拼接任务接口（本文第 8 节）：`POST /kits/{id}/stitching-jobs` 返回 `202`，需要轮询任务；失败原因是任务状态里的 `stitching_failed`，不是直接 HTTP 错误。
+8. `POST /kits/{id}/standard-image/from-stitch` 只接受本套件成功拼接图，其他图片返回 `422 image_quality_rejected`；`auto_annotate` 目前只产生 warning。
+9. 任务重启中断错误码 `job_interrupted`（任务状态），以及创建任务时少于 2 帧的 `stitching_insufficient_images`（422）。

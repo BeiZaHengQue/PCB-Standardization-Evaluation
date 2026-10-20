@@ -16,9 +16,11 @@
 - 本地 JSON + 目录持久化，重启后数据仍在
 - 相机设备枚举、采集会话、JPEG 快照预览、逐帧保存与关闭释放
 - 离线图像拼接引擎（SIFT/FLANN/RANSAC、顺序单应链、羽化融合、质量门槛、失败诊断）
-- pytest 自动化测试（59 个用例）
+- 异步拼接任务：持久化、进度查询、重启中断恢复、失败原因与诊断图
+- 把成功拼接结果设为套件标准图
+- pytest 自动化测试（66 个用例）
 
-**未实现**：系统能力探测、异步任务、BOM 解析、标注 CRUD、发布接口、自动标注、拼接任务 API、评估、报告。拼接引擎目前是纯算法模块，尚未暴露 HTTP 接口；相机采集已接入 HTTP。接口契约中的其余部分见 `docs/TODO.md`。
+**未实现**：系统能力探测、BOM 解析、标注 CRUD、发布接口、自动标注、评估、报告。接口契约中的其余部分见 `docs/TODO.md`。
 
 ## 环境
 
@@ -89,6 +91,10 @@ Invoke-RestMethod http://127.0.0.1:8765/api/v1/health
 | GET | `/api/v1/camera/sessions/{session_id}/captures` |
 | GET | `/api/v1/camera/sessions/{session_id}/preview` |
 | DELETE | `/api/v1/camera/sessions/{session_id}` |
+| GET | `/api/v1/jobs/{job_id}` |
+| POST | `/api/v1/kits/{kit_id}/stitching-jobs` |
+| GET | `/api/v1/stitching-jobs/{job_id}` |
+| POST | `/api/v1/kits/{kit_id}/standard-image/from-stitch` |
 
 响应包裹、字段结构和实现口径见 `docs/API_CONTRACT.md`。
 
@@ -106,7 +112,9 @@ GET /api/v1/camera/sessions/{session_id}/preview?width=960
 - 会话关闭或读取失败返回契约错误 JSON（`camera_session_closed` / `camera_unavailable`）。
 - 该接口和 `camera_session_not_found`、`camera_session_closed` 两个错误码需要前端同步。
 
-## 图像拼接引擎
+## 图像拼接
+
+### 算法引擎
 
 `backend/vision/stitcher.py` 是纯函数模块，不依赖 FastAPI 或存储：
 
@@ -114,7 +122,27 @@ GET /api/v1/camera/sessions/{session_id}/preview?width=960
 - 输出：拼接图、诊断图、每帧清晰度/亮度、每对匹配的内点数/重叠率/重投影误差。
 - 失败时返回明确原因：`blur`、`exposure_mismatch`、`feature_insufficient`、`overlap_insufficient`、`geometry_inconsistent`、`homography_failed`、`output_too_large`。
 - 质量分 `score` 固定为 `null`：当前没有经过验证的客观评分方法，不编造分数。
-- 真实接线到相机/任务接口尚未完成；测试使用合成重叠切片。
+- 测试使用合成 PCB 重叠切片；真实 PCB 多帧仍待实测复调阈值。
+
+### 拼接任务接口
+
+```text
+POST /api/v1/kits/{kit_id}/stitching-jobs
+GET  /api/v1/stitching-jobs/{job_id}
+GET  /api/v1/jobs/{job_id}
+POST /api/v1/kits/{kit_id}/standard-image/from-stitch
+```
+
+- 创建请求：`{"capture_ids": ["uuid", "..."], "set_as_standard": false}`，返回 `202`。
+- `capture_ids` 的顺序就是拍摄顺序；引擎只配准相邻帧，因此相邻拍摄必须在空间上连续且有重叠。
+- 至少 2 张；重复、非 UUID、不属于任何采集会话的 `capture_id` 返回 `422`。
+- 任务在单工作线程中串行执行，避免与相机抓帧线程抢满 CPU；状态和进度写入 `data/jobs/{job_id}.json`。
+- 轮询 `GET /api/v1/stitching-jobs/{job_id}`，状态为 `queued`、`running`、`succeeded`、`failed`、`cancelled`。当前没有取消接口，不会产生 `cancelled`。
+- 失败时 `error.code` 为 `stitching_failed`，`error.details.reason` 给出具体原因，`error.details.quality` 给出数值指标，失败诊断图 URL 在 `error.details.diagnostic_image_url`。
+- 成功时 `result` 包含 `image_id`、尺寸、`relative_url`、质量摘要和诊断图 URL；拼接图会追加到套件图片列表，`kind=standard_stitched`。
+- `from-stitch` 只接受“本套件中已成功的拼接任务产出的图片”；其他图片返回 `422 image_quality_rejected`，避免把任意图片冒充拼接结果。
+- 服务重启时，遗留的 `queued`/`running` 任务统一标记为 `failed`，错误码 `job_interrupted`；需重新提交。
+- 拼接质量门槛不能自动证明“PCB 已拍全”；前端仍需展示拼接结果供人工确认，必要时补拍重拼。
 
 
 
@@ -135,6 +163,8 @@ data/
 │           ├── session.json          # 设备、实际分辨率、状态、帧元数据
 │           └── captures/
 │               └── {capture_id}.jpg  # 每帧独立保存，JPEG 质量 95
+├── jobs/
+│   └── {job_id}.json                 # 异步任务状态、进度、结果或失败原因
 └── file_registry.json
 logs/
 └── backend.log
@@ -175,10 +205,12 @@ docs/
 ## 已知限制
 
 - 自动标注未接入：上传标准图时返回 `annotation_job=null` 和 `auto_annotation_unavailable` 警告，不生成假框。
-- 拼接引擎尚未接入拼接任务和标准图接口；当前只能通过代码/测试调用。
+- 拼接阈值目前只用合成图验证，尚未用真实电子显微镜拍摄的 PCB 多帧复调。
+- 拼接任务只有单工作线程，没有取消、优先级或并发配置接口。
+- “拍全 PCB”不能仅凭拼接自动保证；当前依赖质量门槛、拼接结果预览和人工确认。
 - 相机采集只支持当前机器的普通 UVC 摄像头；不保证所有相机都支持分辨率、曝光/对焦锁定。
 - OpenCV 不提供设备友好名称，`name` 返回 `null`，不伪造设备名。
-- 没有拼接任务、评估、报告接口。
+- 没有评估、报告接口。
 - 没有 BOM 解析和标注接口。
 - 未安装 PyTorch，未验证 CUDA/模型；`capabilities` 接口尚未实现。
 - 旧 PyQt 代码保留用于参考，不得被新 API 导入。

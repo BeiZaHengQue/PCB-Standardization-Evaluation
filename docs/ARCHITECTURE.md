@@ -41,6 +41,10 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/storage/file_registry.py` | `file_id → 相对路径` 登记表 |
 | `backend/storage/json_store.py` | 进程内锁 + 临时文件 + `os.replace` 原子写 |
 | `backend/vision/stitcher.py` | 相邻帧 SIFT/FLANN/RANSAC 配准、单应链、羽化融合、质量门槛与诊断 |
+| `backend/vision/camera.py` | OpenCV 设备探测、打开/读取/释放、JPEG 编码、预览缩放 |
+| `backend/services/camera_service.py` | 采集会话、后台抓帧线程、单帧保存、预览、关闭与重启恢复 |
+| `backend/storage/camera_store.py` | 会话 JSON、采集帧 JPEG 的原子落盘 |
+| `backend/api/v1/camera.py` | 相机设备、会话、拍摄、帧列表、预览、关闭路由 |
 
 ## 请求生命周期
 
@@ -50,6 +54,7 @@ vision/     纯图像算法（独立于 Web 与存储）
 4. 成功响应显式构造 `SingleResponse` / `ListResponse`，包含 `data`、可选 `meta`、`request_id`。
 5. 业务错误抛 `AppError(status, code, message, details)`；异常处理器输出契约错误结构。
 6. 未预期异常写日志（含堆栈），对外只返回 `internal_error`，不暴露绝对路径或环境变量。
+7. FastAPI lifespan 在进程退出时调用 `camera_service.close_all()`，释放所有相机句柄。
 
 ## 存储
 
@@ -59,6 +64,8 @@ data/kits/{kit_id}/images.json      图片资产列表（按上传顺序）
 data/kits/{kit_id}/annotations.json 后续标注切片使用
 data/kits/{kit_id}/images/*.png|jpg 原图，文件名为后端生成的 file_id
 data/file_registry.json             file_id → 相对路径/类型/套件
+data/camera/sessions/{session_id}/session.json   会话状态与帧元数据
+data/camera/sessions/{session_id}/captures/*.jpg 相机原始帧（逐帧独立保存）
 ```
 
 - `kit_id` 必须是 UUID，解析后再拼接路径，防止目录穿越。
@@ -91,6 +98,17 @@ data/file_registry.json             file_id → 相对路径/类型/套件
 5. 写文件登记表、追加 `images.json`、更新套件 `standard_image`。
 6. `auto_annotate=true` 时当前只返回 `auto_annotation_unavailable` 警告；不创建假任务、不生成假框。
 
+## 相机采集
+
+- `CameraService` 每个打开的设备对应一个后台抓帧线程；HTTP 请求只读取最新帧，不在请求线程里直接 `VideoCapture.read()`，避免预览和拍摄争抢设备。
+- 打开会话时先同步读首帧，拿不到帧就释放并返回 `503 camera_unavailable`，不建立“假打开”的会话。
+- 同设备只允许一个会话；被占用同样返回 `503 camera_unavailable`。
+- 拍摄：复制最新帧 → JPEG 编码 → 写 `captures/{capture_id}.jpg` → 登记 `file_registry` → 追加 `session.json`；任一步失败按逆序清理。
+- 预览：原契约没有预览接口，当前补充 `GET .../preview`，返回原始 JPEG，前端轮询。
+- 关闭：先置停止标志并释放句柄以解除阻塞，再等待抓帧线程退出；重复关闭幂等。
+- 连续读帧失败达到阈值时，会话标记 `closed`，`last_error` 记录原因，后续拍摄/预览返回 409。
+- 进程重启时，持久化为 `open` 的会话统一改为 `closed`、`last_error=server_restarted`；已拍帧仍可读取和用于后续拼接。
+
 ## 拼接引擎
 
 - 输入是按拍摄顺序排列的图像列表；仅配准相邻帧，因此调用方必须保证相邻拍摄在空间上连续且有重叠。
@@ -114,6 +132,7 @@ data/file_registry.json             file_id → 相对路径/类型/套件
 - 标注 CRUD、发布接口、异步任务持久化与重启恢复。
 - `GET annotations` 的可选 `image_id` 过滤（已确认方向，需与前端同步）。
 - 自动标注任务在模型未就绪时的 job 状态（当前未创建 job）。
-- 相机采集接口（含实时预览，契约尚无此接口）、拼接任务 API、把拼接图设为标准图。
+- 拼接任务 API、把拼接图设为标准图。
+- 相机参数锁定（曝光/白平衡/对焦）与设备友好名称。
 - 评估、报告。
 - 前端工程与构建产物托管。

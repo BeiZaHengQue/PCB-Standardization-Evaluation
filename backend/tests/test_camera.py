@@ -1,0 +1,393 @@
+from __future__ import annotations
+
+import threading
+import time
+from io import BytesIO
+from uuid import UUID, uuid4
+
+import cv2
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from backend.config.settings import Settings
+from backend.main import create_app
+from backend.storage.camera_store import CameraStore
+from backend.vision.camera import CameraDeviceInfo, CameraUnavailableError
+
+
+def make_frame(
+    color: tuple[int, int, int] = (30, 50, 30), width: int = 640, height: int = 480
+) -> np.ndarray:
+    frame = np.full((height, width, 3), color, dtype=np.uint8)
+    cv2.putText(
+        frame,
+        "PCB",
+        (40, height // 2),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        2.0,
+        (240, 240, 240),
+        4,
+        cv2.LINE_AA,
+    )
+    cv2.rectangle(frame, (120, 100), (360, 300), (40, 40, 190), 3)
+    return frame
+
+
+class FakeCamera:
+    def __init__(self, frame: np.ndarray) -> None:
+        self._frame = frame
+        self._lock = threading.Lock()
+        self.reads = 0
+        self.releases = 0
+
+    def snapshot(self) -> np.ndarray | None:
+        with self._lock:
+            if self._frame is None:
+                return None
+            return self._frame.copy()
+
+    def set_frame(self, frame: np.ndarray) -> None:
+        with self._lock:
+            self._frame = frame
+
+    def mark_release(self) -> None:
+        with self._lock:
+            self.releases += 1
+
+
+class FakeHandle:
+    def __init__(self, camera: FakeCamera) -> None:
+        self.camera = camera
+        frame = camera.snapshot()
+        assert frame is not None
+        self.height, self.width = frame.shape[:2]
+
+    def read(self) -> tuple[bool, np.ndarray | None]:
+        time.sleep(0.01)
+        frame = self.camera.snapshot()
+        if frame is None:
+            return False, None
+        self.camera.reads += 1
+        return True, frame
+
+    def release(self) -> None:
+        self.camera.mark_release()
+
+
+class FakeCameraBackend:
+    def __init__(self, frame: np.ndarray) -> None:
+        self.camera = FakeCamera(frame)
+        self.open_error = False
+        self.open_count = 0
+
+    def list_devices(
+        self, active_indices: frozenset[int] | None = None
+    ) -> list[CameraDeviceInfo]:
+        return [CameraDeviceInfo(0, None, True, "fake")]
+
+    def open(
+        self, index: int, width: int | None = None, height: int | None = None
+    ) -> FakeHandle:
+        if self.open_error or index != 0:
+            raise CameraUnavailableError("摄像头不可用")
+        self.open_count += 1
+        return FakeHandle(self.camera)
+
+
+def wait_for_new_frame(camera: FakeCamera, previous_reads: int) -> None:
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        if camera.reads > previous_reads:
+            return
+        time.sleep(0.01)
+    raise AssertionError("等待摄像头读到新帧超时")
+
+
+@pytest.fixture()
+def camera_backend() -> FakeCameraBackend:
+    return FakeCameraBackend(make_frame())
+
+
+@pytest.fixture()
+def camera_client(
+    settings: Settings, camera_backend: FakeCameraBackend
+):
+    with TestClient(create_app(settings, camera_backend=camera_backend)) as client:
+        yield client
+
+
+def open_session(client: TestClient) -> dict:
+    response = client.post("/api/v1/camera/sessions", json={"device_index": 0})
+    assert response.status_code == 201, response.text
+    return response.json()["data"]
+
+
+def test_devices_are_listed_without_fake_names(camera_client: TestClient) -> None:
+    response = camera_client.get("/api/v1/camera/devices")
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data == [
+        {"index": 0, "name": None, "available": True, "backend": "fake"}
+    ]
+
+
+def test_session_open_get_and_device_busy(
+    camera_client: TestClient,
+) -> None:
+    data = open_session(camera_client)
+    session_id = data["session_id"]
+    UUID(session_id)
+    assert data["status"] == "open"
+    assert data["device_index"] == 0
+    assert data["actual_width"] == 640
+    assert data["actual_height"] == 480
+    assert data["capture_count"] == 0
+
+    response = camera_client.get(f"/api/v1/camera/sessions/{session_id}")
+    assert response.status_code == 200
+    assert response.json()["data"]["session_id"] == session_id
+
+    again = camera_client.post("/api/v1/camera/sessions", json={"device_index": 0})
+    assert again.status_code == 503
+    assert again.json()["error"]["code"] == "camera_unavailable"
+
+    missing = camera_client.post("/api/v1/camera/sessions", json={"device_index": 1})
+    assert missing.status_code == 503
+    assert missing.json()["error"]["code"] == "camera_unavailable"
+
+    unavailable = camera_client.get("/api/v1/camera/devices")
+    assert unavailable.status_code == 200
+
+
+def test_open_camera_failure_returns_503(
+    settings: Settings, camera_backend: FakeCameraBackend
+) -> None:
+    camera_backend.open_error = True
+    with TestClient(create_app(settings, camera_backend=camera_backend)) as client:
+        response = client.post("/api/v1/camera/sessions", json={"device_index": 0})
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "camera_unavailable"
+
+
+def test_preview_returns_jpeg_and_can_be_resized(
+    camera_client: TestClient,
+) -> None:
+    session_id = open_session(camera_client)["session_id"]
+
+    response = camera_client.get(
+        f"/api/v1/camera/sessions/{session_id}/preview"
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/jpeg"
+    assert response.headers["cache-control"] == "no-store"
+    image = Image.open(BytesIO(response.content))
+    assert image.size == (640, 480)
+
+    small = camera_client.get(
+        f"/api/v1/camera/sessions/{session_id}/preview", params={"width": 320}
+    )
+    assert small.status_code == 200
+    assert Image.open(BytesIO(small.content)).size == (320, 240)
+
+
+def test_captures_are_saved_in_sequence_and_served_as_files(
+    camera_client: TestClient, camera_backend: FakeCameraBackend
+) -> None:
+    session_id = open_session(camera_client)["session_id"]
+
+    first = camera_client.post(
+        f"/api/v1/camera/sessions/{session_id}/captures",
+        json={"label": "top_left"},
+    )
+    assert first.status_code == 201, first.text
+    first_data = first.json()["data"]
+    UUID(first_data["capture_id"])
+    assert first_data["sequence"] == 1
+    assert first_data["label"] == "top_left"
+    assert first_data["image"]["kind"] == "camera_capture"
+    assert first_data["image"]["width"] == 640
+    assert first_data["image"]["height"] == 480
+
+    file_response = camera_client.get(first_data["image"]["relative_url"])
+    assert file_response.status_code == 200
+    assert file_response.headers["content-type"] == "image/jpeg"
+    assert len(file_response.content) > 0
+
+    previous_reads = camera_backend.camera.reads
+    camera_backend.camera.set_frame(make_frame(color=(30, 30, 120)))
+    wait_for_new_frame(camera_backend.camera, previous_reads)
+
+    second = camera_client.post(
+        f"/api/v1/camera/sessions/{session_id}/captures", json={}
+    )
+    assert second.status_code == 201
+    second_data = second.json()["data"]
+    assert second_data["sequence"] == 2
+    assert second_data["label"] is None
+    assert second_data["capture_id"] != first_data["capture_id"]
+
+    listing = camera_client.get(
+        f"/api/v1/camera/sessions/{session_id}/captures"
+    )
+    assert listing.status_code == 200
+    captures = listing.json()["data"]
+    assert [capture["sequence"] for capture in captures] == [1, 2]
+    assert [capture["label"] for capture in captures] == ["top_left", None]
+
+    session = camera_client.get(
+        f"/api/v1/camera/sessions/{session_id}"
+    ).json()["data"]
+    assert session["capture_count"] == 2
+
+
+def test_close_releases_and_blocks_capture_and_preview(
+    camera_client: TestClient,
+) -> None:
+    session_id = open_session(camera_client)["session_id"]
+    camera_client.post(
+        f"/api/v1/camera/sessions/{session_id}/captures", json={}
+    )
+
+    response = camera_client.delete(f"/api/v1/camera/sessions/{session_id}")
+    assert response.status_code == 200
+    assert response.json()["data"] == {
+        "session_id": session_id,
+        "status": "closed",
+    }
+
+    capture = camera_client.post(
+        f"/api/v1/camera/sessions/{session_id}/captures", json={}
+    )
+    assert capture.status_code == 409
+    assert capture.json()["error"]["code"] == "camera_session_closed"
+
+    preview = camera_client.get(
+        f"/api/v1/camera/sessions/{session_id}/preview"
+    )
+    assert preview.status_code == 409
+    assert preview.json()["error"]["code"] == "camera_session_closed"
+
+    session = camera_client.get(
+        f"/api/v1/camera/sessions/{session_id}"
+    ).json()["data"]
+    assert session["status"] == "closed"
+    assert session["capture_count"] == 1
+
+    again = camera_client.delete(f"/api/v1/camera/sessions/{session_id}")
+    assert again.status_code == 200
+
+
+def test_closed_session_and_captures_survive_restart(
+    settings: Settings, camera_backend: FakeCameraBackend
+) -> None:
+    with TestClient(create_app(settings, camera_backend=camera_backend)) as client:
+        session_id = open_session(client)["session_id"]
+        capture = client.post(
+            f"/api/v1/camera/sessions/{session_id}/captures",
+            json={"label": "only"},
+        ).json()["data"]
+        client.delete(f"/api/v1/camera/sessions/{session_id}")
+
+    with TestClient(create_app(settings, camera_backend=camera_backend)) as client:
+        session = client.get(
+            f"/api/v1/camera/sessions/{session_id}"
+        ).json()["data"]
+        assert session["status"] == "closed"
+        assert session["capture_count"] == 1
+        captures = client.get(
+            f"/api/v1/camera/sessions/{session_id}/captures"
+        ).json()["data"]
+        assert captures[0]["capture_id"] == capture["capture_id"]
+        assert captures[0]["label"] == "only"
+
+
+def test_open_session_left_by_crash_is_marked_closed_on_startup(
+    settings: Settings,
+) -> None:
+    session_id = str(uuid4())
+    CameraStore(settings).create(
+        {
+            "session_id": session_id,
+            "device_index": 0,
+            "status": "open",
+            "actual_width": 640,
+            "actual_height": 480,
+            "created_at": "2026-10-20T10:00:00.000000+08:00",
+            "closed_at": None,
+            "last_error": None,
+            "captures": [],
+        }
+    )
+
+    with TestClient(
+        create_app(settings, camera_backend=FakeCameraBackend(make_frame()))
+    ) as client:
+        session = client.get(
+            f"/api/v1/camera/sessions/{session_id}"
+        ).json()["data"]
+
+    assert session["status"] == "closed"
+    assert session["last_error"] == "server_restarted"
+
+
+def test_unknown_session_and_validation_errors(camera_client: TestClient) -> None:
+    missing = camera_client.get(
+        "/api/v1/camera/sessions/00000000-0000-0000-0000-000000000000"
+    )
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "camera_session_not_found"
+
+    invalid = camera_client.get("/api/v1/camera/sessions/not-a-uuid")
+    assert invalid.status_code == 422
+    assert invalid.json()["error"]["code"] == "validation_error"
+
+    mismatch = camera_client.post(
+        "/api/v1/camera/sessions",
+        json={"device_index": 0, "width": 1280},
+    )
+    assert mismatch.status_code == 422
+    assert mismatch.json()["error"]["code"] == "validation_error"
+
+
+def test_capture_label_length_is_validated(
+    camera_client: TestClient,
+) -> None:
+    session_id = open_session(camera_client)["session_id"]
+
+    response = camera_client.post(
+        f"/api/v1/camera/sessions/{session_id}/captures",
+        json={"label": "x" * 81},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+
+
+def test_read_failure_marks_session_closed(
+    settings: Settings,
+) -> None:
+    backend = FakeCameraBackend(make_frame())
+    with TestClient(create_app(settings, camera_backend=backend)) as client:
+        session_id = open_session(client)["session_id"]
+        backend.camera.set_frame(None)  # type: ignore[arg-type]
+
+        deadline = time.monotonic() + 3.0
+        status = "open"
+        while time.monotonic() < deadline:
+            status = client.get(
+                f"/api/v1/camera/sessions/{session_id}"
+            ).json()["data"]["status"]
+            if status == "closed":
+                break
+            time.sleep(0.05)
+
+        assert status == "closed"
+        capture = client.post(
+            f"/api/v1/camera/sessions/{session_id}/captures", json={}
+        )
+        assert capture.status_code == 409
+        assert capture.json()["error"]["code"] == "camera_session_closed"

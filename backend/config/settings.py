@@ -26,6 +26,11 @@ class Settings:
     default_page_size: int = 50
     max_page_size: int = 100
     cors_origin_regex: str = r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$"
+    camera_probe_max_index: int = 3
+    camera_preview_quality: int = 80
+    camera_capture_quality: int = 95
+    camera_max_preview_width: int = 1920
+    camera_read_failure_limit: int = 10
 
     @property
     def kits_dir(self) -> Path:
@@ -35,9 +40,14 @@ class Settings:
     def file_registry_path(self) -> Path:
         return self.data_dir / "file_registry.json"
 
+    @property
+    def camera_sessions_dir(self) -> Path:
+        return self.data_dir / "camera" / "sessions"
+
     def ensure_directories(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.kits_dir.mkdir(parents=True, exist_ok=True)
+        self.camera_sessions_dir.mkdir(parents=True, exist_ok=True)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
 
 

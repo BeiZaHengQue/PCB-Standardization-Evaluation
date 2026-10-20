@@ -13,3 +13,11 @@ IMAGE_ERROR_RESPONSES = {
     422: {"model": ErrorResponse},
     500: {"model": ErrorResponse},
 }
+
+CAMERA_ERROR_RESPONSES = {
+    404: {"model": ErrorResponse},
+    409: {"model": ErrorResponse},
+    422: {"model": ErrorResponse},
+    500: {"model": ErrorResponse},
+    503: {"model": ErrorResponse},
+}

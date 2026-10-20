@@ -1,0 +1,483 @@
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import UUID, uuid4
+
+from backend.config.settings import Settings
+from backend.core.errors import (
+    CAMERA_SESSION_CLOSED,
+    CAMERA_SESSION_NOT_FOUND,
+    CAMERA_UNAVAILABLE,
+    CAPTURE_FAILED,
+    AppError,
+)
+from backend.storage.camera_store import CameraStore
+from backend.storage.file_registry import FileRegistry
+from backend.utils.time import now_iso
+from backend.vision.camera import (
+    CameraBackend,
+    CameraHandle,
+    CameraUnavailableError,
+    OpenCVCameraBackend,
+    encode_jpeg,
+    resize_for_preview,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class _LiveSession:
+    session_id: str
+    device_index: int
+    handle: CameraHandle
+    stop: threading.Event = field(default_factory=threading.Event)
+    frame_lock: threading.Lock = field(default_factory=threading.Lock)
+    record_lock: threading.Lock = field(default_factory=threading.Lock)
+    latest_frame: Any | None = None
+    latest_sequence: int = 0
+    error: str | None = None
+    thread: threading.Thread | None = None
+
+
+class CameraService:
+    def __init__(
+        self,
+        settings: Settings,
+        registry: FileRegistry,
+        store: CameraStore,
+        backend: CameraBackend | None = None,
+    ) -> None:
+        self.settings = settings
+        self.registry = registry
+        self.store = store
+        self.backend = backend or OpenCVCameraBackend(
+            max_probe_index=settings.camera_probe_max_index
+        )
+        self._sessions: dict[str, _LiveSession] = {}
+        self._lock = threading.RLock()
+        self._open_lock = threading.Lock()
+        self._reconcile_interrupted_sessions()
+
+    def list_devices(self) -> list[dict[str, Any]]:
+        with self._open_lock:
+            with self._lock:
+                active = frozenset(
+                    session.device_index for session in self._sessions.values()
+                )
+            devices = self.backend.list_devices(active)
+        return [
+            {
+                "index": device.index,
+                "name": device.name,
+                "available": device.available,
+                "backend": device.backend,
+            }
+            for device in devices
+        ]
+
+    def open_session(
+        self, device_index: int, width: int | None, height: int | None
+    ) -> dict[str, Any]:
+        with self._open_lock:
+            with self._lock:
+                for live in self._sessions.values():
+                    if live.device_index == device_index:
+                        raise AppError(
+                            503,
+                            CAMERA_UNAVAILABLE,
+                            "该摄像头已被其他采集会话占用",
+                            details={"device_index": device_index, "reason": "busy"},
+                        )
+
+            try:
+                handle = self.backend.open(device_index, width, height)
+            except CameraUnavailableError as exc:
+                raise AppError(
+                    503,
+                    CAMERA_UNAVAILABLE,
+                    str(exc),
+                    details={"device_index": device_index, "reason": "open_failed"},
+                ) from exc
+            except Exception as exc:
+                logger.exception("打开摄像头失败 device_index=%s", device_index)
+                raise AppError(
+                    503,
+                    CAMERA_UNAVAILABLE,
+                    "打开摄像头失败",
+                    details={"device_index": device_index, "reason": "open_failed"},
+                ) from exc
+
+            session_id = str(uuid4())
+            timestamp = now_iso()
+            metadata = {
+                "session_id": session_id,
+                "device_index": device_index,
+                "status": "open",
+                "actual_width": int(handle.width),
+                "actual_height": int(handle.height),
+                "created_at": timestamp,
+                "closed_at": None,
+                "last_error": None,
+                "captures": [],
+            }
+            try:
+                self.store.create(metadata)
+            except Exception:
+                handle.release()
+                raise
+
+            live = _LiveSession(
+                session_id=session_id,
+                device_index=device_index,
+                handle=handle,
+            )
+            thread = threading.Thread(
+                target=self._grab_loop,
+                args=(live,),
+                name=f"camera-{session_id[:8]}",
+                daemon=True,
+            )
+            live.thread = thread
+            with self._lock:
+                self._sessions[session_id] = live
+            thread.start()
+            logger.info(
+                "打开采集会话 session_id=%s device_index=%s actual=%sx%s",
+                session_id,
+                device_index,
+                metadata["actual_width"],
+                metadata["actual_height"],
+            )
+            return self._view(metadata)
+
+    def get_session(self, session_id: str) -> dict[str, Any]:
+        canonical = self._canonical_id(session_id)
+        with self._lock:
+            live = self._sessions.get(canonical)
+        metadata = self._store_session_or_404(canonical)
+        if live is not None and live.error:
+            metadata["status"] = "closed"
+            metadata["last_error"] = live.error
+        return self._view(metadata)
+
+    def list_captures(self, session_id: str) -> list[dict[str, Any]]:
+        canonical = self._canonical_id(session_id)
+        metadata = self._store_session_or_404(canonical)
+        return list(metadata.get("captures", []))
+
+    def capture(self, session_id: str, label: str | None) -> dict[str, Any]:
+        canonical = self._canonical_id(session_id)
+        with self._lock:
+            live = self._sessions.get(canonical)
+        if live is None or live.error:
+            metadata = self.store.get(canonical)
+            if metadata is None:
+                raise AppError(
+                    404, CAMERA_SESSION_NOT_FOUND, "未找到该采集会话"
+                )
+            raise AppError(
+                409,
+                CAMERA_SESSION_CLOSED,
+                "采集会话已关闭，请重新打开相机",
+                details={"last_error": metadata.get("last_error")},
+            )
+
+        frame = self._wait_for_frame(live, timeout=2.0)
+        if frame is None:
+            raise AppError(
+                503,
+                CAMERA_UNAVAILABLE,
+                "摄像头暂时没有可用画面",
+                details={"session_id": canonical, "reason": "no_frame"},
+            )
+
+        try:
+            data = encode_jpeg(frame, self.settings.camera_capture_quality)
+        except Exception as exc:
+            logger.exception("拍摄帧编码失败 session_id=%s", canonical)
+            raise AppError(500, CAPTURE_FAILED, "拍摄失败：图像编码异常") from exc
+
+        with live.record_lock:
+            metadata = self._store_session_or_404(canonical)
+            if metadata.get("status") != "open":
+                raise AppError(
+                    409,
+                    CAMERA_SESSION_CLOSED,
+                    "采集会话已关闭，请重新打开相机",
+                    details={"last_error": metadata.get("last_error")},
+                )
+
+            captures = list(metadata.get("captures", []))
+            sequence = len(captures) + 1
+            capture_id = str(uuid4())
+            timestamp = now_iso()
+            image_asset = {
+                "id": capture_id,
+                "kind": "camera_capture",
+                "original_filename": f"capture_{sequence:03d}.jpg",
+                "content_type": "image/jpeg",
+                "width": int(frame.shape[1]),
+                "height": int(frame.shape[0]),
+                "relative_url": f"/api/v1/files/{capture_id}",
+                "created_at": timestamp,
+            }
+            capture_data = {
+                "capture_id": capture_id,
+                "image": image_asset,
+                "sequence": sequence,
+                "label": label,
+                "captured_at": timestamp,
+            }
+            relative_path = self.store.relative_capture_path(canonical, capture_id)
+            record = {
+                "file_id": capture_id,
+                "kit_id": None,
+                "session_id": canonical,
+                "relative_path": relative_path,
+                "content_type": "image/jpeg",
+                "original_filename": image_asset["original_filename"],
+                "created_at": timestamp,
+            }
+
+            self.store.write_capture(canonical, capture_id, data)
+            try:
+                self.registry.register(record)
+                captures.append(capture_data)
+                metadata["captures"] = captures
+                self.store.save(metadata)
+            except Exception:
+                self.registry.remove(capture_id)
+                self.store.remove_capture_file(canonical, capture_id)
+                raise
+
+        logger.info(
+            "拍摄一帧 session_id=%s capture_id=%s sequence=%s size=%sx%s",
+            canonical,
+            capture_id,
+            sequence,
+            image_asset["width"],
+            image_asset["height"],
+        )
+        return capture_data
+
+    def preview_jpeg(self, session_id: str, width: int | None) -> bytes:
+        canonical = self._canonical_id(session_id)
+        with self._lock:
+            live = self._sessions.get(canonical)
+        if live is None or live.error:
+            metadata = self.store.get(canonical)
+            if metadata is None:
+                raise AppError(
+                    404, CAMERA_SESSION_NOT_FOUND, "未找到该采集会话"
+                )
+            raise AppError(
+                409,
+                CAMERA_SESSION_CLOSED,
+                "采集会话已关闭，无法预览",
+                details={"last_error": metadata.get("last_error")},
+            )
+
+        frame = self._wait_for_frame(live, timeout=1.0)
+        if frame is None:
+            raise AppError(
+                503,
+                CAMERA_UNAVAILABLE,
+                "摄像头暂时没有可用画面",
+                details={"session_id": canonical, "reason": "no_frame"},
+            )
+        preview = resize_for_preview(
+            frame, width, self.settings.camera_max_preview_width
+        )
+        try:
+            return encode_jpeg(preview, self.settings.camera_preview_quality)
+        except Exception as exc:
+            logger.exception("预览编码失败 session_id=%s", canonical)
+            raise AppError(500, CAPTURE_FAILED, "预览生成失败") from exc
+
+    def close_session(self, session_id: str) -> dict[str, Any]:
+        canonical = self._canonical_id(session_id)
+        with self._lock:
+            live = self._sessions.pop(canonical, None)
+
+        if live is not None:
+            live.stop.set()
+            try:
+                live.handle.release()
+            except Exception:
+                logger.exception("释放摄像头失败 session_id=%s", canonical)
+            if live.thread is not None:
+                live.thread.join(timeout=3.0)
+                if live.thread.is_alive():
+                    logger.warning(
+                        "摄像头采集线程未在超时内退出 session_id=%s", canonical
+                    )
+
+        metadata = self.store.get(canonical)
+        if metadata is None:
+            if live is None:
+                raise AppError(404, CAMERA_SESSION_NOT_FOUND, "未找到该采集会话")
+            # 元数据写入失败但会话已存在，返回关闭状态，避免把已释放的相机留在前端。
+            logger.error("会话元数据缺失，无法持久化关闭状态 session_id=%s", canonical)
+            return {"session_id": canonical, "status": "closed"}
+
+        changed = metadata.get("status") != "closed"
+        if changed:
+            metadata["status"] = "closed"
+            metadata["closed_at"] = now_iso()
+            if live is not None and live.error:
+                metadata["last_error"] = live.error
+            self.store.save(metadata)
+
+        logger.info("关闭采集会话 session_id=%s", canonical)
+        return {"session_id": canonical, "status": "closed"}
+
+    def resolve_captures(self, capture_ids: list[str]) -> list[dict[str, Any]]:
+        canonical_ids: list[str] = []
+        for capture_id in capture_ids:
+            try:
+                canonical_ids.append(str(UUID(capture_id)))
+            except ValueError as exc:
+                raise AppError(
+                    422,
+                    "validation_error",
+                    "capture_id 必须是 UUID",
+                    details={"capture_id": capture_id},
+                ) from exc
+
+        index: dict[str, dict[str, Any]] = {}
+        for session in self.store.list_sessions():
+            for capture in session.get("captures", []):
+                capture_id = capture.get("capture_id")
+                if isinstance(capture_id, str):
+                    index[capture_id] = {"session": session, "capture": capture}
+
+        missing = [capture_id for capture_id in canonical_ids if capture_id not in index]
+        if missing:
+            raise AppError(
+                422,
+                "validation_error",
+                "存在无效或不属于任何采集会话的 capture_id",
+                details={"capture_ids": missing},
+            )
+        return [index[capture_id] for capture_id in canonical_ids]
+
+    def close_all(self) -> None:
+        with self._lock:
+            session_ids = list(self._sessions)
+        for session_id in session_ids:
+            try:
+                self.close_session(session_id)
+            except Exception:
+                logger.exception("关闭采集会话失败 session_id=%s", session_id)
+
+    def _grab_loop(self, live: _LiveSession) -> None:
+        failures = 0
+        while not live.stop.is_set():
+            try:
+                ok, frame = live.handle.read()
+            except Exception:
+                logger.exception("读取摄像头帧异常 session_id=%s", live.session_id)
+                ok, frame = False, None
+
+            if live.stop.is_set():
+                break
+
+            if not ok or frame is None or getattr(frame, "size", 0) == 0:
+                failures += 1
+                if failures >= self.settings.camera_read_failure_limit:
+                    self._on_read_failure(live)
+                    break
+                live.stop.wait(0.05)
+                continue
+
+            failures = 0
+            with live.frame_lock:
+                live.latest_frame = frame
+                live.latest_sequence += 1
+
+        try:
+            live.handle.release()
+        except Exception:
+            logger.exception("采集线程退出时释放摄像头失败 session_id=%s", live.session_id)
+
+    def _on_read_failure(self, live: _LiveSession) -> None:
+        message = "摄像头连续读取失败，可能已断开"
+        live.error = message
+        logger.error("采集会话读取失败 session_id=%s", live.session_id)
+        try:
+            metadata = self.store.get(live.session_id)
+            if metadata is not None and metadata.get("status") == "open":
+                metadata["status"] = "closed"
+                metadata["closed_at"] = now_iso()
+                metadata["last_error"] = message
+                self.store.save(metadata)
+        except Exception:
+            logger.exception("标记采集会话失败状态时出错 session_id=%s", live.session_id)
+        with self._lock:
+            self._sessions.pop(live.session_id, None)
+
+    def _wait_for_frame(self, live: _LiveSession, timeout: float):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with live.frame_lock:
+                if live.latest_frame is not None:
+                    return live.latest_frame.copy()
+            if live.error:
+                return None
+            time.sleep(0.02)
+        with live.frame_lock:
+            if live.latest_frame is not None:
+                return live.latest_frame.copy()
+        return None
+
+    def _store_session_or_404(self, canonical: str) -> dict[str, Any]:
+        metadata = self.store.get(canonical)
+        if metadata is None:
+            raise AppError(404, CAMERA_SESSION_NOT_FOUND, "未找到该采集会话")
+        return metadata
+
+    def _view(self, metadata: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "session_id": metadata["session_id"],
+            "status": metadata.get("status", "closed"),
+            "device_index": int(metadata.get("device_index", 0)),
+            "actual_width": int(metadata.get("actual_width", 0)),
+            "actual_height": int(metadata.get("actual_height", 0)),
+            "capture_count": len(metadata.get("captures", [])),
+            "created_at": metadata.get("created_at", ""),
+            "closed_at": metadata.get("closed_at"),
+            "last_error": metadata.get("last_error"),
+        }
+
+    def _canonical_id(self, value: str) -> str:
+        try:
+            return str(UUID(value))
+        except (ValueError, TypeError) as exc:
+            raise AppError(
+                404, CAMERA_SESSION_NOT_FOUND, "未找到该采集会话"
+            ) from exc
+
+    def _reconcile_interrupted_sessions(self) -> None:
+        for metadata in self.store.list_sessions():
+            if metadata.get("status") != "open":
+                continue
+            session_id = metadata.get("session_id")
+            if not isinstance(session_id, str):
+                continue
+            metadata["status"] = "closed"
+            metadata["closed_at"] = now_iso()
+            metadata["last_error"] = "server_restarted"
+            try:
+                self.store.save(metadata)
+                logger.info(
+                    "重启后关闭遗留采集会话 session_id=%s", session_id
+                )
+            except Exception:
+                logger.exception(
+                    "重启后更新遗留会话状态失败 session_id=%s", session_id
+                )

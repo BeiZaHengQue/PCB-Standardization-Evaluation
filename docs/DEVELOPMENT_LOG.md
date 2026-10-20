@@ -1,5 +1,64 @@
 # 开发记录
 
+## 2026-10-20：相机采集与预览接口
+
+### 本次完成
+
+- `backend/vision/camera.py`
+  - OpenCV DirectShow 设备探测（0..3，5 秒缓存），失败回退默认后端
+  - 打开设备后同步读取首帧，失败即释放并报错，不建立假会话
+  - 手柄封装、JPEG 编码、预览等比缩小
+- `backend/services/camera_service.py`
+  - 每个设备一个后台抓帧线程，HTTP 请求只读取最新帧
+  - 同设备会话互斥；打开、查询、关闭；退出时 `close_all()`
+  - 拍摄：JPEG 写盘 → 文件登记 → 会话元数据，失败逆序清理
+  - 连续读帧失败自动关闭会话并记录 `last_error`
+  - 进程重启遗留 `open` 会话统一转 `closed`，已拍帧保留
+- `backend/storage/camera_store.py`
+  - `data/camera/sessions/{session_id}/session.json`
+  - `data/camera/sessions/{session_id}/captures/{capture_id}.jpg` 原子写
+- 新增接口：设备枚举、会话打开/查询/关闭、拍摄、帧列表、JPEG 预览
+- 预览是主契约缺失的补充接口，已在 `docs/API_CONTRACT.md` 标注需前端同步
+- 新增稳定错误码：`camera_session_not_found`（404）、`camera_session_closed`（409）
+- `ImageAsset.kind` 增加 `camera_capture`
+
+### 实际执行的验证
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend\tests\test_camera.py -q
+```
+
+结果：`11 passed, 1 warning in 1.20s`。
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend\tests -q
+```
+
+结果：`59 passed, 1 warning in 4.66s`。
+
+真实设备（仅在临时目录写入，验证后删除）：
+- `GET /camera/devices` 返回 index 0、1、3，`name=null`
+- index 0 请求 1280×720，实际 1280×720
+- 预览返回 `image/jpeg`，约 16 KB
+- 拍摄返回 `camera_capture`，JPEG 约 119 KB，`GET /files/{capture_id}` 正常
+- 关闭返回 `closed`，抓帧线程退出
+
+### 未执行/未验证
+
+- 未在真实相机上做多帧移动拍摄，因此未用真实 PCB 验证拼接链路。
+- 未验证曝光/白平衡/对焦锁定；部分 UVC 相机不支持 OpenCV 设置。
+- 未验证拔插摄像头、设备被其他程序独占、长时间运行的内存稳定性。
+- 未实现单帧删除、相机参数设置、设备友好名称。
+- 未做前端实际联调；预览接口和新增错误码需前端确认。
+
+### 已知问题与风险
+
+- OpenCV 无法提供设备名称，前端只能显示索引和实际分辨率。
+- 设备探测会短暂打开每个索引，可能让摄像头指示灯闪烁；已加 5 秒缓存。
+- 关闭时先 `release()` 再等线程退出，是为了解除阻塞中的 `read()`；若驱动不响应，线程可能延迟退出，已记 warning。
+- 相机帧存 JPEG（质量 95），不是无损原始传感器数据；满足“逐帧保留”但不保留相机 RAW。
+- 采集线程和拼接引擎同时跑会抢 CPU；后续拼接任务需要串行或限并发。
+
 ## 2026-10-20：图像拼接引擎（纯算法切片）
 
 ### 背景与优先级调整

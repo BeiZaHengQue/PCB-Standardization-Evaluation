@@ -14,10 +14,11 @@
 - 标准 PCB 图片上传（JPEG/PNG，真实解码校验、大小/像素限制）
 - 套件图片列表、已登记文件访问
 - 本地 JSON + 目录持久化，重启后数据仍在
+- 相机设备枚举、采集会话、JPEG 快照预览、逐帧保存与关闭释放
 - 离线图像拼接引擎（SIFT/FLANN/RANSAC、顺序单应链、羽化融合、质量门槛、失败诊断）
-- pytest 自动化测试（48 个用例）
+- pytest 自动化测试（59 个用例）
 
-**未实现**：系统能力探测、异步任务、BOM 解析、标注 CRUD、发布接口、自动标注、相机采集接口、拼接任务 API、评估、报告。拼接引擎目前是纯算法模块，尚未暴露 HTTP 接口；接口契约中的其余部分见 `docs/TODO.md`。
+**未实现**：系统能力探测、异步任务、BOM 解析、标注 CRUD、发布接口、自动标注、拼接任务 API、评估、报告。拼接引擎目前是纯算法模块，尚未暴露 HTTP 接口；相机采集已接入 HTTP。接口契约中的其余部分见 `docs/TODO.md`。
 
 ## 环境
 
@@ -81,8 +82,29 @@ Invoke-RestMethod http://127.0.0.1:8765/api/v1/health
 | POST | `/api/v1/kits/{kit_id}/standard-image` |
 | GET | `/api/v1/kits/{kit_id}/images` |
 | GET | `/api/v1/files/{file_id}` |
+| GET | `/api/v1/camera/devices` |
+| POST | `/api/v1/camera/sessions` |
+| GET | `/api/v1/camera/sessions/{session_id}` |
+| POST | `/api/v1/camera/sessions/{session_id}/captures` |
+| GET | `/api/v1/camera/sessions/{session_id}/captures` |
+| GET | `/api/v1/camera/sessions/{session_id}/preview` |
+| DELETE | `/api/v1/camera/sessions/{session_id}` |
 
 响应包裹、字段结构和实现口径见 `docs/API_CONTRACT.md`。
+
+### 相机预览（契约补充）
+
+原契约没有实时预览接口，但用户必须先看到画面才能对准 PCB。当前新增：
+
+```text
+GET /api/v1/camera/sessions/{session_id}/preview?width=960
+```
+
+- 返回 `image/jpeg` 原始图片，不是 JSON 包裹。
+- `Cache-Control: no-store`；前端建议 5 FPS 轮询并用 `URL.createObjectURL` 或直接作为 `<img src>`。
+- `width` 可选，范围 160–1920，只缩小不放大。
+- 会话关闭或读取失败返回契约错误 JSON（`camera_session_closed` / `camera_unavailable`）。
+- 该接口和 `camera_session_not_found`、`camera_session_closed` 两个错误码需要前端同步。
 
 ## 图像拼接引擎
 
@@ -107,6 +129,12 @@ data/
 │       ├── annotations.json     # 后续标注切片写入
 │       └── images/
 │           └── {file_id}.png|.jpg
+├── camera/
+│   └── sessions/
+│       └── {session_id}/
+│           ├── session.json          # 设备、实际分辨率、状态、帧元数据
+│           └── captures/
+│               └── {capture_id}.jpg  # 每帧独立保存，JPEG 质量 95
 └── file_registry.json
 logs/
 └── backend.log
@@ -147,8 +175,10 @@ docs/
 ## 已知限制
 
 - 自动标注未接入：上传标准图时返回 `annotation_job=null` 和 `auto_annotation_unavailable` 警告，不生成假框。
-- 拼接引擎尚未接入相机和任务接口；当前只能通过代码/测试调用。
-- 没有相机、评估、报告接口。
+- 拼接引擎尚未接入拼接任务和标准图接口；当前只能通过代码/测试调用。
+- 相机采集只支持当前机器的普通 UVC 摄像头；不保证所有相机都支持分辨率、曝光/对焦锁定。
+- OpenCV 不提供设备友好名称，`name` 返回 `null`，不伪造设备名。
+- 没有拼接任务、评估、报告接口。
 - 没有 BOM 解析和标注接口。
 - 未安装 PyTorch，未验证 CUDA/模型；`capabilities` 接口尚未实现。
 - 旧 PyQt 代码保留用于参考，不得被新 API 导入。

@@ -3,10 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from backend.config.settings import Settings
+from backend.services.camera_service import CameraService
 from backend.services.image_service import ImageService
 from backend.services.kit_service import KitService
+from backend.storage.camera_store import CameraStore
 from backend.storage.file_registry import FileRegistry
 from backend.storage.kit_store import KitStore
+from backend.vision.camera import CameraBackend
 
 
 @dataclass(slots=True)
@@ -16,17 +19,29 @@ class Container:
     kit_store: KitStore
     kit_service: KitService
     image_service: ImageService
+    camera_store: CameraStore
+    camera_service: CameraService
 
     @classmethod
-    def create(cls, settings: Settings) -> "Container":
+    def create(
+        cls,
+        settings: Settings,
+        camera_backend: CameraBackend | None = None,
+    ) -> "Container":
         registry = FileRegistry(settings.file_registry_path)
         kit_store = KitStore(settings)
         kit_service = KitService(kit_store, registry)
         image_service = ImageService(settings, kit_store, kit_service, registry)
+        camera_store = CameraStore(settings)
+        camera_service = CameraService(
+            settings, registry, camera_store, backend=camera_backend
+        )
         return cls(
             settings=settings,
             registry=registry,
             kit_store=kit_store,
             kit_service=kit_service,
             image_service=image_service,
+            camera_store=camera_store,
+            camera_service=camera_service,
         )

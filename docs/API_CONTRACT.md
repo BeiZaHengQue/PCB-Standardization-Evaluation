@@ -65,6 +65,13 @@
 | POST | `/api/v1/kits/{kit_id}/standard-image` | 201 | 上传标准图 |
 | GET | `/api/v1/kits/{kit_id}/images` | 200 | 图片列表 |
 | GET | `/api/v1/files/{file_id}` | 200 | 访问登记文件 |
+| GET | `/api/v1/camera/devices` | 200 | 枚举可用相机 |
+| POST | `/api/v1/camera/sessions` | 201 | 打开采集会话 |
+| GET | `/api/v1/camera/sessions/{session_id}` | 200 | 会话状态 |
+| POST | `/api/v1/camera/sessions/{session_id}/captures` | 201 | 拍一帧 |
+| GET | `/api/v1/camera/sessions/{session_id}/captures` | 200 | 帧列表 |
+| GET | `/api/v1/camera/sessions/{session_id}/preview` | 200 | 原始 JPEG 预览（新增） |
+| DELETE | `/api/v1/camera/sessions/{session_id}` | 200 | 关闭会话 |
 
 ## 3. 具体模型
 
@@ -247,7 +254,76 @@ Query：`limit`、`offset`、`status`、`q`。
 - 返回 `Cache-Control: private, max-age=3600`、`X-Content-Type-Options: nosniff`
 - 不向前端暴露本机绝对路径
 
-## 7. 已实现的稳定错误码
+## 7. 相机采集
+
+设备：
+
+```json
+{"data":[{"index":0,"name":null,"available":true,"backend":"opencv"}],"request_id":"uuid"}
+```
+
+- OpenCV 不提供设备友好名称，`name` 为 `null`，不伪造名称。
+- 当前探测 `index=0..3`；真实机器上 index 0 最高 1280×720（疑似电子显微镜），index 1/3 可到 4K。
+- 设备被占用时不出现在新会话可用列表里，打开会返回 `503 camera_unavailable`。
+
+打开会话请求：
+
+```json
+{"device_index":0,"width":1280,"height":720}
+```
+
+- `width`/`height` 必须同时提供或同时为 `null`；只是请求值，响应里的 `actual_width`/`actual_height` 是实际首帧尺寸。
+- 同设备同时只允许一个会话；打开失败或被占用返回 `503 camera_unavailable`，`details.reason` 为 `open_failed` 或 `busy`。
+
+会话响应（比主契约示例多三个字段）：
+
+```json
+{
+  "session_id":"uuid",
+  "status":"open",
+  "device_index":0,
+  "actual_width":1280,
+  "actual_height":720,
+  "capture_count":0,
+  "created_at":"2026-10-20T03:25:14.737891-04:00",
+  "closed_at":null,
+  "last_error":null
+}
+```
+
+拍摄请求：`{"label":"top_left"}`，`label` 可省略，最长 80 字符。响应：
+
+```json
+{
+  "capture_id":"uuid",
+  "image":{
+    "id":"uuid","kind":"camera_capture","original_filename":"capture_001.jpg",
+    "content_type":"image/jpeg","width":1280,"height":720,
+    "relative_url":"/api/v1/files/uuid","created_at":"..."
+  },
+  "sequence":1,
+  "label":"top_left"
+}
+```
+
+- 每帧独立写盘，不覆盖旧帧；存储为 JPEG（质量 95）。
+- `GET /captures` 返回 `data` 数组，按拍摄顺序排列，无 `meta`。
+- 关闭会话幂等；关闭后拍摄/预览返回 `409 camera_session_closed`。
+- 连续读帧失败达到阈值时，会话自动转 `closed`，`last_error` 记录原因。
+- 进程重启后，遗留 `open` 会话转 `closed`，`last_error=server_restarted`；已拍帧仍可通过列表和文件接口读取。
+
+### 预览（主契约缺失，需前端同步）
+
+```text
+GET /api/v1/camera/sessions/{session_id}/preview?width=960
+```
+
+- 成功返回原始 `image/jpeg`，不是 JSON 包裹。
+- `Cache-Control: no-store`；建议前端 5 FPS 轮询。
+- `width` 可选，160–1920，只缩小不放大。
+- 关闭后返回 `409 camera_session_closed`；暂无画面返回 `503 camera_unavailable`。
+
+## 8. 已实现的稳定错误码
 
 | Code | HTTP | 场景 |
 |---|---|---|
@@ -257,30 +333,37 @@ Query：`limit`、`offset`、`status`、`q`。
 | `file_too_large` | 413 | 上传超限 |
 | `file_type_not_supported` | 415 | 解码后不是 JPEG/PNG |
 | `image_decode_failed` | 422 | 空文件、损坏、像素超限 |
+| `camera_unavailable` | 503 | 摄像头打不开、被占用、无画面 |
+| `capture_failed` | 500 | 拍摄/预览编码失败 |
+| `camera_session_not_found` | 404 | 会话不存在（新增稳定码） |
+| `camera_session_closed` | 409 | 会话已关闭（新增稳定码） |
 | `not_found` | 404 | 路由不存在 |
 | `method_not_allowed` | 405 | 方法不允许 |
 | `internal_error` | 500 | 未预期异常 |
 
 主契约建议表中的其余错误码会在对应功能实现时启用。
 
-## 8. 尚未实现（不要据此联调）
+## 9. 尚未实现（不要据此联调）
 
 - `GET /api/v1/system/capabilities`
 - `GET /api/v1/jobs/{job_id}`
 - BOM 上传/读取/修改
 - 自动标注、标注 CRUD、批量复核
 - 发布接口
-- 相机、拼接、评估、报告
+- 拼接任务、把拼接图设为标准图、评估、报告
 - `GET annotations` 的 `image_id` 过滤
 
-## 9. 开发期 CORS
+## 10. 开发期 CORS
 
 允许来源正则：`^https?://(127\.0\.0\.1|localhost)(:\d+)?$`。
 
 生产形态下前端构建产物如何由后端托管尚未实现；Vite 开发服务器可直接跨端口调用。
 
-## 10. 需要前端确认的扩展
+## 11. 需要前端确认的扩展
 
 1. `annotation_summary`、`publish_check`、`BomSummary` 的具体字段（见本文第 3 节）。
 2. 标注接口的 `image_id` 过滤参数（后续切片）。
 3. 异步任务重启恢复时的 `job_interrupted` 错误码（后续切片，属主契约建议表之外的新增稳定码）。
+4. 相机预览接口 `GET /camera/sessions/{id}/preview`（本文第 7 节）：返回原始 JPEG，不是 JSON 包裹。
+5. 相机新增错误码 `camera_session_not_found`（404）、`camera_session_closed`（409），以及会话响应中的 `capture_count`/`created_at`/`closed_at`/`last_error` 字段。
+6. `ImageAsset.kind` 新增 `camera_capture`。

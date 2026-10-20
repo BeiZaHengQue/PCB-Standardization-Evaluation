@@ -57,6 +57,11 @@ def test_openapi_only_lists_implemented_endpoints(client: TestClient) -> None:
         "/api/v1/kits/{kit_id}/images",
         "/api/v1/kits/{kit_id}/standard-image",
         "/api/v1/files/{file_id}",
+        "/api/v1/camera/devices",
+        "/api/v1/camera/sessions",
+        "/api/v1/camera/sessions/{session_id}",
+        "/api/v1/camera/sessions/{session_id}/captures",
+        "/api/v1/camera/sessions/{session_id}/preview",
     }
 
 

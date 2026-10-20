@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from backend.schemas.common import Issue
 
-ImageKind = Literal["standard_uploaded", "standard_stitched"]
+ImageKind = Literal["standard_uploaded", "standard_stitched", "camera_capture"]
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 
 

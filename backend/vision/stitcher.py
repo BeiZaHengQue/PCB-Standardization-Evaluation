@@ -1,0 +1,877 @@
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import asdict, dataclass
+from typing import Any, Sequence
+
+import cv2
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class StitchOptions:
+    """拼接参数。默认值面向 720p/1080p 的 PCB 局部照片。"""
+
+    max_feature_dimension: int = 1600
+    max_output_pixels: int = 24_000_000
+    max_output_dimension: int = 12_000
+    min_images: int = 2
+    min_matches: int = 30
+    min_inlier_ratio: float = 0.30
+    min_overlap_ratio: float = 0.15
+    min_blur_variance: float = 20.0
+    max_exposure_delta: float = 40.0
+    max_reprojection_error: float = 4.0
+    ransac_threshold: float = 5.0
+    lowe_ratio: float = 0.7
+    correct_exposure: bool = False
+
+
+@dataclass(slots=True)
+class FrameQuality:
+    index: int
+    width: int
+    height: int
+    blur_variance: float
+    mean_brightness: float
+
+
+@dataclass(slots=True)
+class PairQuality:
+    index: int
+    matches: int
+    inliers: int
+    inlier_ratio: float
+    overlap_ratio: float
+    reprojection_error: float
+    ok: bool
+    exposure_delta: float = 0.0
+    reason_code: str | None = None
+    reason_message: str | None = None
+
+
+@dataclass(slots=True)
+class StitchQuality:
+    passed: bool
+    score: float | None
+    warnings: list[dict[str, str]]
+    failure_code: str | None
+    failure_reason: str | None
+    failure_message: str | None
+    coverage_ratio: float | None
+    frames: list[FrameQuality]
+    pairs: list[PairQuality]
+
+    def to_dict(self, *, include_internal: bool = False) -> dict[str, Any]:
+        quality = {
+            "passed": self.passed,
+            "score": self.score,
+            "warnings": self.warnings,
+        }
+        if include_internal:
+            quality.update(
+                {
+                    "coverage_ratio": self.coverage_ratio,
+                    "failure_code": self.failure_code,
+                    "failure_reason": self.failure_reason,
+                    "failure_message": self.failure_message,
+                    "frames": [asdict(frame) for frame in self.frames],
+                    "pairs": [asdict(pair) for pair in self.pairs],
+                }
+            )
+        return quality
+
+
+@dataclass(slots=True)
+class StitchResult:
+    image: np.ndarray | None
+    diagnostic_image: np.ndarray | None
+    quality: StitchQuality
+    scale: float
+
+
+@dataclass(slots=True)
+class _PreparedFrame:
+    bgr: np.ndarray
+    feature_gray: np.ndarray
+    scale_x: float
+    scale_y: float
+
+
+def stitch_frames(
+    frames: Sequence[np.ndarray],
+    options: StitchOptions | None = None,
+) -> StitchResult:
+    """按拍摄顺序拼接图像。
+
+    只处理相邻帧，调用方需保证 capture sequence 是空间上连续的拍摄顺序。
+    任何一对相邻帧失败都会整体失败，并保留诊断图和数值指标。
+    """
+
+    opts = options or StitchOptions()
+    frame_quality: list[FrameQuality] = []
+    warnings: list[dict[str, str]] = []
+
+    if len(frames) < opts.min_images:
+        return _failure(
+            code="stitching_insufficient_images",
+            reason="insufficient_images",
+            message=f"至少需要 {opts.min_images} 张图片才能拼接",
+            frame_quality=frame_quality,
+            pairs=[],
+        )
+
+    prepared: list[_PreparedFrame] = []
+    raw_frames: list[np.ndarray] = []
+    for index, frame in enumerate(frames):
+        normalized = _to_bgr(frame)
+        if normalized is None:
+            return _failure(
+                code="stitching_failed",
+                reason="invalid_frame",
+                message=f"第 {index} 张图片为空或格式不支持",
+                frame_quality=frame_quality,
+                pairs=[],
+            )
+        raw_frames.append(normalized)
+
+        gray = cv2.cvtColor(normalized, cv2.COLOR_BGR2GRAY)
+        blur_variance = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        mean_brightness = float(gray.mean())
+        frame_quality.append(
+            FrameQuality(
+                index=index,
+                width=int(normalized.shape[1]),
+                height=int(normalized.shape[0]),
+                blur_variance=blur_variance,
+                mean_brightness=mean_brightness,
+            )
+        )
+        if blur_variance < opts.min_blur_variance:
+            return _failure(
+                code="stitching_failed",
+                reason="blur",
+                message=f"第 {index} 张图片模糊，清晰度 {blur_variance:.1f} 低于阈值",
+                frame_quality=frame_quality,
+                pairs=[],
+                diagnostic=_frames_diagnostic(prepared_frames=raw_frames, quality=frame_quality),
+            )
+
+        resized, scale_x, scale_y = _resize_for_features(
+            normalized, opts.max_feature_dimension
+        )
+        prepared.append(
+            _PreparedFrame(
+                bgr=normalized,
+                feature_gray=cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY),
+                scale_x=scale_x,
+                scale_y=scale_y,
+            )
+        )
+
+    # 单帧平均亮度只作为预警；真正的曝光判断在配准后的重叠区域做，
+    # 否则两帧拍到不同比例的 PCB/背景也会被误判。
+    for index in range(1, len(frame_quality)):
+        delta = abs(
+            frame_quality[index].mean_brightness
+            - frame_quality[index - 1].mean_brightness
+        )
+        if delta > opts.max_exposure_delta * 0.5:
+            warnings.append(
+                {
+                    "code": "exposure_difference",
+                    "message": f"第 {index - 1} 张与第 {index} 张整体亮度差异较大，请留意接缝",
+                }
+            )
+
+    pairs: list[PairQuality] = []
+    homographies: list[np.ndarray] = []
+    diagnostic: np.ndarray | None = None
+
+    for index in range(1, len(prepared)):
+        previous = prepared[index - 1]
+        current = prepared[index]
+        pair, homography_feature, visual = _match_pair(
+            previous.feature_gray, current.feature_gray, opts, index
+        )
+        pairs.append(pair)
+        diagnostic = visual
+        if not pair.ok:
+            logger.info(
+                "拼接失败 pair=%s reason=%s matches=%s inliers=%s overlap=%.3f",
+                index,
+                pair.reason_code,
+                pair.matches,
+                pair.inliers,
+                pair.overlap_ratio,
+            )
+            return _failure(
+                code="stitching_failed",
+                reason=pair.reason_code or "pair_failed",
+                message=pair.reason_message or f"第 {index - 1} 张与第 {index} 张无法配准",
+                frame_quality=frame_quality,
+                pairs=pairs,
+                diagnostic=visual,
+            )
+
+        if pair.overlap_ratio > 0.98:
+            warnings.append(
+                {
+                    "code": "duplicate_capture",
+                    "message": f"第 {index - 1} 张与第 {index} 张几乎完全重叠，可能重复拍摄",
+                }
+            )
+
+        homographies.append(
+            _feature_homography_to_full(
+                homography_feature, previous, current
+            )
+        )
+
+    cumulative: list[np.ndarray] = [np.eye(3, dtype=np.float64)]
+    for homography in homographies:
+        cumulative.append(cumulative[-1] @ homography)
+
+    corners: list[np.ndarray] = []
+    for frame, transform in zip(prepared, cumulative):
+        height, width = frame.bgr.shape[:2]
+        rect = np.float32([[0, 0], [width, 0], [width, height], [0, height]])
+        corners.append(cv2.perspectiveTransform(rect.reshape(-1, 1, 2), transform).reshape(-1, 2))
+    all_corners = np.concatenate(corners, axis=0)
+    if not np.all(np.isfinite(all_corners)):
+        return _failure(
+            code="stitching_failed",
+            reason="geometry_inconsistent",
+            message="累计变换出现非法坐标，无法拼接",
+            frame_quality=frame_quality,
+            pairs=pairs,
+            diagnostic=diagnostic,
+        )
+
+    min_x, min_y = all_corners.min(axis=0)
+    max_x, max_y = all_corners.max(axis=0)
+    raw_width = float(max_x - min_x)
+    raw_height = float(max_y - min_y)
+    if raw_width <= 1 or raw_height <= 1:
+        return _failure(
+            code="stitching_failed",
+            reason="geometry_inconsistent",
+            message="拼接画布尺寸非法",
+            frame_quality=frame_quality,
+            pairs=pairs,
+            diagnostic=diagnostic,
+        )
+
+    scale = 1.0
+    if max(raw_width, raw_height) > opts.max_output_dimension:
+        scale = min(scale, opts.max_output_dimension / max(raw_width, raw_height))
+    if raw_width * raw_height * scale * scale > opts.max_output_pixels:
+        scale = min(scale, math.sqrt(opts.max_output_pixels / (raw_width * raw_height)))
+    if scale < 0.05:
+        return _failure(
+            code="stitching_failed",
+            reason="output_too_large",
+            message="拼接结果尺寸过大，请减少拍摄数量或降低分辨率",
+            frame_quality=frame_quality,
+            pairs=pairs,
+            diagnostic=diagnostic,
+        )
+    if scale < 0.99:
+        warnings.append(
+            {
+                "code": "downscaled_output",
+                "message": f"拼接结果按 {scale:.2f} 倍缩放以控制输出尺寸",
+            }
+        )
+
+    canvas_width = max(1, int(math.ceil(raw_width * scale)))
+    canvas_height = max(1, int(math.ceil(raw_height * scale)))
+    translate = np.array(
+        [
+            [scale, 0.0, -min_x * scale],
+            [0.0, scale, -min_y * scale],
+            [0.0, 0.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+    output_transforms = [translate @ transform for transform in cumulative]
+
+    reference_brightness = frame_quality[0].mean_brightness
+    accumulator = np.zeros((canvas_height, canvas_width, 3), dtype=np.float32)
+    weight_sum = np.zeros((canvas_height, canvas_width), dtype=np.float32)
+
+    for index, (frame, transform) in enumerate(zip(prepared, output_transforms)):
+        source = frame.bgr
+        if opts.correct_exposure:
+            gain = _exposure_gain(reference_brightness, frame_quality[index].mean_brightness)
+            if abs(gain - 1.0) > 0.01:
+                source = np.clip(source.astype(np.float32) * gain, 0, 255).astype(np.uint8)
+
+        warped = cv2.warpPerspective(
+            source,
+            transform,
+            (canvas_width, canvas_height),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=(0, 0, 0),
+        )
+        mask = cv2.warpPerspective(
+            np.full(source.shape[:2], 255, dtype=np.uint8),
+            transform,
+            (canvas_width, canvas_height),
+            flags=cv2.INTER_NEAREST,
+        )
+        inside = mask > 0
+        if not np.any(inside):
+            return _failure(
+                code="stitching_failed",
+                reason="geometry_inconsistent",
+                message=f"第 {index} 张图片变换后不在画布内",
+                frame_quality=frame_quality,
+                pairs=pairs,
+                diagnostic=diagnostic,
+            )
+
+        distance = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
+        peak = float(distance.max())
+        weight = np.zeros_like(distance, dtype=np.float32)
+        if peak > 0:
+            weight[inside] = distance[inside] / peak
+        weight[inside] += 0.05
+
+        accumulator += warped.astype(np.float32) * weight[..., None]
+        weight_sum += weight
+
+    blended = accumulator / np.maximum(weight_sum[..., None], 1e-6)
+    image = np.clip(blended, 0, 255).astype(np.uint8)
+    coverage_ratio = float((weight_sum > 0).mean())
+
+    if coverage_ratio < 0.35:
+        warnings.append(
+            {
+                "code": "low_coverage",
+                "message": f"拼接图有效覆盖比例仅 {coverage_ratio:.0%}，请确认是否漏拍",
+            }
+        )
+
+    logger.info(
+        "拼接完成 frames=%s pairs=%s canvas=%sx%s scale=%.3f coverage=%.3f",
+        len(prepared),
+        len(pairs),
+        canvas_width,
+        canvas_height,
+        scale,
+        coverage_ratio,
+    )
+    return StitchResult(
+        image=image,
+        diagnostic_image=diagnostic,
+        quality=StitchQuality(
+            passed=True,
+            score=None,
+            warnings=warnings,
+            failure_code=None,
+            failure_reason=None,
+            failure_message=None,
+            coverage_ratio=coverage_ratio,
+            frames=frame_quality,
+            pairs=pairs,
+        ),
+        scale=scale,
+    )
+
+
+def _match_pair(
+    gray_a: np.ndarray,
+    gray_b: np.ndarray,
+    opts: StitchOptions,
+    index: int,
+) -> tuple[PairQuality, np.ndarray | None, np.ndarray | None]:
+    """估计 current(b) 到 previous(a) 的单应矩阵。"""
+
+    sift = cv2.SIFT_create(nfeatures=5000, contrastThreshold=0.03)
+    keypoints_a, descriptors_a = sift.detectAndCompute(gray_a, None)
+    keypoints_b, descriptors_b = sift.detectAndCompute(gray_b, None)
+
+    if (
+        descriptors_a is None
+        or descriptors_b is None
+        or len(keypoints_a) < opts.min_matches
+        or len(keypoints_b) < opts.min_matches
+    ):
+        return (
+            PairQuality(
+                index=index,
+                matches=0,
+                inliers=0,
+                inlier_ratio=0.0,
+                overlap_ratio=0.0,
+                reprojection_error=0.0,
+                ok=False,
+                reason_code="feature_insufficient",
+                reason_message=f"第 {index - 1} 张与第 {index} 张可用于匹配的特征不足",
+            ),
+            None,
+            None,
+        )
+
+    matcher = cv2.FlannBasedMatcher(
+        {"algorithm": 1, "trees": 5}, {"checks": 50}
+    )
+    knn = matcher.knnMatch(descriptors_b, descriptors_a, k=2)
+    good = [
+        pair[0]
+        for pair in knn
+        if len(pair) == 2 and pair[0].distance < opts.lowe_ratio * pair[1].distance
+    ]
+    if len(good) < opts.min_matches:
+        return (
+            PairQuality(
+                index=index,
+                matches=len(good),
+                inliers=0,
+                inlier_ratio=0.0,
+                overlap_ratio=0.0,
+                reprojection_error=0.0,
+                ok=False,
+                reason_code="feature_insufficient",
+                reason_message=(
+                    f"第 {index - 1} 张与第 {index} 张稳定匹配点只有 {len(good)} 个，"
+                    "请增加重叠区域"
+                ),
+            ),
+            None,
+            None,
+        )
+
+    source = np.float32([keypoints_b[match.queryIdx].pt for match in good]).reshape(-1, 1, 2)
+    target = np.float32([keypoints_a[match.trainIdx].pt for match in good]).reshape(-1, 1, 2)
+    homography, mask = cv2.findHomography(
+        source, target, cv2.RANSAC, opts.ransac_threshold
+    )
+
+    if homography is None or mask is None:
+        return (
+            PairQuality(
+                index=index,
+                matches=len(good),
+                inliers=0,
+                inlier_ratio=0.0,
+                overlap_ratio=0.0,
+                reprojection_error=0.0,
+                ok=False,
+                reason_code="homography_failed",
+                reason_message=f"第 {index - 1} 张与第 {index} 张无法计算稳定的透视变换",
+            ),
+            None,
+            _draw_pair_visual(gray_a, keypoints_a, gray_b, keypoints_b, good, None),
+        )
+
+    inlier_mask = mask.ravel().astype(bool)
+    inliers = int(inlier_mask.sum())
+    inlier_ratio = inliers / len(good) if good else 0.0
+    visual = _draw_pair_visual(
+        gray_a, keypoints_a, gray_b, keypoints_b, good, inlier_mask
+    )
+
+    if inliers < opts.min_matches or inlier_ratio < opts.min_inlier_ratio:
+        return (
+            PairQuality(
+                index=index,
+                matches=len(good),
+                inliers=inliers,
+                inlier_ratio=inlier_ratio,
+                overlap_ratio=0.0,
+                reprojection_error=0.0,
+                ok=False,
+                reason_code="geometry_inconsistent",
+                reason_message=(
+                    f"第 {index - 1} 张与第 {index} 张内点比例仅 {inlier_ratio:.0%}，"
+                    "可能是重复纹理或重叠不足"
+                ),
+            ),
+            None,
+            visual,
+        )
+
+    geometry_ok, geometry_reason = _validate_homography(
+        homography, (gray_b.shape[1], gray_b.shape[0]), (gray_a.shape[1], gray_a.shape[0])
+    )
+    if not geometry_ok:
+        return (
+            PairQuality(
+                index=index,
+                matches=len(good),
+                inliers=inliers,
+                inlier_ratio=inlier_ratio,
+                overlap_ratio=0.0,
+                reprojection_error=0.0,
+                ok=False,
+                reason_code="geometry_inconsistent",
+                reason_message=f"第 {index - 1} 张与第 {index} 张几何关系异常: {geometry_reason}",
+            ),
+            None,
+            visual,
+        )
+
+    overlap = _overlap_ratio(
+        homography, (gray_b.shape[1], gray_b.shape[0]), (gray_a.shape[1], gray_a.shape[0])
+    )
+    error = _reprojection_error(homography, source[inlier_mask], target[inlier_mask])
+
+    if overlap < opts.min_overlap_ratio:
+        return (
+            PairQuality(
+                index=index,
+                matches=len(good),
+                inliers=inliers,
+                inlier_ratio=inlier_ratio,
+                overlap_ratio=overlap,
+                reprojection_error=error,
+                ok=False,
+                reason_code="overlap_insufficient",
+                reason_message=(
+                    f"第 {index - 1} 张与第 {index} 张重叠约 {overlap:.0%}，"
+                    f"低于 {opts.min_overlap_ratio:.0%}"
+                ),
+            ),
+            None,
+            visual,
+        )
+
+    exposure_delta = _overlap_exposure_delta(gray_a, gray_b, homography)
+    if exposure_delta > opts.max_exposure_delta:
+        return (
+            PairQuality(
+                index=index,
+                matches=len(good),
+                inliers=inliers,
+                inlier_ratio=inlier_ratio,
+                overlap_ratio=overlap,
+                reprojection_error=error,
+                ok=False,
+                exposure_delta=exposure_delta,
+                reason_code="exposure_mismatch",
+                reason_message=(
+                    f"第 {index - 1} 张与第 {index} 张重叠区域亮度差 {exposure_delta:.1f} 过大，"
+                    "请固定曝光后重新拍摄"
+                ),
+            ),
+            None,
+            visual,
+        )
+
+    if error > opts.max_reprojection_error:
+        return (
+            PairQuality(
+                index=index,
+                matches=len(good),
+                inliers=inliers,
+                inlier_ratio=inlier_ratio,
+                overlap_ratio=overlap,
+                reprojection_error=error,
+                ok=False,
+                exposure_delta=exposure_delta,
+                reason_code="geometry_inconsistent",
+                reason_message=(
+                    f"第 {index - 1} 张与第 {index} 张重投影误差 {error:.2f}px 过大"
+                ),
+            ),
+            None,
+            visual,
+        )
+
+    return (
+        PairQuality(
+            index=index,
+            matches=len(good),
+            inliers=inliers,
+            inlier_ratio=inlier_ratio,
+            overlap_ratio=overlap,
+            reprojection_error=error,
+            ok=True,
+            exposure_delta=exposure_delta,
+        ),
+        homography,
+        visual,
+    )
+
+
+def _feature_homography_to_full(
+    homography: np.ndarray,
+    previous: _PreparedFrame,
+    current: _PreparedFrame,
+) -> np.ndarray:
+    """把特征尺度上的 b→a 单应矩阵换算到原始分辨率。"""
+
+    scale_previous_inv = np.array(
+        [
+            [1.0 / previous.scale_x, 0.0, 0.0],
+            [0.0, 1.0 / previous.scale_y, 0.0],
+            [0.0, 0.0, 1.0],
+        ]
+    )
+    scale_current = np.array(
+        [
+            [current.scale_x, 0.0, 0.0],
+            [0.0, current.scale_y, 0.0],
+            [0.0, 0.0, 1.0],
+        ]
+    )
+    full = scale_previous_inv @ homography @ scale_current
+    return full / full[2, 2]
+
+
+def _validate_homography(
+    homography: np.ndarray,
+    source_shape: tuple[int, int],
+    target_shape: tuple[int, int],
+) -> tuple[bool, str]:
+    if not np.all(np.isfinite(homography)):
+        return False, "矩阵包含非法数值"
+    if abs(float(np.linalg.det(homography))) < 1e-9:
+        return False, "矩阵不可逆"
+    if float(np.linalg.det(homography[:2, :2])) <= 0:
+        return False, "疑似镜像或翻转"
+
+    source_width, source_height = source_shape
+    target_width, target_height = target_shape
+    max_dimension = max(source_width, source_height, target_width, target_height)
+    if (
+        abs(homography[2, 0]) * max_dimension > 0.5
+        or abs(homography[2, 1]) * max_dimension > 0.5
+    ):
+        return False, "透视畸变过大"
+
+    corners = np.float32(
+        [[0, 0], [source_width, 0], [source_width, source_height], [0, source_height]]
+    ).reshape(-1, 1, 2)
+    transformed = cv2.perspectiveTransform(corners, homography).reshape(-1, 2)
+    if not np.all(np.isfinite(transformed)):
+        return False, "变换后坐标非法"
+
+    area = abs(float(cv2.contourArea(transformed)))
+    original_area = float(source_width * source_height)
+    if original_area <= 0 or area <= 0:
+        return False, "变换后面积非法"
+    ratio = area / original_area
+    if ratio < 0.2 or ratio > 5.0:
+        return False, "变换后尺度异常"
+
+    center = transformed.mean(axis=0)
+    target_center = np.array([target_width / 2.0, target_height / 2.0])
+    if float(np.linalg.norm(center - target_center)) > 2.0 * max(target_width, target_height):
+        return False, "变换位移过大"
+
+    return True, ""
+
+
+def _overlap_ratio(
+    homography: np.ndarray,
+    source_shape: tuple[int, int],
+    target_shape: tuple[int, int],
+) -> float:
+    source_width, source_height = source_shape
+    target_width, target_height = target_shape
+    source_rect = np.float32(
+        [[0, 0], [source_width, 0], [source_width, source_height], [0, source_height]]
+    )
+    target_rect = np.float32(
+        [[0, 0], [target_width, 0], [target_width, target_height], [0, target_height]]
+    )
+    transformed = cv2.perspectiveTransform(
+        source_rect.reshape(-1, 1, 2), homography
+    ).reshape(-1, 2)
+    intersection, _ = cv2.intersectConvexConvex(target_rect, transformed)
+    source_area = abs(float(cv2.contourArea(transformed)))
+    target_area = float(target_width * target_height)
+    denominator = max(1.0, min(source_area, target_area))
+    return min(1.0, max(0.0, float(intersection) / denominator))
+
+
+def _reprojection_error(
+    homography: np.ndarray, source: np.ndarray, target: np.ndarray
+) -> float:
+    if len(source) == 0:
+        return 0.0
+    projected = cv2.perspectiveTransform(source.reshape(-1, 1, 2), homography).reshape(-1, 2)
+    return float(np.linalg.norm(projected - target.reshape(-1, 2), axis=1).mean())
+
+
+def _overlap_exposure_delta(
+    gray_a: np.ndarray, gray_b: np.ndarray, homography: np.ndarray
+) -> float:
+    height, width = gray_a.shape[:2]
+    warped_b = cv2.warpPerspective(
+        gray_b,
+        homography,
+        (width, height),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    )
+    mask = cv2.warpPerspective(
+        np.full(gray_b.shape[:2], 255, dtype=np.uint8),
+        homography,
+        (width, height),
+        flags=cv2.INTER_NEAREST,
+    )
+    eroded = cv2.erode(mask, np.ones((5, 5), dtype=np.uint8))
+    if not np.any(eroded > 0):
+        eroded = mask
+    valid = eroded > 0
+    if not np.any(valid):
+        return 0.0
+    return abs(float(gray_a[valid].mean()) - float(warped_b[valid].mean()))
+
+
+def _draw_pair_visual(
+    gray_a: np.ndarray,
+    keypoints_a: Sequence[cv2.KeyPoint],
+    gray_b: np.ndarray,
+    keypoints_b: Sequence[cv2.KeyPoint],
+    matches: Sequence[cv2.DMatch],
+    inlier_mask: np.ndarray | None,
+) -> np.ndarray:
+    mask = None
+    if inlier_mask is not None:
+        mask = inlier_mask.astype(np.uint8).ravel().tolist()
+    visual = cv2.drawMatches(
+        gray_b,
+        list(keypoints_b),
+        gray_a,
+        list(keypoints_a),
+        list(matches),
+        None,
+        matchColor=(0, 220, 0),
+        singlePointColor=(0, 0, 255),
+        matchesMask=mask,
+        flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS,
+    )
+    return _limit_width(visual, 1600)
+
+
+def _frames_diagnostic(
+    prepared_frames: Sequence[np.ndarray], quality: Sequence[FrameQuality]
+) -> np.ndarray | None:
+    if not quality:
+        return None
+    tiles: list[np.ndarray] = []
+    for item in quality:
+        if item.index < len(prepared_frames):
+            frame = prepared_frames[item.index]
+        else:
+            frame = np.full((240, 320, 3), 40, dtype=np.uint8)
+        tile = _resize_height(_to_bgr(frame), 240)
+        cv2.putText(
+            tile,
+            f"#{item.index} blur={item.blur_variance:.0f} mean={item.mean_brightness:.0f}",
+            (6, 20),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.45,
+            (0, 255, 255),
+            1,
+            cv2.LINE_AA,
+        )
+        tiles.append(tile)
+    if not tiles:
+        return None
+    height = max(tile.shape[0] for tile in tiles)
+    width = sum(tile.shape[1] for tile in tiles)
+    canvas = np.zeros((height, width, 3), dtype=np.uint8)
+    x = 0
+    for tile in tiles:
+        canvas[: tile.shape[0], x : x + tile.shape[1]] = tile
+        x += tile.shape[1]
+    return _limit_width(canvas, 1600)
+
+
+def _failure(
+    *,
+    code: str,
+    reason: str,
+    message: str,
+    frame_quality: list[FrameQuality],
+    pairs: list[PairQuality],
+    diagnostic: np.ndarray | None = None,
+) -> StitchResult:
+    return StitchResult(
+        image=None,
+        diagnostic_image=diagnostic,
+        quality=StitchQuality(
+            passed=False,
+            score=None,
+            warnings=[],
+            failure_code=code,
+            failure_reason=reason,
+            failure_message=message,
+            coverage_ratio=None,
+            frames=frame_quality,
+            pairs=pairs,
+        ),
+        scale=1.0,
+    )
+
+
+def _to_bgr(frame: np.ndarray | None) -> np.ndarray | None:
+    if frame is None:
+        return None
+    array = np.asarray(frame)
+    if array.size == 0:
+        return None
+    if array.dtype != np.uint8:
+        array = np.clip(array, 0, 255).astype(np.uint8)
+    if array.ndim == 2:
+        return cv2.cvtColor(array, cv2.COLOR_GRAY2BGR)
+    if array.ndim != 3:
+        return None
+    if array.shape[2] == 4:
+        return cv2.cvtColor(array, cv2.COLOR_BGRA2BGR)
+    if array.shape[2] == 3:
+        return array
+    return None
+
+
+def _resize_for_features(
+    frame: np.ndarray, max_dimension: int
+) -> tuple[np.ndarray, float, float]:
+    height, width = frame.shape[:2]
+    longest = max(height, width)
+    if longest <= max_dimension:
+        return frame, 1.0, 1.0
+    scale = max_dimension / longest
+    new_width = max(1, int(round(width * scale)))
+    new_height = max(1, int(round(height * scale)))
+    resized = cv2.resize(frame, (new_width, new_height), interpolation=cv2.INTER_AREA)
+    return resized, new_width / width, new_height / height
+
+
+def _resize_height(frame: np.ndarray, target_height: int) -> np.ndarray:
+    height, width = frame.shape[:2]
+    scale = target_height / height
+    return cv2.resize(
+        frame,
+        (max(1, int(round(width * scale))), target_height),
+        interpolation=cv2.INTER_AREA,
+    )
+
+
+def _limit_width(frame: np.ndarray, max_width: int) -> np.ndarray:
+    height, width = frame.shape[:2]
+    if width <= max_width:
+        return frame
+    scale = max_width / width
+    return cv2.resize(
+        frame,
+        (max_width, max(1, int(round(height * scale)))),
+        interpolation=cv2.INTER_AREA,
+    )
+
+
+def _exposure_gain(reference: float, current: float) -> float:
+    if current <= 1e-3:
+        return 1.0
+    return min(1.25, max(0.8, reference / current))

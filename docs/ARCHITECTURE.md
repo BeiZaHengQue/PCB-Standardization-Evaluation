@@ -14,6 +14,8 @@ schemas/    Pydantic 请求/响应模型
 services/   套件、图片业务流程
    ↓
 storage/    JSON 与文件持久化
+
+vision/     纯图像算法（独立于 Web 与存储）
 ```
 
 - `api/` 不直接读写文件、不实现图像算法。
@@ -21,6 +23,7 @@ storage/    JSON 与文件持久化
 - `storage/` 不依赖 API 层。
 - `core/` 放跨层错误类型、日志；旧 PyQt 业务模块也在这里，但新代码不导入。
 - `utils/` 只放无状态函数（时间、图片校验、文件名字符串处理）。
+- `vision/` 只接收 `numpy` 图像和参数、返回图像与诊断数据，不导入 FastAPI、service 或 storage。
 
 ## 关键模块
 
@@ -37,6 +40,7 @@ storage/    JSON 与文件持久化
 | `backend/storage/kit_store.py` | 套件目录与 JSON 文件唯一入口 |
 | `backend/storage/file_registry.py` | `file_id → 相对路径` 登记表 |
 | `backend/storage/json_store.py` | 进程内锁 + 临时文件 + `os.replace` 原子写 |
+| `backend/vision/stitcher.py` | 相邻帧 SIFT/FLANN/RANSAC 配准、单应链、羽化融合、质量门槛与诊断 |
 
 ## 请求生命周期
 
@@ -87,6 +91,16 @@ data/file_registry.json             file_id → 相对路径/类型/套件
 5. 写文件登记表、追加 `images.json`、更新套件 `standard_image`。
 6. `auto_annotate=true` 时当前只返回 `auto_annotation_unavailable` 警告；不创建假任务、不生成假框。
 
+## 拼接引擎
+
+- 输入是按拍摄顺序排列的图像列表；仅配准相邻帧，因此调用方必须保证相邻拍摄在空间上连续且有重叠。
+- 每对相邻帧：SIFT 特征 → FLANN + Lowe ratio → RANSAC 单应 → 内点/几何/重叠率/重投影校验。
+- 单应矩阵按特征缩放尺度换算回原始分辨率，再按 `C_i = C_{i-1} @ H_i` 累积到第一帧。
+- 曝光差异在实际重叠区域比较；避免把“两帧拍到不同内容”误判为曝光不一致。
+- 输出画布受 `max_output_dimension` 与 `max_output_pixels` 限制，超出时整体缩放并给出 warning。
+- 融合使用距离变换羽化权重，不生成假质量分；`score` 为 `null`。
+- 任一对相邻帧失败则整体失败，保留诊断图、匹配数、内点数、重叠率、重投影误差和明确失败原因。
+
 ## 旧代码边界
 
 - `backend/ui/`、`main_teacher.py`、`main_student.py`、`core/` 下的旧业务模块保留原位作为参考。
@@ -100,5 +114,6 @@ data/file_registry.json             file_id → 相对路径/类型/套件
 - 标注 CRUD、发布接口、异步任务持久化与重启恢复。
 - `GET annotations` 的可选 `image_id` 过滤（已确认方向，需与前端同步）。
 - 自动标注任务在模型未就绪时的 job 状态（当前未创建 job）。
-- 相机、拼接、评估、报告。
+- 相机采集接口（含实时预览，契约尚无此接口）、拼接任务 API、把拼接图设为标准图。
+- 评估、报告。
 - 前端工程与构建产物托管。

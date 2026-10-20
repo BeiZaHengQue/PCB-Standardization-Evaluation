@@ -14,11 +14,11 @@
 - 标准 PCB 图片上传（JPEG/PNG，真实解码校验、大小/像素限制）
 - 套件图片列表、已登记文件访问
 - 本地 JSON + 目录持久化，重启后数据仍在
-- 相机设备枚举、采集会话、JPEG 快照预览、逐帧保存与关闭释放
+- 相机设备枚举、采集会话、JPEG 快照预览、逐帧保存、单帧删除与关闭释放
 - 离线图像拼接引擎（SIFT/FLANN/RANSAC、顺序单应链、羽化融合、质量门槛、失败诊断）
 - 异步拼接任务：持久化、进度查询、重启中断恢复、失败原因与诊断图
 - 把成功拼接结果设为套件标准图
-- pytest 自动化测试（66 个用例）
+- pytest 自动化测试（69 个用例）
 
 **未实现**：系统能力探测、BOM 解析、标注 CRUD、发布接口、自动标注、评估、报告。接口契约中的其余部分见 `docs/TODO.md`。
 
@@ -89,6 +89,7 @@ Invoke-RestMethod http://127.0.0.1:8765/api/v1/health
 | GET | `/api/v1/camera/sessions/{session_id}` |
 | POST | `/api/v1/camera/sessions/{session_id}/captures` |
 | GET | `/api/v1/camera/sessions/{session_id}/captures` |
+| DELETE | `/api/v1/camera/sessions/{session_id}/captures/{capture_id}` |
 | GET | `/api/v1/camera/sessions/{session_id}/preview` |
 | DELETE | `/api/v1/camera/sessions/{session_id}` |
 | GET | `/api/v1/jobs/{job_id}` |
@@ -111,6 +112,18 @@ GET /api/v1/camera/sessions/{session_id}/preview?width=960
 - `width` 可选，范围 160–1920，只缩小不放大。
 - 会话关闭或读取失败返回契约错误 JSON（`camera_session_closed` / `camera_unavailable`）。
 - 该接口和 `camera_session_not_found`、`camera_session_closed` 两个错误码需要前端同步。
+
+### 采集帧删除（契约补充）
+
+```text
+DELETE /api/v1/camera/sessions/{session_id}/captures/{capture_id}
+```
+
+- 响应 `{"deleted": true, "capture_id": "uuid"}`。
+- 打开中或已关闭的会话都可以删除；同时删除元数据、文件登记和 JPEG 文件。
+- 剩余帧的 `sequence` 重新连续编号为 `1..N`，后续新拍摄从 `N+1` 继续。
+- 未知会话返回 `404 camera_session_not_found`；未知帧返回 `404 file_not_found`。
+- 删除正在被排队/运行拼接任务引用的帧，会让该任务以 `stitching_failed` / `details.reason=capture_missing` 失败，需重新提交任务。
 
 ## 图像拼接
 

@@ -237,7 +237,14 @@ class JobService:
             capture_ids = list(job["payload"]["capture_ids"])
             frames: list[np.ndarray] = []
             for capture_id in capture_ids:
-                _, path = self.image_service.resolve_file(capture_id)
+                try:
+                    _, path = self.image_service.resolve_file(capture_id)
+                except AppError as exc:
+                    raise _JobFailure(
+                        STITCHING_FAILED,
+                        f"采集帧 {capture_id} 已被删除或不可访问",
+                        {"reason": "capture_missing", "capture_id": capture_id},
+                    ) from exc
                 frame = _read_image(path)
                 if frame is None:
                     raise _JobFailure(

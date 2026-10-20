@@ -14,6 +14,7 @@ from backend.schemas.camera import (
     CaptureCreate,
     CaptureData,
     CloseSessionData,
+    DeleteCaptureData,
 )
 from backend.schemas.common import SingleResponse
 
@@ -123,6 +124,25 @@ def preview(
         content=data,
         media_type="image/jpeg",
         headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.delete(
+    "/sessions/{session_id}/captures/{capture_id}",
+    response_model=SingleResponse[DeleteCaptureData],
+    responses=CAMERA_ERROR_RESPONSES,
+)
+def delete_capture(
+    session_id: UUID,
+    capture_id: UUID,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+) -> SingleResponse[DeleteCaptureData]:
+    result = container.camera_service.delete_capture(
+        str(session_id), str(capture_id)
+    )
+    return SingleResponse[DeleteCaptureData](
+        data=DeleteCaptureData(**result), request_id=request_id
     )
 
 

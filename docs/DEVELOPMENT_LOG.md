@@ -1,5 +1,44 @@
 # 开发记录
 
+## 2026-10-20：相机单帧删除
+
+### 本次完成
+
+- 新增 `DELETE /api/v1/camera/sessions/{session_id}/captures/{capture_id}`
+  - 删除 `session.json` 中的帧元数据、`file_registry` 登记和 JPEG 文件
+  - 打开中或已关闭的会话都允许删除
+  - 剩余帧 `sequence` 重排为连续 `1..N`，后续拍摄从 `N+1` 继续
+  - 响应 `{"deleted": true, "capture_id": "uuid"}`
+- `CameraService` 增加按会话 ID 哈希分片的记录锁（固定 64 把），拍摄、删除、关闭共用同一分片锁，避免并发覆盖 `session.json`；分片锁不随会话数增长
+- 拼接任务加载帧时，如果帧已被删除，转换为 `stitching_failed` / `details.reason=capture_missing`，不把 `file_not_found` 漏进任务错误
+- 补充 3 个相机用例，覆盖删除、重排、重新拍摄、关闭后删除、未知会话/帧、非法 UUID
+
+### 实际执行的验证
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests/test_camera.py backend/tests/test_health.py -q
+```
+
+结果：`20 passed, 1 warning in 1.65s`。
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+结果：`69 passed, 1 warning in 8.11s`。warning 仍是 TestClient 对 `httpx` 的弃用提示。
+
+### 未执行/未验证
+
+- 未用并发请求实际压测“拍摄 + 删除 + 关闭”同时发生；目前只通过锁设计保证串行化。
+- 未专门触发“删除正在被运行中任务引用的帧”的时序；`capture_missing` 分支尚未有自动化用例。
+- 未测试删除大量帧或大量历史会话后的性能；记录锁使用固定 64 个分片，不随会话增长。
+
+### 已知问题与风险
+
+- 元数据已删除但文件删除失败时，可能留下孤儿 JPEG；已记日志，不影响帧列表和拼接。
+- 删除不会阻止正在排队/运行的拼接任务；任务会在加载阶段明确失败，需重新提交。
+- 不同会话哈希到同一分片时会短暂互相等待；分片锁只保护 `session.json` 的读改写，不覆盖图像算法。
+
 ## 2026-10-20：拼接任务 API 与标准图闭环
 
 ### 本次完成

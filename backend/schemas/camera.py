@@ -68,3 +68,8 @@ class CaptureData(BaseModel):
 class CloseSessionData(BaseModel):
     session_id: str
     status: Literal["closed"]
+
+
+class DeleteCaptureData(BaseModel):
+    deleted: bool
+    capture_id: str

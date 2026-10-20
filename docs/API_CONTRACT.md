@@ -70,6 +70,7 @@
 | GET | `/api/v1/camera/sessions/{session_id}` | 200 | 会话状态 |
 | POST | `/api/v1/camera/sessions/{session_id}/captures` | 201 | 拍一帧 |
 | GET | `/api/v1/camera/sessions/{session_id}/captures` | 200 | 帧列表 |
+| DELETE | `/api/v1/camera/sessions/{session_id}/captures/{capture_id}` | 200 | 删除单帧 |
 | GET | `/api/v1/camera/sessions/{session_id}/preview` | 200 | 原始 JPEG 预览（新增） |
 | DELETE | `/api/v1/camera/sessions/{session_id}` | 200 | 关闭会话 |
 | GET | `/api/v1/jobs/{job_id}` | 200 | 通用任务查询 |
@@ -316,6 +317,22 @@ Query：`limit`、`offset`、`status`、`q`。
 - 连续读帧失败达到阈值时，会话自动转 `closed`，`last_error` 记录原因。
 - 进程重启后，遗留 `open` 会话转 `closed`，`last_error=server_restarted`；已拍帧仍可通过列表和文件接口读取。
 
+### 删除单帧
+
+```text
+DELETE /api/v1/camera/sessions/{session_id}/captures/{capture_id}
+```
+
+```json
+{"data": {"deleted": true, "capture_id": "uuid"}, "request_id": "uuid"}
+```
+
+- 打开中或已关闭的会话都可以删除；删除后同时移除元数据、文件登记和 JPEG 文件。
+- 剩余帧按原顺序重新编号 `sequence=1..N`；后续新拍摄从 `N+1` 继续，不保留空洞。
+- 被删除帧的 `image.original_filename` 不重命名，仅展示用；新的 `sequence` 以列表返回为准。
+- 未知会话返回 `404 camera_session_not_found`；会话存在但帧不存在返回 `404 file_not_found`；非法 UUID 返回 `422 validation_error`。
+- 删除正在被 `queued`/`running` 拼接任务引用的帧，不会回滚任务，但任务加载帧时会以 `stitching_failed`、`details.reason=capture_missing` 失败。
+
 ### 预览（主契约缺失，需前端同步）
 
 ```text
@@ -445,7 +462,7 @@ GET /api/v1/jobs/{job_id}
 }
 ```
 
-- `details.reason` 取值：`blur`、`exposure_mismatch`、`feature_insufficient`、`overlap_insufficient`、`geometry_inconsistent`、`homography_failed`、`output_too_large`、`invalid_frame`、`capture_decode_failed`、`kit_deleted`。
+- `details.reason` 取值：`blur`、`exposure_mismatch`、`feature_insufficient`、`overlap_insufficient`、`geometry_inconsistent`、`homography_failed`、`output_too_large`、`invalid_frame`、`capture_decode_failed`、`capture_missing`、`kit_deleted`。
 - `details.quality` 含每帧清晰度/亮度、每对匹配数/内点数/重叠率/重投影误差，供前端提示补拍。
 - 失败任务不会产生 `result`，也不会生成拼接图资产；诊断图仍可访问。
 - `error.code` 直接返回 HTTP 的只有创建请求的 `stitching_insufficient_images`。`stitching_failed`、`job_interrupted` 是任务状态里的错误码，不是 HTTP 响应错误。
@@ -500,7 +517,6 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 ## 10. 尚未实现（不要据此联调）
 
 - `GET /api/v1/system/capabilities`
-- 单帧删除接口 `DELETE /camera/sessions/{session_id}/captures/{capture_id}`
 - BOM 上传/读取/修改
 - 自动标注、标注 CRUD、批量复核
 - 发布接口
@@ -525,3 +541,4 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 7. 拼接任务接口（本文第 8 节）：`POST /kits/{id}/stitching-jobs` 返回 `202`，需要轮询任务；失败原因是任务状态里的 `stitching_failed`，不是直接 HTTP 错误。
 8. `POST /kits/{id}/standard-image/from-stitch` 只接受本套件成功拼接图，其他图片返回 `422 image_quality_rejected`；`auto_annotate` 目前只产生 warning。
 9. 任务重启中断错误码 `job_interrupted`（任务状态），以及创建任务时少于 2 帧的 `stitching_insufficient_images`（422）。
+10. 单帧删除接口 `DELETE /camera/sessions/{session_id}/captures/{capture_id}`（本文第 7 节）：响应 `{"deleted": true, "capture_id": "uuid"}`，删除后剩余帧 `sequence` 重排为连续编号。

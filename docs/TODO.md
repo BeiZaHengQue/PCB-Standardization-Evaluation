@@ -69,7 +69,7 @@
 - [x] 相机设备枚举与采集会话（真实打开、关闭、错误上报）
 - [x] 实时预览接口 `GET /camera/sessions/{id}/preview`（JPEG 快照，需前端同步）
 - [x] 多帧保存（保留原帧）
-- [ ] 每帧删除接口（主契约提到，尚未实现）
+- [x] 每帧删除接口（删除元数据/登记/文件，剩余 sequence 连续重排，全量 69 passed）
 - [x] 拼接任务持久化、查询、进度、失败原因落到 API
 - [x] 把拼接图设为标准图 `POST /kits/{id}/standard-image/from-stitch`
 - [ ] 前端同步：预览接口、`camera_session_not_found`/`camera_session_closed`、`camera_capture`/`standard_stitched` kind、会话响应新增字段、拼接任务与 from-stitch 结构

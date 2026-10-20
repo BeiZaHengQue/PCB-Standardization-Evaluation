@@ -367,6 +367,101 @@ def test_capture_label_length_is_validated(
     assert response.json()["error"]["code"] == "validation_error"
 
 
+def test_single_capture_can_be_deleted_and_sequence_stays_contiguous(
+    camera_client: TestClient,
+) -> None:
+    session_id = open_session(camera_client)["session_id"]
+    capture_ids = []
+    for _ in range(3):
+        response = camera_client.post(
+            f"/api/v1/camera/sessions/{session_id}/captures", json={}
+        )
+        assert response.status_code == 201
+        capture_ids.append(response.json()["data"]["capture_id"])
+
+    removed = camera_client.delete(
+        f"/api/v1/camera/sessions/{session_id}/captures/{capture_ids[1]}"
+    )
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["data"] == {
+        "deleted": True,
+        "capture_id": capture_ids[1],
+    }
+
+    listing = camera_client.get(
+        f"/api/v1/camera/sessions/{session_id}/captures"
+    ).json()["data"]
+    assert [capture["capture_id"] for capture in listing] == [
+        capture_ids[0],
+        capture_ids[2],
+    ]
+    assert [capture["sequence"] for capture in listing] == [1, 2]
+
+    missing_file = camera_client.get(f"/api/v1/files/{capture_ids[1]}")
+    assert missing_file.status_code == 404
+    assert missing_file.json()["error"]["code"] == "file_not_found"
+
+    session = camera_client.get(
+        f"/api/v1/camera/sessions/{session_id}"
+    ).json()["data"]
+    assert session["capture_count"] == 2
+
+    replacement = camera_client.post(
+        f"/api/v1/camera/sessions/{session_id}/captures", json={}
+    ).json()["data"]
+    assert replacement["sequence"] == 3
+
+    repeated = camera_client.delete(
+        f"/api/v1/camera/sessions/{session_id}/captures/{capture_ids[1]}"
+    )
+    assert repeated.status_code == 404
+    assert repeated.json()["error"]["code"] == "file_not_found"
+
+
+def test_capture_can_be_deleted_after_session_closed(
+    camera_client: TestClient,
+) -> None:
+    session_id = open_session(camera_client)["session_id"]
+    capture_id = camera_client.post(
+        f"/api/v1/camera/sessions/{session_id}/captures", json={"label": "keep"}
+    ).json()["data"]["capture_id"]
+    camera_client.delete(f"/api/v1/camera/sessions/{session_id}")
+
+    removed = camera_client.delete(
+        f"/api/v1/camera/sessions/{session_id}/captures/{capture_id}"
+    )
+    assert removed.status_code == 200, removed.text
+    listing = camera_client.get(
+        f"/api/v1/camera/sessions/{session_id}/captures"
+    ).json()["data"]
+    assert listing == []
+    assert camera_client.get(f"/api/v1/files/{capture_id}").status_code == 404
+
+
+def test_capture_delete_rejects_unknown_resources(
+    camera_client: TestClient,
+) -> None:
+    session_id = open_session(camera_client)["session_id"]
+
+    unknown_session = camera_client.delete(
+        f"/api/v1/camera/sessions/{uuid4()}/captures/{uuid4()}"
+    )
+    assert unknown_session.status_code == 404
+    assert unknown_session.json()["error"]["code"] == "camera_session_not_found"
+
+    unknown_capture = camera_client.delete(
+        f"/api/v1/camera/sessions/{session_id}/captures/{uuid4()}"
+    )
+    assert unknown_capture.status_code == 404
+    assert unknown_capture.json()["error"]["code"] == "file_not_found"
+
+    malformed = camera_client.delete(
+        f"/api/v1/camera/sessions/{session_id}/captures/not-a-uuid"
+    )
+    assert malformed.status_code == 422
+    assert malformed.json()["error"]["code"] == "validation_error"
+
+
 def test_read_failure_marks_session_closed(
     settings: Settings,
 ) -> None:

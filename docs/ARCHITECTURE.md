@@ -110,6 +110,8 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
 - 打开会话时先同步读首帧，拿不到帧就释放并返回 `503 camera_unavailable`，不建立“假打开”的会话。
 - 同设备只允许一个会话；被占用同样返回 `503 camera_unavailable`。
 - 拍摄：复制最新帧 → JPEG 编码 → 写 `captures/{capture_id}.jpg` → 登记 `file_registry` → 追加 `session.json`；任一步失败按逆序清理。
+- 单帧删除：删除 `session.json` 中的元数据、`file_registry` 登记和 JPEG 文件；剩余帧 `sequence` 重排为连续编号。打开中或已关闭的会话都允许。
+- 拍摄、删除、关闭修改 `session.json` 时共用按会话 ID 哈希分片的记录锁，避免并发覆盖；分片锁数量固定，不随会话数增长。
 - 预览：原契约没有预览接口，当前补充 `GET .../preview`，返回原始 JPEG，前端轮询。
 - 关闭：先置停止标志并释放句柄以解除阻塞，再等待抓帧线程退出；重复关闭幂等。
 - 连续读帧失败达到阈值时，会话标记 `closed`，`last_error` 记录原因，后续拍摄/预览返回 409。
@@ -129,6 +131,7 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
 
 - HTTP 层只做参数校验和任务创建；实际拼接在 `ThreadPoolExecutor(max_workers=job_worker_count)` 中执行，默认 1 个工作线程，避免与相机抓帧线程争抢 CPU。
 - 创建任务时先校验套件、`capture_ids` 数量/重复/归属和采集帧文件存在，再写 `data/jobs/{job_id}.json`，最后提交执行器；只有已持久化的任务才会执行。
+- 执行时重新解析每个采集帧；若帧在任务排队后被删除，任务以 `stitching_failed`、`details.reason=capture_missing` 失败。
 - 任务状态：`queued` → `running` → `succeeded` / `failed`；`stage` 依次为 `queued`、`loading`、`matching`、`saving`、`completed`/`failed`。
 - 进度和阶段在任务线程内写回 JSON；同一任务的更新由服务级锁串行化，读取方轮询接口看到的是最近一次持久化状态。
 - 成功：写拼接 JPEG（质量 95）到套件图片目录、登记文件、追加 `images.json`（`kind=standard_stitched`），可选切换标准图；诊断图单独登记，不进入 `images.json`。

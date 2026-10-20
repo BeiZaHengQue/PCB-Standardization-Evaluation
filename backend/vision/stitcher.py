@@ -101,6 +101,12 @@ class _PreparedFrame:
     scale_y: float
 
 
+@dataclass(slots=True)
+class _FrameFeatures:
+    keypoints: Sequence[cv2.KeyPoint]
+    descriptors: np.ndarray | None
+
+
 def stitch_frames(
     frames: Sequence[np.ndarray],
     options: StitchOptions | None = None,
@@ -190,12 +196,19 @@ def stitch_frames(
     pairs: list[PairQuality] = []
     homographies: list[np.ndarray] = []
     diagnostic: np.ndarray | None = None
+    # 每帧特征只提取一次；相邻帧复用，避免长链重复做 SIFT。
+    feature_cache: list[_FrameFeatures | None] = [None] * len(prepared)
 
     for index in range(1, len(prepared)):
         previous = prepared[index - 1]
         current = prepared[index]
         pair, homography_feature, visual = _match_pair(
-            previous.feature_gray, current.feature_gray, opts, index
+            previous.feature_gray,
+            current.feature_gray,
+            _cached_features(feature_cache, prepared, index - 1),
+            _cached_features(feature_cache, prepared, index),
+            opts,
+            index,
         )
         pairs.append(pair)
         diagnostic = visual
@@ -384,17 +397,41 @@ def stitch_frames(
     )
 
 
+def _extract_features(gray: np.ndarray) -> _FrameFeatures:
+    sift = cv2.SIFT_create(nfeatures=5000, contrastThreshold=0.03)
+    keypoints, descriptors = sift.detectAndCompute(gray, None)
+    return _FrameFeatures(
+        keypoints=keypoints if keypoints is not None else (),
+        descriptors=descriptors,
+    )
+
+
+def _cached_features(
+    cache: list[_FrameFeatures | None],
+    prepared: Sequence[_PreparedFrame],
+    index: int,
+) -> _FrameFeatures:
+    features = cache[index]
+    if features is None:
+        features = _extract_features(prepared[index].feature_gray)
+        cache[index] = features
+    return features
+
+
 def _match_pair(
     gray_a: np.ndarray,
     gray_b: np.ndarray,
+    features_a: _FrameFeatures,
+    features_b: _FrameFeatures,
     opts: StitchOptions,
     index: int,
 ) -> tuple[PairQuality, np.ndarray | None, np.ndarray | None]:
     """估计 current(b) 到 previous(a) 的单应矩阵。"""
 
-    sift = cv2.SIFT_create(nfeatures=5000, contrastThreshold=0.03)
-    keypoints_a, descriptors_a = sift.detectAndCompute(gray_a, None)
-    keypoints_b, descriptors_b = sift.detectAndCompute(gray_b, None)
+    keypoints_a = features_a.keypoints
+    keypoints_b = features_b.keypoints
+    descriptors_a = features_a.descriptors
+    descriptors_b = features_b.descriptors
 
     if (
         descriptors_a is None

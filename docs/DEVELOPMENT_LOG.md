@@ -1,5 +1,34 @@
 # 开发记录
 
+## 2026-10-20：拼接特征按帧缓存
+
+### 本次完成
+
+- `stitch_frames` 为每帧增加 SIFT 特征缓存
+  - 之前每对相邻帧都重新提取两侧特征，N 帧共 2(N-1) 次
+  - 现在每帧最多提取 1 次，相邻帧复用；配准提前失败时只计算到失败对涉及的帧
+  - 匹配、几何门槛、曝光校验、融合和输出逻辑未改变
+- 测试从 12 个拼接用例到全量 72 个用例均通过，行为不变
+
+### 实际执行的验证
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests/test_stitcher.py -q
+```
+
+结果：`12 passed, 1 warning in 3.73s`。
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+结果：`72 passed, 1 warning in 10.19s`。warning 仍是 TestClient 对 `httpx` 的弃用提示。
+
+### 未执行/未验证
+
+- 未在真实 1280×720 多帧上测耗时；合成用例只能说明逻辑正确和大致趋势。
+- 未做内存峰值测量；缓存只保留关键点和描述子，不保留整帧副本。
+
 ## 2026-10-20：修复拼接任务标准图切换 warning 丢失
 
 ### 问题

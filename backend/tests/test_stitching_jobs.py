@@ -191,6 +191,44 @@ def test_stitching_job_can_set_standard_automatically(
     assert detail["status"] == "annotating"
 
 
+def test_set_standard_failure_keeps_result_and_adds_warning(
+    stitching_client: TestClient,
+    camera_backend: FakeCameraBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = stitching_client
+    kit = create_kit(client)
+    session_id = open_session(client)["session_id"]
+    capture_ids = capture_tiles(
+        client, camera_backend, session_id, make_serpentine_tiles(make_pcb_canvas())
+    )
+
+    def fail_set_standard(self, kit_data, asset) -> None:
+        raise RuntimeError("模拟写盘失败")
+
+    monkeypatch.setattr(
+        "backend.services.kit_service.KitService.set_standard_image",
+        fail_set_standard,
+    )
+    created = submit_stitching_job(
+        client, kit["id"], capture_ids, set_as_standard=True
+    )
+    job = wait_for_job(client, created["job_id"])
+
+    # 拼接图已生成时不能因为切换标准图失败而丢弃结果。
+    assert job["status"] == "succeeded", job
+    assert job["result"]["image_id"]
+    assert job["error"] is None
+    assert [warning["code"] for warning in job["result"]["quality"]["warnings"]] == [
+        "set_standard_failed"
+    ]
+    assert "设为标准图失败" in job["message"]
+    assert client.get(job["result"]["relative_url"]).status_code == 200
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["standard_image"] is None
+    assert detail["status"] == "draft"
+
+
 def test_stitching_failure_returns_reason_and_diagnostic(
     stitching_client: TestClient, camera_backend: FakeCameraBackend
 ) -> None:

@@ -305,6 +305,8 @@ class JobService:
 
             quality = result.quality.to_dict()
             quality["warnings"] = list(quality.get("warnings", []))
+            if warnings:
+                quality["warnings"].extend(warnings)
             message = "拼接完成"
             if standard_warning:
                 message = "拼接完成，但设为标准图失败"

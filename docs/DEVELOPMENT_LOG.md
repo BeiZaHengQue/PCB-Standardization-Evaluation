@@ -1,5 +1,42 @@
 # 开发记录
 
+## 2026-10-20：修复拼接任务标准图切换 warning 丢失
+
+### 问题
+
+`_run_stitching` 在 `set_as_standard=true` 且切换失败时，把 `set_standard_failed`
+追加到局部 `warnings`，但随后用 `result.quality.to_dict()` 重建 `quality` 时没有合并
+该列表，导致接口返回的 `result.quality.warnings` 丢失这条提示，与架构文档的描述不一致。
+拼接图本身未丢失，任务仍为 `succeeded`。
+
+### 本次完成
+
+- `job_service._run_stitching`：把额外 warnings 合并到 `result.quality.warnings`
+- 新增用例：monkeypatch 让 `KitService.set_standard_image` 抛异常，断言
+  - 任务仍为 `succeeded`，拼接图 URL 可访问
+  - `result.quality.warnings` 包含 `set_standard_failed`
+  - 任务消息包含“设为标准图失败”
+  - 套件仍无标准图、状态仍为 `draft`
+
+### 实际执行的验证
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests/test_stitching_jobs.py -q
+```
+
+结果：`8 passed, 1 warning in 3.53s`。
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+结果：`72 passed, 1 warning in 10.81s`。warning 仍是 TestClient 对 `httpx` 的弃用提示。
+
+### 未执行/未验证
+
+- 失败场景通过 monkeypatch 模拟，未复现真实磁盘写失败。
+- `set_standard_failed` 只在任务结果中出现；前端重试链路尚未联调。
+
 ## 2026-10-20：拼接链多帧与 JPEG 压缩用例
 
 ### 本次完成

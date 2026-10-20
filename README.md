@@ -157,6 +157,28 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 - 服务重启时，遗留的 `queued`/`running` 任务统一标记为 `failed`，错误码 `job_interrupted`；需重新提交。
 - 拼接质量门槛不能自动证明“PCB 已拍全”；前端仍需展示拼接结果供人工确认，必要时补拍重拼。
 
+### 手动测试拼接（当前没有前端时）
+
+用 `tools/stitching_selftest.py` 直接驱动相机与拼接接口。终端 1 启动后端：
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
+```
+
+终端 2 运行自测（本机 index 0 已确认支持 1280×720）：
+
+```powershell
+.\.venv\Scripts\python.exe tools\stitching_selftest.py --device 0 --width 1280 --height 720
+```
+
+1. 脚本打开相机会话，并用浏览器打开实时预览页；先固定曝光和对焦。
+2. 按蛇形顺序移动 PCB，相邻两张保留约 30%–50% 重叠。
+3. 每移动一次按 Enter 拍摄；拍错输入 `d` 删除上一张；输入 `q` 结束拍摄并自动创建套件、提交拼接任务。
+4. 成功后脚本把拼接图和诊断图下载到 `data/selftest/` 并打开；失败时打印 `reason`、每对相邻帧的匹配指标和诊断图。
+5. 退出时关闭相机会话，采集帧保留。`--keep-session` 保留会话，`--no-browser` 不自动打开图片，`--help` 查看全部参数。
+
+脚本不会自动把拼接图设为标准图；需要时再调用 `from-stitch`。
+
 
 
 ## 数据目录
@@ -213,6 +235,8 @@ docs/
 ├── ARCHITECTURE.md
 ├── DEVELOPMENT_LOG.md
 └── TODO.md
+tools/
+└── stitching_selftest.py  # 无前端时的手动拼接自测脚本
 ```
 
 ## 已知限制

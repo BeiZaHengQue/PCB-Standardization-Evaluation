@@ -73,6 +73,7 @@
 - [x] 6 帧 / 9 帧蛇形拍摄 + JPEG 压缩合成用例，验证顺序单应链累积（全量 71 passed）
 - [x] 修复 `set_as_standard` 失败时 `set_standard_failed` 未写入 `quality.warnings` 的问题（全量 72 passed）
 - [x] 拼接引擎按帧缓存 SIFT 特征，避免相邻帧重复提取
+- [x] 无前端时的手动拼接自测脚本 `tools/stitching_selftest.py`（真实相机 720p 两张同画面跑通）
 - [x] 拼接任务持久化、查询、进度、失败原因落到 API
 - [x] 把拼接图设为标准图 `POST /kits/{id}/standard-image/from-stitch`
 - [ ] 前端同步：预览接口、`camera_session_not_found`/`camera_session_closed`、`camera_capture`/`standard_stitched` kind、会话响应新增字段、拼接任务与 from-stitch 结构

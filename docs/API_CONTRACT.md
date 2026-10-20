@@ -1,0 +1,286 @@
+# API 实现口径与契约补充
+
+本文不替代《后端接口规范与前后端联调契约》（下称“主契约”），只记录**已实现部分的具体口径**以及主契约未写明、需要前后端共同遵守的细节。字段冲突时以主契约为准；本文新增的约定需要前端同步确认。
+
+- Base URL：`http://127.0.0.1:8765`
+- Prefix：`/api/v1`
+- OpenAPI：`GET /openapi.json`
+- Swagger UI：已禁用（默认页面依赖 CDN，与离线要求冲突）
+
+## 1. 通用响应
+
+### 成功
+
+单项：
+
+```json
+{"data": {}, "request_id": "uuid"}
+```
+
+列表：
+
+```json
+{"data": [], "meta": {"total": 0, "limit": 50, "offset": 0}, "request_id": "uuid"}
+```
+
+- `request_id` 同时出现在响应体和 `X-Request-ID` 响应头。
+- 列表默认 `limit=50`、最大 `100`，`offset>=0`。
+- 时间使用带本机时区的 ISO 8601，精确到微秒。
+
+### 错误
+
+```json
+{
+  "error": {
+    "code": "kit_not_found",
+    "message": "未找到该套件",
+    "details": {},
+    "request_id": "uuid"
+  }
+}
+```
+
+参数校验失败固定返回 `422 validation_error`，`details.errors` 为：
+
+```json
+{
+  "errors": [
+    {"loc": ["body", "name"], "msg": "...", "type": "value_error"}
+  ]
+}
+```
+
+未预期异常只返回 `500 internal_error`，堆栈只写日志。
+
+## 2. 已实现接口
+
+| 方法 | 路径 | 状态码 | 说明 |
+|---|---|---|---|
+| GET | `/api/v1/health` | 200 | 进程存活 |
+| GET | `/api/v1/kits` | 200 | 列表/分页/筛选/搜索 |
+| POST | `/api/v1/kits` | 201 | 创建套件 |
+| GET | `/api/v1/kits/{kit_id}` | 200 | 详情 |
+| PATCH | `/api/v1/kits/{kit_id}` | 200 | 修改名称/描述/检查项 |
+| DELETE | `/api/v1/kits/{kit_id}` | 200 | 删除套件及其数据 |
+| POST | `/api/v1/kits/{kit_id}/standard-image` | 201 | 上传标准图 |
+| GET | `/api/v1/kits/{kit_id}/images` | 200 | 图片列表 |
+| GET | `/api/v1/files/{file_id}` | 200 | 访问登记文件 |
+
+## 3. 具体模型
+
+### Health
+
+```json
+{"data": {"status": "ok", "app_version": "0.1.0"}, "request_id": "uuid"}
+```
+
+### KitSummary（列表项）
+
+```json
+{
+  "id": "uuid",
+  "name": "八路抢答器",
+  "description": "",
+  "status": "draft",
+  "standard_image": null,
+  "bom": null,
+  "annotation_summary": {
+    "total": 0,
+    "confirmed": 0,
+    "candidate": 0,
+    "needs_review": 0,
+    "rejected": 0
+  },
+  "created_at": "2026-10-20T10:00:00.000000+08:00",
+  "updated_at": "2026-10-20T10:00:00.000000+08:00"
+}
+```
+
+`annotation_summary` 由 `annotations.json` 实时统计；`total` 包含所有状态，四个分类只统计对应状态。
+
+### KitDetail（创建/详情/修改）
+
+在 `KitSummary` 基础上增加：
+
+```json
+{
+  "enabled_checks": {
+    "assembly": true,
+    "orientation": false,
+    "solder": false,
+    "cleanliness": false
+  },
+  "images_count": 1,
+  "publish_check": {
+    "publishable": false,
+    "blocking_issues": [
+      {"code": "no_confirmed_annotations", "message": "至少需要一个已确认的元器件标注"}
+    ],
+    "warnings": []
+  }
+}
+```
+
+`publish_check` 当前规则：
+
+- `standard_image_missing`：没有标准图
+- `no_confirmed_annotations`：没有 `confirmed` 标注
+- `duplicate_reference_designator`：已确认标注位号重复（空位号不算重复）
+- `invalid_bbox`：已确认标注坐标非法
+- `unconfirmed_candidates`：仅 warning
+
+### BomSummary
+
+BOM 接口尚未实现。当前所有套件的 `bom` 均为 `null`。后续结构：
+
+```json
+{
+  "bom_id": "uuid",
+  "filename": "bom.csv",
+  "status": "parsed",
+  "items_count": 42,
+  "matched_columns": {
+    "reference_designator": "位号",
+    "component_name": "元件名称",
+    "value": null,
+    "model": null
+  },
+  "warnings": []
+}
+```
+
+### ImageAsset
+
+```json
+{
+  "id": "uuid",
+  "kind": "standard_uploaded",
+  "original_filename": "pcb.png",
+  "content_type": "image/png",
+  "width": 2048,
+  "height": 1824,
+  "relative_url": "/api/v1/files/uuid",
+  "created_at": "2026-10-20T10:00:00.000000+08:00"
+}
+```
+
+- `id` 即文件访问用的 `file_id`。
+- 实际格式由解码结果决定，`content_type` 只可能是 `image/jpeg` 或 `image/png`。
+- `original_filename` 已去除路径、不可打印字符并截断到 255 字符，仅用于展示。
+
+## 4. 套件接口细节
+
+### 创建
+
+请求只允许 `name`、`description`，未知字段返回 422。
+
+- `name` 去首尾空格后长度 1–100
+- `description` 默认空字符串；显式 `null` 返回 422
+- 初始 `status=draft`
+
+### 列表
+
+Query：`limit`、`offset`、`status`、`q`。
+
+- `status` 仅接受 `draft`、`annotating`、`ready`、`archived`
+- `q` 对 `name` 做不区分大小写的包含匹配；空白字符串视为不过滤
+- 固定按 `created_at` 降序、`id` 兜底排序；当前不开放自定义排序字段
+
+### 修改
+
+只允许 `name`、`description`、`enabled_checks`，未知字段或显式 `null` 返回 422。
+
+`enabled_checks` 支持部分更新，未提交的检查项保持原值。
+
+### 删除
+
+成功 `200`：
+
+```json
+{"data": {"deleted": true, "kit_id": "uuid"}, "request_id": "uuid"}
+```
+
+删除套件目录、图片文件和文件登记记录。异步任务尚未实现，因此当前没有 `kit_has_running_jobs` 检查。
+
+## 5. 标准图上传
+
+`multipart/form-data`：
+
+- `file`：必填
+- `auto_annotate`：可选，默认 `true`
+
+成功 `201`：
+
+```json
+{
+  "data": {
+    "image": { "id": "uuid", "kind": "standard_uploaded", "...": "..." },
+    "annotation_job": null,
+    "warnings": [
+      {
+        "code": "auto_annotation_unavailable",
+        "message": "自动标注尚未接入，本次仅保存标准图"
+      }
+    ]
+  },
+  "request_id": "uuid"
+}
+```
+
+实现约定：
+
+- 只接受可真实解码的 JPEG/PNG；声明类型与扩展名只作参考。
+- 默认上限 20 MB、8000 万像素；超限分别返回 `413 file_too_large`、`422 image_decode_failed`。
+- 自动标注未接入：`auto_annotate=true` 时仍只保存图片，`annotation_job=null` 并给出 warning；不会创建假任务或假框。
+- 允许重新上传标准图：旧图片保留并可访问，`standard_image` 切换到新图，状态变为 `annotating`。旧标注仍绑定旧 `image_id`。
+- 主契约的 `GET annotations` 没有 `image_id` 过滤；后续实现标注接口时计划增加可选 `image_id` 参数（向后兼容扩展），前端需同步。
+
+## 6. 图片列表与文件访问
+
+`GET /api/v1/kits/{kit_id}/images?limit=&offset=` 按上传顺序返回 `ImageAsset`。
+
+`GET /api/v1/files/{file_id}`：
+
+- 只接受 UUID；非法 UUID 返回 `422 validation_error`
+- 未登记或磁盘文件不存在返回 `404 file_not_found`
+- `Content-Type` 使用实际图片类型，禁止目录穿越
+- 返回 `Cache-Control: private, max-age=3600`、`X-Content-Type-Options: nosniff`
+- 不向前端暴露本机绝对路径
+
+## 7. 已实现的稳定错误码
+
+| Code | HTTP | 场景 |
+|---|---|---|
+| `validation_error` | 422 | 参数或请求体不合法 |
+| `kit_not_found` | 404 | 套件不存在 |
+| `file_not_found` | 404 | 文件未登记或不存在 |
+| `file_too_large` | 413 | 上传超限 |
+| `file_type_not_supported` | 415 | 解码后不是 JPEG/PNG |
+| `image_decode_failed` | 422 | 空文件、损坏、像素超限 |
+| `not_found` | 404 | 路由不存在 |
+| `method_not_allowed` | 405 | 方法不允许 |
+| `internal_error` | 500 | 未预期异常 |
+
+主契约建议表中的其余错误码会在对应功能实现时启用。
+
+## 8. 尚未实现（不要据此联调）
+
+- `GET /api/v1/system/capabilities`
+- `GET /api/v1/jobs/{job_id}`
+- BOM 上传/读取/修改
+- 自动标注、标注 CRUD、批量复核
+- 发布接口
+- 相机、拼接、评估、报告
+- `GET annotations` 的 `image_id` 过滤
+
+## 9. 开发期 CORS
+
+允许来源正则：`^https?://(127\.0\.0\.1|localhost)(:\d+)?$`。
+
+生产形态下前端构建产物如何由后端托管尚未实现；Vite 开发服务器可直接跨端口调用。
+
+## 10. 需要前端确认的扩展
+
+1. `annotation_summary`、`publish_check`、`BomSummary` 的具体字段（见本文第 3 节）。
+2. 标注接口的 `image_id` 过滤参数（后续切片）。
+3. 异步任务重启恢复时的 `job_interrupted` 错误码（后续切片，属主契约建议表之外的新增稳定码）。

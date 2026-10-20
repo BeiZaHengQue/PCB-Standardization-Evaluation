@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, File, Form, Query, UploadFile
+
+from backend.api.deps import ContainerDep, RequestIdDep
+from backend.api.responses import IMAGE_ERROR_RESPONSES, KIT_ERROR_RESPONSES
+from backend.core.errors import FILE_TOO_LARGE, AppError
+from backend.schemas.common import ListResponse, ResponseMeta, SingleResponse
+from backend.schemas.image import ImageAsset, StandardImageUploadData
+
+router = APIRouter(prefix="/kits", tags=["images"])
+
+
+async def read_upload_limited(file: UploadFile, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise AppError(
+                413,
+                FILE_TOO_LARGE,
+                "上传文件超过大小限制",
+                details={"max_bytes": max_bytes},
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+@router.post(
+    "/{kit_id}/standard-image",
+    response_model=SingleResponse[StandardImageUploadData],
+    status_code=201,
+    responses=IMAGE_ERROR_RESPONSES,
+)
+async def upload_standard_image(
+    kit_id: UUID,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+    file: Annotated[UploadFile, File(...)],
+    auto_annotate: Annotated[bool, Form()] = True,
+) -> SingleResponse[StandardImageUploadData]:
+    data = await read_upload_limited(file, container.settings.max_upload_bytes)
+    result = container.image_service.upload_standard_image(
+        str(kit_id),
+        filename=file.filename,
+        data=data,
+        auto_annotate=auto_annotate,
+    )
+    return SingleResponse[StandardImageUploadData](
+        data=StandardImageUploadData(**result), request_id=request_id
+    )
+
+
+@router.get(
+    "/{kit_id}/images",
+    response_model=ListResponse[ImageAsset],
+    responses=KIT_ERROR_RESPONSES,
+)
+def list_images(
+    kit_id: UUID,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ListResponse[ImageAsset]:
+    images, total = container.image_service.list_images(
+        str(kit_id), limit=limit, offset=offset
+    )
+    return ListResponse[ImageAsset](
+        data=[ImageAsset(**image) for image in images],
+        meta=ResponseMeta(total=total, limit=limit, offset=offset),
+        request_id=request_id,
+    )

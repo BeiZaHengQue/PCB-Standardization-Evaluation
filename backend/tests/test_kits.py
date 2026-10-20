@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.tests.helpers import create_kit, upload_standard_image
+
+
+def test_create_kit_returns_defaults(client: TestClient) -> None:
+    response = client.post(
+        "/api/v1/kits", json={"name": "  八路抢答器  ", "description": "教学套件"}
+    )
+
+    assert response.status_code == 201
+    kit = response.json()["data"]
+    assert kit["name"] == "八路抢答器"
+    assert kit["description"] == "教学套件"
+    assert kit["status"] == "draft"
+    assert kit["standard_image"] is None
+    assert kit["bom"] is None
+    assert kit["enabled_checks"] == {
+        "assembly": True,
+        "orientation": False,
+        "solder": False,
+        "cleanliness": False,
+    }
+    assert kit["annotation_summary"] == {
+        "total": 0,
+        "confirmed": 0,
+        "candidate": 0,
+        "needs_review": 0,
+        "rejected": 0,
+    }
+    assert kit["images_count"] == 0
+    assert kit["publish_check"]["publishable"] is False
+    blocking_codes = {issue["code"] for issue in kit["publish_check"]["blocking_issues"]}
+    assert blocking_codes == {"standard_image_missing", "no_confirmed_annotations"}
+    assert kit["created_at"] == kit["updated_at"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"name": "   "},
+        {"name": "x" * 101},
+        {"description": "缺少名称"},
+        {"name": "合法", "status": "ready"},
+        {"name": None},
+    ],
+)
+def test_create_kit_rejects_invalid_payload(client: TestClient, payload: dict) -> None:
+    response = client.post("/api/v1/kits", json=payload)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+
+
+def test_list_kits_pagination_filters_and_search(client: TestClient) -> None:
+    create_kit(client, "Alpha Board")
+    create_kit(client, "Beta Board")
+    create_kit(client, "Gamma Board")
+
+    response = client.get("/api/v1/kits")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["meta"] == {"total": 3, "limit": 50, "offset": 0}
+    assert len(body["data"]) == 3
+
+    page = client.get("/api/v1/kits", params={"limit": 2, "offset": 1}).json()
+    assert page["meta"] == {"total": 3, "limit": 2, "offset": 1}
+    assert len(page["data"]) == 2
+
+    searched = client.get("/api/v1/kits", params={"q": "alpha"}).json()
+    assert searched["meta"]["total"] == 1
+    assert searched["data"][0]["name"] == "Alpha Board"
+
+    drafts = client.get("/api/v1/kits", params={"status": "draft"}).json()
+    assert drafts["meta"]["total"] == 3
+
+    ready = client.get("/api/v1/kits", params={"status": "ready"}).json()
+    assert ready["meta"]["total"] == 0
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"limit": 0}, {"limit": 101}, {"offset": -1}, {"status": "bogus"}],
+)
+def test_list_kits_rejects_invalid_query(client: TestClient, params: dict) -> None:
+    response = client.get("/api/v1/kits", params=params)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+
+
+def test_get_kit_not_found_and_invalid_id(client: TestClient) -> None:
+    missing = client.get("/api/v1/kits/00000000-0000-0000-0000-000000000000")
+    assert missing.status_code == 404
+    error = missing.json()["error"]
+    assert error["code"] == "kit_not_found"
+    assert error["request_id"] == missing.headers["x-request-id"]
+
+    invalid = client.get("/api/v1/kits/not-a-uuid")
+    assert invalid.status_code == 422
+    assert invalid.json()["error"]["code"] == "validation_error"
+
+
+def test_patch_kit_updates_only_submitted_fields(client: TestClient) -> None:
+    kit = create_kit(client, "旧名称")
+
+    response = client.patch(
+        f"/api/v1/kits/{kit['id']}",
+        json={
+            "name": "  新名称  ",
+            "description": "新描述",
+            "enabled_checks": {"orientation": True, "solder": True},
+        },
+    )
+
+    assert response.status_code == 200
+    updated = response.json()["data"]
+    assert updated["name"] == "新名称"
+    assert updated["description"] == "新描述"
+    assert updated["enabled_checks"] == {
+        "assembly": True,
+        "orientation": True,
+        "solder": True,
+        "cleanliness": False,
+    }
+    assert updated["status"] == "draft"
+
+
+def test_patch_kit_rejects_unknown_and_explicit_null(client: TestClient) -> None:
+    kit = create_kit(client)
+
+    unknown = client.patch(f"/api/v1/kits/{kit['id']}", json={"status": "ready"})
+    assert unknown.status_code == 422
+
+    explicit_null = client.patch(f"/api/v1/kits/{kit['id']}", json={"name": None})
+    assert explicit_null.status_code == 422
+
+    blank = client.patch(f"/api/v1/kits/{kit['id']}", json={"name": "   "})
+    assert blank.status_code == 422
+
+
+def test_delete_kit_returns_json_and_removes_it(client: TestClient) -> None:
+    kit = create_kit(client)
+
+    response = client.delete(f"/api/v1/kits/{kit['id']}")
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {"deleted": True, "kit_id": kit["id"]}
+    assert client.get(f"/api/v1/kits/{kit['id']}").status_code == 404
+    assert client.delete(f"/api/v1/kits/{kit['id']}").status_code == 404
+
+
+def test_kits_survive_app_restart(client: TestClient, client_factory) -> None:
+    kit = create_kit(client, "持久化套件")
+
+    restarted = client_factory()
+    response = restarted.get(f"/api/v1/kits/{kit['id']}")
+
+    assert response.status_code == 200
+    assert response.json()["data"]["name"] == "持久化套件"
+
+
+def test_standard_image_updates_kit_state_and_publish_check(client: TestClient) -> None:
+    kit = create_kit(client)
+
+    upload_standard_image(client, kit["id"])
+
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["status"] == "annotating"
+    assert detail["standard_image"] is not None
+    assert detail["images_count"] == 1
+    blocking_codes = {
+        issue["code"] for issue in detail["publish_check"]["blocking_issues"]
+    }
+    assert blocking_codes == {"no_confirmed_annotations"}

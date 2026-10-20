@@ -1,0 +1,39 @@
+from __future__ import annotations
+
+from typing import Any
+
+
+class AppError(Exception):
+    """可安全返回给前端的业务错误。
+
+    堆栈和本机路径只写日志，不放进响应。
+    """
+
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.details = details or {}
+
+
+class StorageError(Exception):
+    """本地持久化失败，属于未预期错误，对外统一返回 internal_error。"""
+
+
+# 契约已列出的稳定错误码；新增码必须同步前端。
+VALIDATION_ERROR = "validation_error"
+KIT_NOT_FOUND = "kit_not_found"
+FILE_NOT_FOUND = "file_not_found"
+FILE_TYPE_NOT_SUPPORTED = "file_type_not_supported"
+FILE_TOO_LARGE = "file_too_large"
+IMAGE_DECODE_FAILED = "image_decode_failed"
+INTERNAL_ERROR = "internal_error"
+NOT_FOUND = "not_found"
+METHOD_NOT_ALLOWED = "method_not_allowed"

@@ -1,0 +1,15 @@
+from backend.schemas.common import ErrorResponse
+
+KIT_ERROR_RESPONSES = {
+    404: {"model": ErrorResponse},
+    422: {"model": ErrorResponse},
+    500: {"model": ErrorResponse},
+}
+
+IMAGE_ERROR_RESPONSES = {
+    404: {"model": ErrorResponse},
+    413: {"model": ErrorResponse},
+    415: {"model": ErrorResponse},
+    422: {"model": ErrorResponse},
+    500: {"model": ErrorResponse},
+}

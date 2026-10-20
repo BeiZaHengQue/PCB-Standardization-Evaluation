@@ -1,0 +1,32 @@
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel
+
+from backend.schemas.common import Issue
+
+ImageKind = Literal["standard_uploaded", "standard_stitched"]
+JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
+
+
+class ImageAsset(BaseModel):
+    id: str
+    kind: ImageKind
+    original_filename: str
+    content_type: str
+    width: int
+    height: int
+    relative_url: str
+    created_at: str
+
+
+class AnnotationJobRef(BaseModel):
+    job_id: str
+    status: JobStatus
+
+
+class StandardImageUploadData(BaseModel):
+    image: ImageAsset
+    annotation_job: AnnotationJobRef | None
+    warnings: list[Issue]

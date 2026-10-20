@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+from backend.config.settings import Settings
+from backend.core.errors import KIT_NOT_FOUND, VALIDATION_ERROR, AppError
+from backend.storage.json_store import JsonFile
+
+
+class KitStore:
+    """套件目录和 JSON 文件的唯一读写入口。
+
+    目录结构：
+        data/kits/{kit_id}/kit.json
+        data/kits/{kit_id}/images.json
+        data/kits/{kit_id}/annotations.json
+        data/kits/{kit_id}/images/{file_id}.jpg|.png
+    """
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+
+    @staticmethod
+    def canonical_kit_id(kit_id: str) -> str:
+        try:
+            return str(UUID(str(kit_id)))
+        except (ValueError, AttributeError, TypeError) as exc:
+            raise AppError(422, VALIDATION_ERROR, "kit_id 必须是 UUID") from exc
+
+    def kit_dir(self, kit_id: str) -> Path:
+        canonical = self.canonical_kit_id(kit_id)
+        directory = (self.settings.kits_dir / canonical).resolve()
+        kits_root = self.settings.kits_dir.resolve()
+        if not directory.is_relative_to(kits_root):
+            raise AppError(422, VALIDATION_ERROR, "kit_id 不合法")
+        return directory
+
+    def _kit_file(self, kit_id: str) -> JsonFile:
+        return JsonFile(self.kit_dir(kit_id) / "kit.json")
+
+    def _images_file(self, kit_id: str) -> JsonFile:
+        return JsonFile(self.kit_dir(kit_id) / "images.json")
+
+    def _annotations_file(self, kit_id: str) -> JsonFile:
+        return JsonFile(self.kit_dir(kit_id) / "annotations.json")
+
+    def create(self, record: dict[str, Any]) -> None:
+        self.kit_dir(record["id"]).mkdir(parents=True, exist_ok=True)
+        self._images_file(record["id"]).write([])
+        self._kit_file(record["id"]).write(record)
+
+    def get(self, kit_id: str) -> dict[str, Any] | None:
+        canonical = self.canonical_kit_id(kit_id)
+        if not self._kit_file(canonical).path.exists():
+            return None
+        return self._kit_file(canonical).read({})
+
+    def require(self, kit_id: str) -> dict[str, Any]:
+        kit = self.get(kit_id)
+        if kit is None:
+            raise AppError(404, KIT_NOT_FOUND, "未找到该套件")
+        return kit
+
+    def save(self, kit: dict[str, Any]) -> None:
+        self._kit_file(kit["id"]).write(kit)
+
+    def list_all(self) -> list[dict[str, Any]]:
+        kits: list[dict[str, Any]] = []
+        if not self.settings.kits_dir.exists():
+            return kits
+        for entry in self.settings.kits_dir.iterdir():
+            if not entry.is_dir():
+                continue
+            kit_file = entry / "kit.json"
+            if not kit_file.exists():
+                continue
+            kit = JsonFile(kit_file).read({})
+            if isinstance(kit, dict) and kit.get("id"):
+                kits.append(kit)
+        return kits
+
+    def delete(self, kit_id: str) -> None:
+        directory = self.kit_dir(kit_id)
+        if not directory.exists():
+            raise AppError(404, KIT_NOT_FOUND, "未找到该套件")
+        shutil.rmtree(directory)
+
+    def list_images(self, kit_id: str) -> list[dict[str, Any]]:
+        data = self._images_file(kit_id).read([])
+        if not isinstance(data, list):
+            raise ValueError("images.json 格式错误")
+        return data
+
+    def add_image(self, kit_id: str, asset: dict[str, Any]) -> None:
+        images = self.list_images(kit_id)
+        images.append(asset)
+        self._images_file(kit_id).write(images)
+
+    def remove_image(self, kit_id: str, image_id: str) -> None:
+        images = [image for image in self.list_images(kit_id) if image.get("id") != image_id]
+        self._images_file(kit_id).write(images)
+
+    def list_annotations(self, kit_id: str) -> list[dict[str, Any]]:
+        data = self._annotations_file(kit_id).read([])
+        if isinstance(data, dict):
+            data = data.get("annotations", [])
+        if not isinstance(data, list):
+            raise ValueError("annotations.json 格式错误")
+        return data
+
+    def write_image_bytes(self, kit_id: str, filename: str, data: bytes) -> Path:
+        images_dir = self.kit_dir(kit_id) / "images"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        target = images_dir / filename
+        temp = target.with_name(f".{target.name}.tmp")
+        try:
+            temp.write_bytes(data)
+            temp.replace(target)
+        except OSError:
+            temp.unlink(missing_ok=True)
+            raise
+        return target

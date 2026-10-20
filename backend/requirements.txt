@@ -1,4 +1,18 @@
-numpy==2.5.4
+# Web 后端运行依赖（backend/main.py）
+fastapi==0.143.0
+uvicorn==0.54.0
+pydantic==2.14.1
+python-multipart==0.0.32
+Pillow==12.3.0
+
+# 测试依赖
+pytest==9.1.1
+httpx==0.28.1
+
+# 图像算法参考依赖（旧 PyQt 代码与后续 vision 模块使用）
+numpy==2.4.6
 opencv_python==4.13.0.92
+
+# 旧 PyQt 桌面版参考依赖；新 Web 后端不导入这些模块
 PyQt5==5.15.11
-pyqt5_sip==12.18.0
+pyqt5_sip==2.18.0

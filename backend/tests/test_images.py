@@ -1,0 +1,254 @@
+from __future__ import annotations
+
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from backend.config.settings import Settings
+from backend.tests.helpers import create_kit, make_image, upload_standard_image
+
+
+def test_upload_png_saves_file_and_updates_kit(
+    client: TestClient, settings: Settings
+) -> None:
+    kit = create_kit(client)
+    image_bytes = make_image(size=(80, 60))
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/standard-image",
+        files={"file": ("pcb.png", image_bytes, "image/png")},
+        data={"auto_annotate": "true"},
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["request_id"] == response.headers["x-request-id"]
+    data = body["data"]
+    image = data["image"]
+    assert image["kind"] == "standard_uploaded"
+    assert image["original_filename"] == "pcb.png"
+    assert image["content_type"] == "image/png"
+    assert (image["width"], image["height"]) == (80, 60)
+    assert image["relative_url"] == f"/api/v1/files/{image['id']}"
+    assert data["annotation_job"] is None
+    assert data["warnings"] == [
+        {
+            "code": "auto_annotation_unavailable",
+            "message": "自动标注尚未接入，本次仅保存标准图",
+        }
+    ]
+
+    downloaded = client.get(image["relative_url"])
+    assert downloaded.status_code == 200
+    assert downloaded.headers["content-type"] == "image/png"
+    assert downloaded.content == image_bytes
+    assert downloaded.headers["x-content-type-options"] == "nosniff"
+
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["standard_image"] == image
+
+    stored = (
+        settings.data_dir
+        / "kits"
+        / kit["id"]
+        / "images"
+        / f"{image['id']}.png"
+    )
+    assert stored.is_file()
+
+    listed = client.get(f"/api/v1/kits/{kit['id']}/images").json()
+    assert listed["meta"] == {"total": 1, "limit": 50, "offset": 0}
+    assert listed["data"] == [image]
+
+
+def test_upload_with_auto_annotate_false_has_no_warning(client: TestClient) -> None:
+    kit = create_kit(client)
+
+    data = upload_standard_image(client, kit["id"], auto_annotate=False)
+
+    assert data["annotation_job"] is None
+    assert data["warnings"] == []
+
+
+def test_upload_jpeg_uses_detected_format(client: TestClient) -> None:
+    kit = create_kit(client)
+
+    data = upload_standard_image(
+        client,
+        kit["id"],
+        data=make_image(image_format="JPEG"),
+        filename="pcb.jpg",
+        content_type="image/jpeg",
+    )
+
+    assert data["image"]["content_type"] == "image/jpeg"
+    assert data["image"]["relative_url"].endswith(data["image"]["id"])
+
+
+def test_actual_decode_wins_over_declared_content_type(client: TestClient) -> None:
+    kit = create_kit(client)
+
+    data = upload_standard_image(
+        client,
+        kit["id"],
+        data=make_image(),
+        filename="pcb.bin",
+        content_type="application/octet-stream",
+    )
+
+    assert data["image"]["content_type"] == "image/png"
+
+
+def test_upload_rejects_corrupt_and_empty_files(client: TestClient) -> None:
+    kit = create_kit(client)
+
+    corrupt = client.post(
+        f"/api/v1/kits/{kit['id']}/standard-image",
+        files={"file": ("pcb.png", b"not an image", "image/png")},
+    )
+    assert corrupt.status_code == 422
+    assert corrupt.json()["error"]["code"] == "image_decode_failed"
+
+    empty = client.post(
+        f"/api/v1/kits/{kit['id']}/standard-image",
+        files={"file": ("pcb.png", b"", "image/png")},
+    )
+    assert empty.status_code == 422
+    assert empty.json()["error"]["code"] == "image_decode_failed"
+
+
+def test_upload_rejects_unsupported_image_format(client: TestClient) -> None:
+    kit = create_kit(client)
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/standard-image",
+        files={"file": ("pcb.gif", make_image(image_format="GIF"), "image/gif")},
+    )
+
+    assert response.status_code == 415
+    assert response.json()["error"]["code"] == "file_type_not_supported"
+
+
+def test_upload_rejects_too_many_bytes(client: TestClient) -> None:
+    kit = create_kit(client)
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/standard-image",
+        files={"file": ("big.png", b"x" * 1_000_001, "image/png")},
+    )
+
+    assert response.status_code == 413
+    error = response.json()["error"]
+    assert error["code"] == "file_too_large"
+    assert error["details"]["max_bytes"] == 1_000_000
+
+
+def test_upload_rejects_too_many_pixels(client: TestClient) -> None:
+    kit = create_kit(client)
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/standard-image",
+        files={"file": ("huge.png", make_image(size=(400, 300)), "image/png")},
+    )
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "image_decode_failed"
+    assert error["details"]["max_pixels"] == 100_000
+
+
+def test_upload_requires_existing_kit(client: TestClient) -> None:
+    response = client.post(
+        f"/api/v1/kits/{uuid4()}/standard-image",
+        files={"file": ("pcb.png", make_image(), "image/png")},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "kit_not_found"
+
+
+def test_original_filename_is_sanitized(client: TestClient, settings: Settings) -> None:
+    kit = create_kit(client)
+
+    data = upload_standard_image(
+        client,
+        kit["id"],
+        filename="C:\\evil\\..\\pcb.png",
+    )
+
+    assert data["image"]["original_filename"] == "pcb.png"
+    images_dir = settings.data_dir / "kits" / kit["id"] / "images"
+    assert [path.name for path in images_dir.iterdir()] == [
+        f"{data['image']['id']}.png"
+    ]
+
+
+def test_reupload_keeps_old_image_and_switches_standard(client: TestClient) -> None:
+    kit = create_kit(client)
+
+    first = upload_standard_image(
+        client, kit["id"], data=make_image(color=(255, 0, 0))
+    )["image"]
+    second = upload_standard_image(
+        client, kit["id"], data=make_image(color=(0, 0, 255))
+    )["image"]
+
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["standard_image"]["id"] == second["id"]
+    assert detail["status"] == "annotating"
+
+    listed = client.get(f"/api/v1/kits/{kit['id']}/images").json()
+    assert listed["meta"]["total"] == 2
+    assert {image["id"] for image in listed["data"]} == {first["id"], second["id"]}
+
+    assert client.get(first["relative_url"]).status_code == 200
+    assert client.get(second["relative_url"]).content == make_image(color=(0, 0, 255))
+
+
+def test_delete_kit_removes_images_and_registry(client: TestClient, settings: Settings) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(client, kit["id"])["image"]
+    stored = settings.data_dir / "kits" / kit["id"] / "images" / f"{image['id']}.png"
+    assert stored.is_file()
+
+    assert client.delete(f"/api/v1/kits/{kit['id']}").status_code == 200
+
+    assert not stored.exists()
+    assert client.get(image["relative_url"]).status_code == 404
+
+
+def test_file_endpoint_not_found_and_invalid_id(client: TestClient) -> None:
+    missing = client.get(f"/api/v1/files/{uuid4()}")
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "file_not_found"
+
+    invalid = client.get("/api/v1/files/not-a-uuid")
+    assert invalid.status_code == 422
+    assert invalid.json()["error"]["code"] == "validation_error"
+
+
+def test_list_images_paginates(client: TestClient) -> None:
+    kit = create_kit(client)
+    for color in ((255, 0, 0), (0, 255, 0), (0, 0, 255)):
+        upload_standard_image(client, kit["id"], data=make_image(color=color))
+
+    page = client.get(
+        f"/api/v1/kits/{kit['id']}/images", params={"limit": 2, "offset": 1}
+    ).json()
+
+    assert page["meta"] == {"total": 3, "limit": 2, "offset": 1}
+    assert len(page["data"]) == 2
+
+
+def test_declared_png_with_truncated_data_is_rejected(client: TestClient) -> None:
+    kit = create_kit(client)
+    full = make_image()
+    truncated = full[: len(full) // 2]
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/standard-image",
+        files={"file": ("truncated.png", truncated, "image/png")},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "image_decode_failed"

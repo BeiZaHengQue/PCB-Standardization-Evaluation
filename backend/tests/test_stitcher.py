@@ -81,6 +81,71 @@ def test_stitches_four_overlapping_tiles_in_capture_order() -> None:
     assert result.diagnostic_image is not None
 
 
+def test_six_jpeg_tiles_stitch_with_accumulated_homographies() -> None:
+    canvas = make_pcb_canvas(width=1300, height=700)
+    positions = [
+        (0, 0),
+        (400, 0),
+        (800, 0),
+        (800, 300),
+        (400, 300),
+        (0, 300),
+    ]
+    tiles = []
+    for x, y in positions:
+        tile = crop(canvas, x, y)
+        ok, encoded = cv2.imencode(
+            ".jpg", tile, [int(cv2.IMWRITE_JPEG_QUALITY), 95]
+        )
+        assert ok
+        tiles.append(cv2.imdecode(encoded, cv2.IMREAD_COLOR))
+
+    result = stitch_frames(tiles)
+
+    assert result.quality.passed is True
+    assert result.image is not None
+    assert result.image.shape[1] >= 1250
+    assert result.image.shape[0] >= 650
+    assert len(result.quality.pairs) == 5
+    assert all(pair.ok for pair in result.quality.pairs)
+    assert result.quality.coverage_ratio is not None
+    assert result.quality.coverage_ratio > 0.5
+
+
+def test_nine_jpeg_tiles_cover_three_by_three_pcb() -> None:
+    canvas = make_pcb_canvas(width=1300, height=1000)
+    positions = [
+        (0, 0),
+        (400, 0),
+        (800, 0),
+        (800, 300),
+        (400, 300),
+        (0, 300),
+        (0, 600),
+        (400, 600),
+        (800, 600),
+    ]
+    tiles = []
+    for x, y in positions:
+        tile = crop(canvas, x, y)
+        ok, encoded = cv2.imencode(
+            ".jpg", tile, [int(cv2.IMWRITE_JPEG_QUALITY), 90]
+        )
+        assert ok
+        tiles.append(cv2.imdecode(encoded, cv2.IMREAD_COLOR))
+
+    result = stitch_frames(tiles)
+
+    assert result.quality.passed is True
+    assert result.image is not None
+    assert result.image.shape[1] >= 1250
+    assert result.image.shape[0] >= 950
+    assert len(result.quality.pairs) == 8
+    assert all(pair.ok for pair in result.quality.pairs)
+    assert result.quality.coverage_ratio is not None
+    assert result.quality.coverage_ratio > 0.6
+
+
 def test_insufficient_images_fails_with_stable_code() -> None:
     result = stitch_frames([make_serpentine_tiles(make_pcb_canvas())[0]])
 

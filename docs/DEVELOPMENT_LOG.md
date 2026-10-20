@@ -1,5 +1,38 @@
 # 开发记录
 
+## 2026-10-20：拼接链多帧与 JPEG 压缩用例
+
+### 本次完成
+
+- 新增 `test_six_jpeg_tiles_stitch_with_accumulated_homographies`
+  - 1300×700 合成 PCB 画布，500×400 切片按 2 行 × 3 列蛇形顺序拍摄
+  - 每帧先 JPEG 质量 95 编码再解码，模拟相机采集落盘后的真实输入
+  - 校验 5 对相邻帧全部配准、输出不小于 1250×650、覆盖率 > 0.5
+- 新增 `test_nine_jpeg_tiles_cover_three_by_three_pcb`
+  - 1300×1000 画布，3×3 蛇形 9 帧，单应链累积 8 对
+  - JPEG 质量 90，校验输出不小于 1250×950、覆盖率 > 0.6
+- 仅新增测试，未修改拼接算法；用于防止顺序单应链累积误差和 JPEG 伪影回归
+
+### 实际执行的验证
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests/test_stitcher.py -q
+```
+
+结果：`12 passed, 1 warning in 4.25s`。
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+结果：`71 passed, 1 warning in 9.86s`。warning 仍是 TestClient 对 `httpx` 的弃用提示。
+
+### 未执行/未验证
+
+- 仍是合成图，不代表真实显微镜画面的纹理、反光、暗角、桶形畸变和自动曝光变化。
+- 未覆盖拍摄顺序错误（跳拍、回头拍）；当前要求相邻帧空间连续且有重叠。
+- 未验证帧数继续增加、或某对配准精度下降时的全局误差；引擎目前遇到失败对即整体失败。
+
 ## 2026-10-20：相机单帧删除
 
 ### 本次完成

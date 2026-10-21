@@ -278,23 +278,34 @@ Query：`limit`、`offset`、`status`、`q`。
 ```
 
 - `width`/`height` 必须同时提供或同时为 `null`；只是请求值，响应里的 `actual_width`/`actual_height` 是实际首帧尺寸。
+- 两者都省略时，后端默认请求 `1280×720`（16:9），避免部分相机在 `640×480`（4:3）下把 16:9 画面非等比压缩，导致采集和拼接结果纵向拉长。可用环境变量 `PCB_CAMERA_WIDTH` / `PCB_CAMERA_HEIGHT` 覆盖默认值。
+- 打开时优先请求 `MJPG` 像素格式和 30 FPS（`PCB_CAMERA_FPS` 可覆盖目标帧率，`PCB_CAMERA_FOURCC` 可改格式或设为空字符串禁用）。MJPG 能显著降低 USB2 带宽占用，是 720p/1080p 高帧率的前提；驱动仍可能拒绝请求，需以响应字段为准。
 - 同设备同时只允许一个会话；打开失败或被占用返回 `503 camera_unavailable`，`details.reason` 为 `open_failed` 或 `busy`。
 
-会话响应（比主契约示例多三个字段）：
+会话响应（新增 `requested_width`/`requested_height`，旧会话可能为 `null`）：
 
 ```json
 {
   "session_id":"uuid",
   "status":"open",
   "device_index":0,
+  "requested_width":1280,
+  "requested_height":720,
   "actual_width":1280,
   "actual_height":720,
+  "fps":30.0,
+  "fourcc":"MJPG",
+  "read_fps":28.6,
   "capture_count":0,
   "created_at":"2026-10-20T03:25:14.737891-04:00",
   "closed_at":null,
   "last_error":null
 }
 ```
+
+- `fps`：驱动回读的名义帧率；`fourcc`：实际像素格式；两者在旧会话中可能为 `null`。
+- `read_fps`：抓帧线程启动以来的平均实际读取帧率；会话刚打开、采样不足 0.2 秒时为 `null`，会话关闭后不再返回。
+- 只有 `read_fps` 能反映“相机实际能跑多快”；预览页帧率还受前端轮询间隔和 JPEG 编码影响。
 
 拍摄请求：`{"label":"top_left"}`，`label` 可省略，最长 80 字符。响应：
 
@@ -340,7 +351,7 @@ GET /api/v1/camera/sessions/{session_id}/preview?width=960
 ```
 
 - 成功返回原始 `image/jpeg`，不是 JSON 包裹。
-- `Cache-Control: no-store`；建议前端 5 FPS 轮询。
+- `Cache-Control: no-store`；建议前端约 15 FPS（66 ms）轮询，并在 `img.onload` 后再发下一次请求，避免请求堆积。
 - `width` 可选，160–1920，只缩小不放大。
 - 关闭后返回 `409 camera_session_closed`；暂无画面返回 `503 camera_unavailable`。
 

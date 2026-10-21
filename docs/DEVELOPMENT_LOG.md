@@ -1,5 +1,99 @@
 # 开发记录
 
+## 2026-10-21：提高相机预览帧率并暴露实测帧率
+
+### 问题
+
+用户观察到的低帧率来自自测预览页：原来每 300 ms 轮询一次（约 3.3 FPS），
+不是相机原生帧率，抓帧线程本身没有节流。OpenCV 打开时只设置分辨率，
+没有请求 MJPG 或目标帧率；DirectShow 默认可能使用 YUY2，USB2 带宽
+无法支撑 720p/1080p 的高帧率。
+
+### 本次完成
+
+- `OpenCVCameraBackend` 打开时按 `FOURCC → 分辨率 → 帧率` 请求 MJPG 和
+  30 FPS；新增可单测的 `configure_capture()`。设备枚举只探测出帧，不改采集模式。
+- 回读 `CAP_PROP_FPS` / `CAP_PROP_FOURCC` 写入会话元数据，并在打开日志和
+  自测脚本中显示。
+- 抓帧线程累计 `frames_read`；会话响应新增 `read_fps`（启动以来平均实际读取
+  帧率，采样不足 0.2 秒为 `null`），用于区分相机瓶颈与预览页瓶颈。
+- 自测预览页改为 66 ms（约 15 FPS），并在 `img.onload` 后再请求下一帧，
+  避免上一张未加载完就堆积请求。
+- `Settings` 新增 `camera_target_fps=30`（`PCB_CAMERA_FPS` 可覆盖）和
+  `camera_preferred_fourcc="MJPG"`（`PCB_CAMERA_FOURCC` 可覆盖，空字符串表示不请求）。
+- 会话响应新增 `fps`/`fourcc`/`read_fps`，旧会话缺省为 `null`；
+  API 契约、README、架构文档同步。
+- 自测脚本收敛输出：移除成功后的手工检查提示，预览页只保留状态信息。
+
+### 实际执行的验证
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests/test_camera.py -q
+```
+
+结果：`20 passed, 1 warning in 2.05s`。
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+结果：`78 passed, 1 warning in 12.07s`。warning 仍是 TestClient 对 `httpx` 的弃用提示。
+
+### 未执行/未验证
+
+- 需要用户用显微镜（`USB Camera`，index 1）重开采集会话，确认 `fourcc` 为 MJPG、
+  `fps` 接近 30，并比较 `read_fps` 与预览页实际观感；自动化测试不占用真实设备。
+- 驱动可能拒绝 MJPG 或目标帧率；代码只回读和记录，不做强制或反复重试。
+
+## 2026-10-20：修复 640×480 采集导致的拼接纵向拉伸
+
+### 问题
+
+最后一次成功拼接 `d1e73a75-36cf-45fd-a3f3-52be7cbea417`（15 帧、设备 index 1）输出
+862×1059，PCB、丝印和元件在纵向明显被拉长。
+
+### 定位
+
+- 拼接引擎没有引入拉伸：用 SIFT + `estimateAffine2D` 把每一帧和拼接结果对齐，
+  局部缩放各向同性（`sx≈sy≈1.00`，各向异性 < 2%）；相邻帧单应矩阵的奇异值也接近相等。
+- 拉伸来自采集帧本身。同一设备、同一块 PCB 的 1920×1080 历史帧与本次 640×480 帧对齐：
+  `sx=0.2144`、`sy=0.2868`，`sy/sx=1.3376`，约等于
+  `(1920/640)/(1080/480)=1.333`。说明该相机的 640×480 模式是把 16:9 画面
+  非等比压缩到 4:3（纵向放大 4/3），拼接只是如实保留。
+- 因此历史 640×480 采集数据不能再用于阈值校准，需要按 16:9 重拍。
+
+### 本次完成
+
+- `Settings` 新增 `camera_default_width=1280`、`camera_default_height=720`；
+  可用 `PCB_CAMERA_WIDTH`/`PCB_CAMERA_HEIGHT` 覆盖。
+- 打开采集会话未指定 `width`/`height` 时，后端请求 1280×720，不再落到驱动默认的 640×480。
+- 会话元数据与响应新增 `requested_width`/`requested_height`，与 `actual_*` 对照，
+  能发现驱动未接受请求分辨率；旧会话字段为 `null`。
+- `tools/stitching_selftest.py` 默认请求 1280×720；相机返回的分辨率与请求不一致时打印
+  拉伸风险提示。
+- README、API 契约、架构文档同步说明 4:3 采集的拉伸风险和默认值。
+
+### 实际执行的验证
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests/test_camera.py -q
+```
+
+结果：`15 passed, 1 warning in 1.55s`。
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+结果：`73 passed, 1 warning in 9.91s`。warning 仍是 TestClient 对 `httpx` 的弃用提示。
+
+### 未执行/未验证
+
+- 需要用户用真实相机在 1280×720 或 1920×1080 下重拍 PCB 多帧，确认画面比例和拼接结果；
+  当前机器上的相机不能由自动化测试直接占用。
+- 没有自动检测“传感器原生宽高比”的方法：OpenCV/DirectShow 不暴露模式列表，
+  因此只能在默认值、会话字段和自测脚本提示上规避；驱动仍可能忽略请求。
+
 ## 2026-10-20：拼接手动自测脚本
 
 ### 本次完成

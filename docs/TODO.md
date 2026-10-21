@@ -73,6 +73,9 @@
 - [x] 6 帧 / 9 帧蛇形拍摄 + JPEG 压缩合成用例，验证顺序单应链累积（全量 71 passed）
 - [x] 修复 `set_as_standard` 失败时 `set_standard_failed` 未写入 `quality.warnings` 的问题（全量 72 passed）
 - [x] 拼接引擎按帧缓存 SIFT 特征，避免相邻帧重复提取
+- [x] 修复 640×480 采集导致的拼接纵向拉伸：未指定分辨率时默认请求 1280×720，会话记录 `requested_*`/`actual_*`，自测脚本默认 16:9
+- [x] 相机采集请求 MJPG + 30 FPS 并回读 `fps`/`fourcc`；会话返回实测 `read_fps`；自测预览页改为约 15 FPS（全量 78 passed）
+- [ ] 真实显微镜（index 1）确认 MJPG/30 FPS 生效：重开会话读取 `fourcc`、`fps`、`read_fps`，并对比预览页观感
 - [x] 无前端时的手动拼接自测脚本 `tools/stitching_selftest.py`（真实相机 720p 两张同画面跑通）
 - [x] 拼接任务持久化、查询、进度、失败原因落到 API
 - [x] 把拼接图设为标准图 `POST /kits/{id}/standard-image/from-stitch`

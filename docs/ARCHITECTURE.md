@@ -41,7 +41,7 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/storage/file_registry.py` | `file_id → 相对路径` 登记表 |
 | `backend/storage/json_store.py` | 进程内锁 + 临时文件 + `os.replace` 原子写 |
 | `backend/vision/stitcher.py` | 相邻帧 SIFT/FLANN/RANSAC 配准、单应链、羽化融合、质量门槛与诊断 |
-| `backend/vision/camera.py` | OpenCV 设备探测、打开/读取/释放、JPEG 编码、预览缩放 |
+| `backend/vision/camera.py` | OpenCV 设备探测、MJPG/分辨率/帧率协商与回读、打开/读取/释放、JPEG 编码、预览缩放 |
 | `backend/services/camera_service.py` | 采集会话、后台抓帧线程、单帧保存、预览、关闭与重启恢复 |
 | `backend/storage/camera_store.py` | 会话 JSON、采集帧 JPEG 的原子落盘 |
 | `backend/api/v1/camera.py` | 相机设备、会话、拍摄、帧列表、预览、关闭路由 |
@@ -108,6 +108,11 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
 
 - `CameraService` 每个打开的设备对应一个后台抓帧线程；HTTP 请求只读取最新帧，不在请求线程里直接 `VideoCapture.read()`，避免预览和拍摄争抢设备。
 - 打开会话时先同步读首帧，拿不到帧就释放并返回 `503 camera_unavailable`，不建立“假打开”的会话。
+- 未指定分辨率时默认请求 `1280×720`（可用 `PCB_CAMERA_WIDTH`/`PCB_CAMERA_HEIGHT` 覆盖）。原因：部分 16:9 USB 相机在 `640×480` 模式下会把画面非等比压缩（实测纵向 ×1.34），采集图本身就是拉伸的，拼接无法还原。
+- 会话元数据同时记录 `requested_*` 和 `actual_*`，便于发现驱动未接受请求分辨率的情况。
+- 打开时按 `FOURCC → 分辨率 → 帧率` 的顺序请求 `MJPG` 和目标 30 FPS（`PCB_CAMERA_FPS`/`PCB_CAMERA_FOURCC` 可覆盖）。顺序不能颠倒：部分 DirectShow 驱动只在 MJPG 下接受 720p/1080p 的高帧率。
+- 回读驱动报告的 `fps` 和 `fourcc` 写入会话元数据；抓帧线程累计读取帧数，会话查询时按启动以来的平均值计算 `read_fps`，用于区分相机采集瓶颈和预览页轮询瓶颈。
+- 设备枚举只探测设备能否出帧，不改动采集模式，避免干扰正在使用的设备。
 - 同设备只允许一个会话；被占用同样返回 `503 camera_unavailable`。
 - 拍摄：复制最新帧 → JPEG 编码 → 写 `captures/{capture_id}.jpg` → 登记 `file_registry` → 追加 `session.json`；任一步失败按逆序清理。
 - 单帧删除：删除 `session.json` 中的元数据、`file_registry` 登记和 JPEG 文件；剩余帧 `sequence` 重排为连续编号。打开中或已关闭的会话都允许。

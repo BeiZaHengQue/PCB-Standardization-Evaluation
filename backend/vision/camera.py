@@ -40,6 +40,71 @@ def resize_for_preview(
     )
 
 
+def fourcc_code(fourcc: str | None) -> int | None:
+    """把四字符像素格式转换为 OpenCV FOURCC；非法值返回 None。"""
+    if not fourcc or len(fourcc) != 4:
+        return None
+    try:
+        return int(cv2.VideoWriter_fourcc(*fourcc))
+    except Exception:
+        logger.exception("无法解析 FOURCC 配置 value=%s", fourcc)
+        return None
+
+
+def fourcc_text(value: float | int | None) -> str | None:
+    """把 OpenCV 返回的 FOURCC 数值转换回可读文本。"""
+    try:
+        code = int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if code <= 0:
+        return None
+    text = "".join(chr((code >> (8 * index)) & 0xFF) for index in range(4))
+    return text.strip("\x00 ") or None
+
+
+def _set_capture_property(
+    capture: cv2.VideoCapture, prop: int, value: float
+) -> None:
+    """单个属性设置失败不应阻止继续尝试其他属性。"""
+    try:
+        capture.set(prop, value)
+    except Exception:
+        logger.exception("设置摄像头属性失败 prop=%s value=%s", prop, value)
+
+
+def configure_capture(
+    capture: cv2.VideoCapture,
+    *,
+    width: int | None,
+    height: int | None,
+    target_fps: int | None,
+    preferred_fourcc: str | None,
+) -> None:
+    """按 FOURCC → 分辨率 → 帧率 的顺序请求采集模式。
+
+    顺序有实际影响：部分 DirectShow 驱动只有在 MJPG 模式下才会接受
+    720p/1080p 的高帧率请求。设置成功与否不可靠，调用方应回读实际值。
+    """
+    code = fourcc_code(preferred_fourcc)
+    if code is not None:
+        _set_capture_property(capture, cv2.CAP_PROP_FOURCC, float(code))
+    if width is not None and width > 0:
+        _set_capture_property(capture, cv2.CAP_PROP_FRAME_WIDTH, float(width))
+    if height is not None and height > 0:
+        _set_capture_property(capture, cv2.CAP_PROP_FRAME_HEIGHT, float(height))
+    if target_fps is not None and target_fps > 0:
+        _set_capture_property(capture, cv2.CAP_PROP_FPS, float(target_fps))
+
+
+def _capture_property(capture: cv2.VideoCapture, prop: int) -> float:
+    try:
+        return float(capture.get(prop))
+    except Exception:
+        logger.exception("读取摄像头属性失败 prop=%s", prop)
+        return 0.0
+
+
 class CameraUnavailableError(Exception):
     """设备无法打开或无法读出第一帧。"""
 
@@ -55,6 +120,8 @@ class CameraDeviceInfo:
 class CameraHandle(Protocol):
     width: int
     height: int
+    fps: float | None
+    fourcc: str | None
 
     def read(self) -> tuple[bool, np.ndarray | None]: ...
 
@@ -75,6 +142,8 @@ class _OpenCVHandle:
     width: int
     height: int
     first_frame: np.ndarray | None
+    fps: float | None = None
+    fourcc: str | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def read(self) -> tuple[bool, np.ndarray | None]:
@@ -112,10 +181,14 @@ class OpenCVCameraBackend:
         max_probe_index: int = 3,
         cache_ttl_seconds: float = 5.0,
         first_frame_timeout: float = 2.0,
+        target_fps: int = 30,
+        preferred_fourcc: str = "MJPG",
     ) -> None:
         self.max_probe_index = max(0, max_probe_index)
         self.cache_ttl_seconds = max(0.0, cache_ttl_seconds)
         self.first_frame_timeout = max(0.2, first_frame_timeout)
+        self.target_fps = max(0, target_fps)
+        self.preferred_fourcc = preferred_fourcc
         self._lock = threading.Lock()
         self._cache: list[CameraDeviceInfo] | None = None
         self._cache_at = 0.0
@@ -156,23 +229,35 @@ class OpenCVCameraBackend:
             raise CameraUnavailableError(f"摄像头 index={index} 未返回图像")
 
         height_px, width_px = frame.shape[:2]
+        fps_value = _capture_property(capture, cv2.CAP_PROP_FPS)
+        fps = round(fps_value, 1) if fps_value > 0 else None
+        fourcc = fourcc_text(_capture_property(capture, cv2.CAP_PROP_FOURCC))
         logger.info(
-            "打开摄像头 index=%s actual=%sx%s requested=%sx%s",
+            "打开摄像头 index=%s actual=%sx%s requested=%sx%s fps=%s fourcc=%s",
             index,
             width_px,
             height_px,
             width,
             height,
+            fps,
+            fourcc,
         )
         return _OpenCVHandle(
             capture=capture,
             width=int(width_px),
             height=int(height_px),
             first_frame=frame,
+            fps=fps,
+            fourcc=fourcc,
         )
 
     def _open_capture(
-        self, index: int, width: int | None, height: int | None
+        self,
+        index: int,
+        width: int | None,
+        height: int | None,
+        *,
+        apply_mode: bool = True,
     ) -> cv2.VideoCapture | None:
         preferences = [cv2.CAP_DSHOW, cv2.CAP_ANY]
         for preference in preferences:
@@ -180,10 +265,14 @@ class OpenCVCameraBackend:
             if not capture.isOpened():
                 capture.release()
                 continue
-            if width is not None and width > 0:
-                capture.set(cv2.CAP_PROP_FRAME_WIDTH, float(width))
-            if height is not None and height > 0:
-                capture.set(cv2.CAP_PROP_FRAME_HEIGHT, float(height))
+            if apply_mode:
+                configure_capture(
+                    capture,
+                    width=width,
+                    height=height,
+                    target_fps=self.target_fps,
+                    preferred_fourcc=self.preferred_fourcc,
+                )
             try:
                 capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             except Exception:
@@ -210,7 +299,8 @@ class OpenCVCameraBackend:
             if index in active:
                 devices.append(CameraDeviceInfo(index, None, True, "opencv"))
                 continue
-            capture = self._open_capture(index, None, None)
+            # 探测只确认设备能出帧，不改动它的采集模式。
+            capture = self._open_capture(index, None, None, apply_mode=False)
             if capture is None:
                 logger.debug("探测摄像头 index=%s 不存在或不可打开", index)
                 continue

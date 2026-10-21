@@ -14,7 +14,14 @@ from PIL import Image
 from backend.config.settings import Settings
 from backend.main import create_app
 from backend.storage.camera_store import CameraStore
-from backend.vision.camera import CameraDeviceInfo, CameraUnavailableError
+from backend.vision.camera import (
+    CameraDeviceInfo,
+    CameraUnavailableError,
+    OpenCVCameraBackend,
+    configure_capture,
+    fourcc_code,
+    fourcc_text,
+)
 
 
 def make_frame(
@@ -60,6 +67,8 @@ class FakeCamera:
 class FakeHandle:
     def __init__(self, camera: FakeCamera) -> None:
         self.camera = camera
+        self.fps = 30.0
+        self.fourcc = "MJPG"
         frame = camera.snapshot()
         assert frame is not None
         self.height, self.width = frame.shape[:2]
@@ -81,6 +90,7 @@ class FakeCameraBackend:
         self.camera = FakeCamera(frame)
         self.open_error = False
         self.open_count = 0
+        self.open_requests: list[tuple[int, int | None, int | None]] = []
 
     def list_devices(
         self, active_indices: frozenset[int] | None = None
@@ -90,6 +100,7 @@ class FakeCameraBackend:
     def open(
         self, index: int, width: int | None = None, height: int | None = None
     ) -> FakeHandle:
+        self.open_requests.append((index, width, height))
         if self.open_error or index != 0:
             raise CameraUnavailableError("摄像头不可用")
         self.open_count += 1
@@ -124,6 +135,140 @@ def open_session(client: TestClient) -> dict:
     return response.json()["data"]
 
 
+class RecordingCapture:
+    def __init__(self) -> None:
+        self.sets: list[tuple[int, float]] = []
+
+    def set(self, prop: int, value: float) -> bool:
+        self.sets.append((prop, value))
+        return True
+
+
+def test_configure_capture_requests_mjpg_before_resolution_and_fps() -> None:
+    capture = RecordingCapture()
+
+    configure_capture(
+        capture,  # type: ignore[arg-type]
+        width=1280,
+        height=720,
+        target_fps=30,
+        preferred_fourcc="MJPG",
+    )
+
+    assert [prop for prop, _ in capture.sets] == [
+        cv2.CAP_PROP_FOURCC,
+        cv2.CAP_PROP_FRAME_WIDTH,
+        cv2.CAP_PROP_FRAME_HEIGHT,
+        cv2.CAP_PROP_FPS,
+    ]
+    assert capture.sets[0][1] == float(fourcc_code("MJPG"))
+    assert capture.sets[1][1] == 1280.0
+    assert capture.sets[2][1] == 720.0
+    assert capture.sets[3][1] == 30.0
+
+
+def test_configure_capture_skips_invalid_or_unset_values() -> None:
+    capture = RecordingCapture()
+
+    configure_capture(
+        capture,  # type: ignore[arg-type]
+        width=None,
+        height=None,
+        target_fps=0,
+        preferred_fourcc="bad",
+    )
+
+    assert capture.sets == []
+
+
+class PartiallyUnsupportedCapture(RecordingCapture):
+    def set(self, prop: int, value: float) -> bool:
+        if prop == cv2.CAP_PROP_FOURCC:
+            raise RuntimeError("driver does not support FOURCC")
+        return super().set(prop, value)
+
+
+def test_configure_capture_continues_after_one_property_raises() -> None:
+    capture = PartiallyUnsupportedCapture()
+
+    configure_capture(
+        capture,  # type: ignore[arg-type]
+        width=1280,
+        height=720,
+        target_fps=30,
+        preferred_fourcc="MJPG",
+    )
+
+    assert [prop for prop, _ in capture.sets] == [
+        cv2.CAP_PROP_FRAME_WIDTH,
+        cv2.CAP_PROP_FRAME_HEIGHT,
+        cv2.CAP_PROP_FPS,
+    ]
+
+
+def test_fourcc_text_converts_opencv_value_and_rejects_empty() -> None:
+    assert fourcc_text(fourcc_code("MJPG")) == "MJPG"
+    assert fourcc_text(0) is None
+    assert fourcc_text(None) is None
+
+
+class FakeVideoCapture:
+    def __init__(self, index: int, preference: int) -> None:
+        self.index = index
+        self.preference = preference
+        self.sets: list[tuple[int, float]] = []
+        self.released = False
+
+    def isOpened(self) -> bool:
+        return True
+
+    def set(self, prop: int, value: float) -> bool:
+        self.sets.append((prop, value))
+        return True
+
+    def get(self, prop: int) -> float:
+        if prop == cv2.CAP_PROP_FPS:
+            return 25.0
+        if prop == cv2.CAP_PROP_FOURCC:
+            return float(fourcc_code("MJPG") or 0)
+        return 0.0
+
+    def read(self) -> tuple[bool, np.ndarray]:
+        return True, make_frame()
+
+    def release(self) -> None:
+        self.released = True
+
+
+def test_backend_open_applies_mode_and_reads_it_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captures: list[FakeVideoCapture] = []
+
+    def fake_capture(index: int, preference: int) -> FakeVideoCapture:
+        capture = FakeVideoCapture(index, preference)
+        captures.append(capture)
+        return capture
+
+    monkeypatch.setattr(cv2, "VideoCapture", fake_capture)
+
+    backend = OpenCVCameraBackend(target_fps=25, preferred_fourcc="MJPG")
+    handle = backend.open(0, 1280, 720)
+
+    assert captures[0].sets == [
+        (cv2.CAP_PROP_FOURCC, float(fourcc_code("MJPG"))),
+        (cv2.CAP_PROP_FRAME_WIDTH, 1280.0),
+        (cv2.CAP_PROP_FRAME_HEIGHT, 720.0),
+        (cv2.CAP_PROP_FPS, 25.0),
+        (cv2.CAP_PROP_BUFFERSIZE, 1.0),
+    ]
+    assert handle.fps == 25.0
+    assert handle.fourcc == "MJPG"
+    assert (handle.width, handle.height) == (640, 480)
+    handle.release()
+    assert captures[0].released is True
+
+
 def test_devices_are_listed_without_fake_names(camera_client: TestClient) -> None:
     response = camera_client.get("/api/v1/camera/devices")
 
@@ -135,20 +280,33 @@ def test_devices_are_listed_without_fake_names(camera_client: TestClient) -> Non
 
 
 def test_session_open_get_and_device_busy(
-    camera_client: TestClient,
+    camera_client: TestClient, camera_backend: FakeCameraBackend
 ) -> None:
     data = open_session(camera_client)
     session_id = data["session_id"]
     UUID(session_id)
     assert data["status"] == "open"
     assert data["device_index"] == 0
+    assert data["requested_width"] == 1280
+    assert data["requested_height"] == 720
+    assert camera_backend.open_requests[-1] == (0, 1280, 720)
     assert data["actual_width"] == 640
     assert data["actual_height"] == 480
+    assert data["fps"] == 30.0
+    assert data["fourcc"] == "MJPG"
+    assert data["read_fps"] is None
     assert data["capture_count"] == 0
 
     response = camera_client.get(f"/api/v1/camera/sessions/{session_id}")
     assert response.status_code == 200
     assert response.json()["data"]["session_id"] == session_id
+
+    time.sleep(0.25)
+    measured = camera_client.get(
+        f"/api/v1/camera/sessions/{session_id}"
+    ).json()["data"]
+    assert measured["read_fps"] is not None
+    assert measured["read_fps"] > 0
 
     again = camera_client.post("/api/v1/camera/sessions", json={"device_index": 0})
     assert again.status_code == 503
@@ -160,6 +318,21 @@ def test_session_open_get_and_device_busy(
 
     unavailable = camera_client.get("/api/v1/camera/devices")
     assert unavailable.status_code == 200
+
+
+def test_explicit_resolution_is_passed_through(
+    camera_client: TestClient, camera_backend: FakeCameraBackend
+) -> None:
+    response = camera_client.post(
+        "/api/v1/camera/sessions",
+        json={"device_index": 0, "width": 1920, "height": 1080},
+    )
+
+    assert response.status_code == 201, response.text
+    data = response.json()["data"]
+    assert camera_backend.open_requests[-1] == (0, 1920, 1080)
+    assert data["requested_width"] == 1920
+    assert data["requested_height"] == 1080
 
 
 def test_open_camera_failure_returns_503(

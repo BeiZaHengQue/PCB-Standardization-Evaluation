@@ -134,15 +134,17 @@ def open_preview(
 </style>
 </head>
 <body>
-<p>实时预览（约 3 FPS）· {device_label} · 会话 {session_id[:8]}<br>
-按拍摄顺序移动 PCB，相邻画面保留约 30%–50% 重叠</p>
+<p>实时预览（约 15 FPS）· {device_label} · 会话 {session_id[:8]}</p>
 <img id="preview" alt="相机预览加载中">
 <script>
 const imageUrl = {json.dumps(image_url)};
 const image = document.getElementById('preview');
+const intervalMs = 66;
 function refresh() {{ image.src = imageUrl + '&t=' + Date.now(); }}
+// 等上一张加载完再请求下一张，避免请求堆积。
+image.onload = () => setTimeout(refresh, intervalMs);
+image.onerror = () => setTimeout(refresh, 1000);
 refresh();
-setInterval(refresh, 300);
 </script>
 </body>
 </html>
@@ -263,8 +265,18 @@ def main() -> int:
         "--base-url", default="http://127.0.0.1:8765", help="后端地址"
     )
     parser.add_argument("--device", type=int, default=None, help="相机序号")
-    parser.add_argument("--width", type=int, default=None, help="请求分辨率宽")
-    parser.add_argument("--height", type=int, default=None, help="请求分辨率高")
+    parser.add_argument(
+        "--width",
+        type=int,
+        default=1280,
+        help="请求分辨率宽（默认 1280；640x480 在 16:9 相机上可能被纵向拉伸）",
+    )
+    parser.add_argument(
+        "--height",
+        type=int,
+        default=720,
+        help="请求分辨率高（默认 720）",
+    )
     parser.add_argument("--wait", type=float, default=600.0, help="拼接超时秒数")
     parser.add_argument(
         "--no-browser", action="store_true", help="不自动打开预览和结果图"
@@ -305,20 +317,41 @@ def main() -> int:
         raise SystemExit(f"打开相机失败：{format_api_error(exc)}") from exc
 
     session_id = session["session_id"]
+    requested_width = session.get("requested_width")
+    requested_height = session.get("requested_height")
     print(
-        f"相机已打开：{session['actual_width']}x{session['actual_height']} "
+        f"相机已打开：请求 {requested_width}x{requested_height}，"
+        f"实际 {session['actual_width']}x{session['actual_height']} "
         f"session_id={session_id}"
     )
-    if args.width is None and session["actual_width"] < 1280:
+    if (
+        requested_width
+        and requested_height
+        and (
+            session["actual_width"] != requested_width
+            or session["actual_height"] != requested_height
+        )
+    ):
         print(
-            "提示：当前是相机默认分辨率，PCB 细节可能不足。"
-            "可加 --width 1280 --height 720 重试（相机支持时）。"
+            "注意：相机未接受请求分辨率。若实际为 640x480，"
+            "16:9 相机可能把画面非等比压缩，导致拼接结果纵向拉长；"
+            "请改用 1280x720 或 1920x1080 重拍。"
         )
 
     preview_path = open_preview(
         base_url, session_id, device_label, args.output_dir
     )
     open_path(preview_path, enabled=not args.no_browser)
+
+    time.sleep(0.5)
+    live = call(
+        base_url, "GET", f"/api/v1/camera/sessions/{session_id}"
+    )
+    print(
+        f"驱动报告 {live.get('fps') or '未知'} FPS / "
+        f"格式 {live.get('fourcc') or '未知'} / "
+        f"实测读取 {live.get('read_fps') or '未知'} FPS"
+    )
 
     try:
         captures = run_capture_loop(base_url, session_id)
@@ -378,10 +411,6 @@ def main() -> int:
                     base_url, result["diagnostic_image_url"], diagnostic_path
                 )
                 open_path(diagnostic_path, enabled=not args.no_browser)
-            print(
-                "\n请检查拼接图是否完整、接缝是否明显。"
-                "缺边或漏拍时，增加重叠后重新拍摄。"
-            )
             return 0
 
         print("\n拼接失败")

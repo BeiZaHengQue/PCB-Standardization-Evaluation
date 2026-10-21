@@ -108,7 +108,8 @@ GET /api/v1/camera/sessions/{session_id}/preview?width=960
 ```
 
 - 返回 `image/jpeg` 原始图片，不是 JSON 包裹。
-- `Cache-Control: no-store`；前端建议 5 FPS 轮询并用 `URL.createObjectURL` 或直接作为 `<img src>`。
+- `Cache-Control: no-store`；自测页约 15 FPS（66 ms）轮询，等上一张加载完再请求下一张，避免请求堆积。
+- 会话响应同时返回驱动报告的 `fps`、像素格式 `fourcc` 和实测读取帧率 `read_fps`，用于区分相机瓶颈与预览页瓶颈。
 - `width` 可选，范围 160–1920，只缩小不放大。
 - 会话关闭或读取失败返回契约错误 JSON（`camera_session_closed` / `camera_unavailable`）。
 - 该接口和 `camera_session_not_found`、`camera_session_closed` 两个错误码需要前端同步。
@@ -165,17 +166,20 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 .\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
 ```
 
-终端 2 运行自测（本机 index 0 已确认支持 1280×720）：
+终端 2 运行自测（脚本默认请求 1280×720；本机显微镜是 `USB Camera`，即 index 1）：
 
 ```powershell
-.\.venv\Scripts\python.exe tools\stitching_selftest.py --device 0 --width 1280 --height 720
+.\.venv\Scripts\python.exe tools\stitching_selftest.py --device 1
 ```
 
+> 不要用 `--width 640 --height 480` 采集拼接素材：部分 16:9 相机在 4:3 模式下会把画面非等比压缩，采集图本身就会纵向拉长，拼接只是如实保留。若相机不接受 1280×720，脚本会打印提示。
+
 1. 脚本打开相机会话，并用浏览器打开实时预览页；先固定曝光和对焦。
-2. 按蛇形顺序移动 PCB，相邻两张保留约 30%–50% 重叠。
-3. 每移动一次按 Enter 拍摄；拍错输入 `d` 删除上一张；输入 `q` 结束拍摄并自动创建套件、提交拼接任务。
-4. 成功后脚本把拼接图和诊断图下载到 `data/selftest/` 并打开；失败时打印 `reason`、每对相邻帧的匹配指标和诊断图。
-5. 退出时关闭相机会话，采集帧保留。`--keep-session` 保留会话，`--no-browser` 不自动打开图片，`--help` 查看全部参数。
+2. 脚本打印驱动报告帧率、像素格式和实测读取帧率。预览页约 15 FPS；若实测读取明显更高而预览仍卡，瓶颈在预览页；若实测也低，瓶颈在相机模式或驱动。
+3. 按蛇形顺序移动 PCB，相邻两张保留约 30%–50% 重叠。
+4. 每移动一次按 Enter 拍摄；拍错输入 `d` 删除上一张；输入 `q` 结束拍摄并自动创建套件、提交拼接任务。
+5. 成功后脚本把拼接图和诊断图下载到 `data/selftest/` 并打开；失败时打印 `reason`、每对相邻帧的匹配指标和诊断图。
+6. 退出时关闭相机会话，采集帧保留。`--keep-session` 保留会话，`--no-browser` 不自动打开图片，`--help` 查看全部参数。
 
 脚本不会自动把拼接图设为标准图；需要时再调用 `from-stitch`。
 
@@ -246,6 +250,7 @@ tools/
 - 拼接任务只有单工作线程，没有取消、优先级或并发配置接口。
 - “拍全 PCB”不能仅凭拼接自动保证；当前依赖质量门槛、拼接结果预览和人工确认。
 - 相机采集只支持当前机器的普通 UVC 摄像头；不保证所有相机都支持分辨率、曝光/对焦锁定。
+- 不要再以 640×480 采集拼接素材：16:9 相机可能非等比压缩画面，导致拼接结果纵向拉长；后端默认请求 1280×720，必要时用 `PCB_CAMERA_WIDTH`/`PCB_CAMERA_HEIGHT` 覆盖。
 - OpenCV 不提供设备友好名称，`name` 返回 `null`，不伪造设备名。
 - 没有评估、报告接口。
 - 没有 BOM 解析和标注接口。

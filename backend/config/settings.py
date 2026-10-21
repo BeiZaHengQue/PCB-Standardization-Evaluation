@@ -27,6 +27,14 @@ class Settings:
     max_page_size: int = 100
     cors_origin_regex: str = r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$"
     camera_probe_max_index: int = 3
+    # 不指定分辨率时请求 16:9 模式。部分 USB 相机在 640x480（4:3）下会把
+    # 16:9 传感器画面非等比压缩，导致采集和拼接结果整体纵向拉长。
+    camera_default_width: int = 1280
+    camera_default_height: int = 720
+    # USB2 带宽下未压缩的 YUY2 无法支撑 720p/1080p 高帧率；
+    # 优先请求 MJPG，再由驱动协商目标帧率。
+    camera_target_fps: int = 30
+    camera_preferred_fourcc: str = "MJPG"
     camera_preview_quality: int = 80
     camera_capture_quality: int = 95
     camera_max_preview_width: int = 1920
@@ -66,6 +74,9 @@ def load_settings(
     可用环境变量：
     - PCB_DATA_DIR：运行数据目录
     - PCB_LOGS_DIR：日志目录
+    - PCB_CAMERA_WIDTH / PCB_CAMERA_HEIGHT：未指定分辨率时的请求值
+    - PCB_CAMERA_FPS：请求的采集帧率
+    - PCB_CAMERA_FOURCC：请求的像素格式（默认 MJPG；设为空字符串则不请求）
     """
 
     resolved_data_dir = data_dir or Path(
@@ -78,4 +89,19 @@ def load_settings(
         project_root=PROJECT_ROOT,
         data_dir=Path(resolved_data_dir).resolve(),
         logs_dir=Path(resolved_logs_dir).resolve(),
+        camera_default_width=_env_int("PCB_CAMERA_WIDTH", 1280),
+        camera_default_height=_env_int("PCB_CAMERA_HEIGHT", 720),
+        camera_target_fps=_env_int("PCB_CAMERA_FPS", 30),
+        camera_preferred_fourcc=os.environ.get("PCB_CAMERA_FOURCC", "MJPG"),
     )
+
+
+def _env_int(name: str, default: int) -> int:
+    value = os.environ.get(name)
+    if not value:
+        return default
+    try:
+        parsed = int(value)
+    except ValueError:
+        return default
+    return parsed if parsed > 0 else default

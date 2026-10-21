@@ -31,6 +31,9 @@ from backend.vision.camera import (
 
 logger = logging.getLogger(__name__)
 
+# 打开后立即统计会得到没有意义的数字，至少累计一小段时间再报告实测帧率。
+_MIN_FPS_WINDOW_SECONDS = 0.2
+
 
 @dataclass(slots=True)
 class _LiveSession:
@@ -41,6 +44,8 @@ class _LiveSession:
     frame_lock: threading.Lock = field(default_factory=threading.Lock)
     latest_frame: Any | None = None
     latest_sequence: int = 0
+    frames_read: int = 0
+    started_at: float = field(default_factory=time.monotonic)
     error: str | None = None
     thread: threading.Thread | None = None
 
@@ -57,7 +62,9 @@ class CameraService:
         self.registry = registry
         self.store = store
         self.backend = backend or OpenCVCameraBackend(
-            max_probe_index=settings.camera_probe_max_index
+            max_probe_index=settings.camera_probe_max_index,
+            target_fps=settings.camera_target_fps,
+            preferred_fourcc=settings.camera_preferred_fourcc,
         )
         self._sessions: dict[str, _LiveSession] = {}
         self._lock = threading.RLock()
@@ -97,8 +104,18 @@ class CameraService:
                             details={"device_index": device_index, "reason": "busy"},
                         )
 
+            requested_width = width
+            requested_height = height
+            if requested_width is None and requested_height is None:
+                # 640x480（4:3）在 16:9 相机上会被驱动非等比压缩，
+                # 采集画面和拼接结果会整体纵向拉长，因此默认请求 16:9。
+                requested_width = self.settings.camera_default_width
+                requested_height = self.settings.camera_default_height
+
             try:
-                handle = self.backend.open(device_index, width, height)
+                handle = self.backend.open(
+                    device_index, requested_width, requested_height
+                )
             except CameraUnavailableError as exc:
                 raise AppError(
                     503,
@@ -121,8 +138,12 @@ class CameraService:
                 "session_id": session_id,
                 "device_index": device_index,
                 "status": "open",
+                "requested_width": requested_width,
+                "requested_height": requested_height,
                 "actual_width": int(handle.width),
                 "actual_height": int(handle.height),
+                "fps": getattr(handle, "fps", None),
+                "fourcc": getattr(handle, "fourcc", None),
                 "created_at": timestamp,
                 "closed_at": None,
                 "last_error": None,
@@ -150,12 +171,27 @@ class CameraService:
                 self._sessions[session_id] = live
             thread.start()
             logger.info(
-                "打开采集会话 session_id=%s device_index=%s actual=%sx%s",
+                "打开采集会话 session_id=%s device_index=%s requested=%sx%s "
+                "actual=%sx%s fps=%s fourcc=%s",
                 session_id,
                 device_index,
+                requested_width,
+                requested_height,
                 metadata["actual_width"],
                 metadata["actual_height"],
+                metadata["fps"],
+                metadata["fourcc"],
             )
+            if (
+                metadata["fps"] is not None
+                and metadata["fps"] < self.settings.camera_target_fps
+            ):
+                logger.warning(
+                    "摄像头驱动帧率低于目标 session_id=%s fps=%s target=%s",
+                    session_id,
+                    metadata["fps"],
+                    self.settings.camera_target_fps,
+                )
             return self._view(metadata)
 
     def get_session(self, session_id: str) -> dict[str, Any]:
@@ -166,7 +202,7 @@ class CameraService:
         if live is not None and live.error:
             metadata["status"] = "closed"
             metadata["last_error"] = live.error
-        return self._view(metadata)
+        return self._view(metadata, live)
 
     def list_captures(self, session_id: str) -> list[dict[str, Any]]:
         canonical = self._canonical_id(session_id)
@@ -456,6 +492,7 @@ class CameraService:
             with live.frame_lock:
                 live.latest_frame = frame
                 live.latest_sequence += 1
+                live.frames_read += 1
 
         try:
             live.handle.release()
@@ -498,18 +535,36 @@ class CameraService:
             raise AppError(404, CAMERA_SESSION_NOT_FOUND, "未找到该采集会话")
         return metadata
 
-    def _view(self, metadata: dict[str, Any]) -> dict[str, Any]:
+    def _view(
+        self,
+        metadata: dict[str, Any],
+        live: _LiveSession | None = None,
+    ) -> dict[str, Any]:
         return {
             "session_id": metadata["session_id"],
             "status": metadata.get("status", "closed"),
             "device_index": int(metadata.get("device_index", 0)),
+            "requested_width": metadata.get("requested_width"),
+            "requested_height": metadata.get("requested_height"),
             "actual_width": int(metadata.get("actual_width", 0)),
             "actual_height": int(metadata.get("actual_height", 0)),
+            "fps": metadata.get("fps"),
+            "fourcc": metadata.get("fourcc"),
+            "read_fps": self._read_fps(live) if live is not None else None,
             "capture_count": len(metadata.get("captures", [])),
             "created_at": metadata.get("created_at", ""),
             "closed_at": metadata.get("closed_at"),
             "last_error": metadata.get("last_error"),
         }
+
+    def _read_fps(self, live: _LiveSession) -> float | None:
+        """返回会话打开以来的平均读取帧率；采样时间不足时返回 None。"""
+        with live.frame_lock:
+            frames = live.frames_read
+            elapsed = time.monotonic() - live.started_at
+        if frames <= 0 or elapsed < _MIN_FPS_WINDOW_SECONDS:
+            return None
+        return round(frames / elapsed, 1)
 
     def _canonical_id(self, value: str) -> str:
         try:

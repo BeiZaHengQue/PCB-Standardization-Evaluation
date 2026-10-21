@@ -34,8 +34,13 @@ class CameraSessionData(BaseModel):
     session_id: str
     status: CameraSessionStatus
     device_index: int
+    requested_width: int | None = None
+    requested_height: int | None = None
     actual_width: int
     actual_height: int
+    fps: float | None = None
+    fourcc: str | None = None
+    read_fps: float | None = None
     capture_count: int
     created_at: str
     closed_at: str | None

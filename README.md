@@ -4,7 +4,7 @@
 
 > 本文件描述**真实已实现状态**。计划中的能力会明确标注为未实现，不会把接口占位当作功能完成。
 
-## 当前状态（2026-10-21）
+## 当前状态（2026-10-22）
 
 已实现：
 
@@ -20,10 +20,11 @@
 - 把成功拼接结果设为套件标准图
 - 系统能力与依赖自检（真实探测 Python/PyTorch/CUDA、相机、SIFT、模型权重）
 - 测试图对齐到标准图坐标系（SIFT/FLANN/RANSAC、质量指标、双色叠加图）
-- PCB 板提取与旋转/透视矫正（纯视觉模块，尚未接入 API/流水线）
-- pytest 自动化测试（111 个用例）
+- PCB 板提取与旋转/透视矫正
+- 图像归一化流水线：标准图/待测图分别提取板面 → 待测板对齐到标准板坐标系（纯视觉模块，尚未接入 API/任务流）
+- pytest 自动化测试（124 个用例）
 
-**未实现**：归一化流水线（拼接 → 板提取 → 对齐）、BOM 解析、标注 CRUD、发布接口、自动标注、评估、报告。接口契约中的其余部分见 `docs/TODO.md`。
+**未实现**：BOM 解析、标注 CRUD、发布接口、自动标注、评估、报告。接口契约中的其余部分见 `docs/TODO.md`。
 
 ## 环境
 
@@ -204,7 +205,31 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 
 脚本不会自动把拼接图设为标准图；需要时再调用 `from-stitch`。
 
+## 图像归一化（纯视觉模块）
 
+`backend/vision/normalization.py` 把标准图和待测图串联处理：
+
+```text
+extract_board(标准图) + extract_board(待测图) → align_to_reference(标准板, 待测板)
+```
+
+```python
+from backend.vision.normalization import normalize_pair
+
+result = normalize_pair(reference_image, moving_image)
+if result.quality.passed:
+    standard = result.reference_image   # 标准板矫正图
+    aligned = result.aligned_image      # 待测板，与标准板同高宽
+```
+
+- 两张输入都应是包含完整 PCB 板及周围背景的图（标准图或拼接图）。
+- 成功时 `aligned_image` 与 `reference_image` 同尺寸，可直接交给 `RegionEvaluator`。
+- 失败时 `quality.stage` 指明阶段（`reference_board` / `moving_board` / `alignment`），
+  `quality.cause_code` 保留板提取/对齐的原始失败码；不返回半成品图像。
+- 标准图也会重新提取板面，因此不能是紧裁到板边、四周没有背景的图；否则以
+  `normalize_reference_board_failed` 失败，避免标准图与待测图坐标系口径不一致。
+- 两层板提取的告警会附加 `stage=reference_board|moving_board`，便于区分来源。
+- 当前每次调用都会重新提取标准板并计算特征；批量评估时应在服务层缓存标准图结果。
 
 ## 数据目录
 
@@ -246,7 +271,7 @@ backend/
 ├── config/              # 路径、限制、端口
 ├── core/                # 跨层错误、日志；另有旧 PyQt 模块
 ├── utils/               # 时间、图片校验、文件名字符串处理
-├── vision/              # 纯图像算法（拼接、板提取、对齐）
+├── vision/              # 纯图像算法（拼接、板提取、对齐、归一化）
 ├── tests/               # 后端测试
 ├── ui/                  # 旧 PyQt 界面（仅参考，不被新 API 导入）
 ├── main_teacher.py      # 旧教师端入口（仅参考）
@@ -275,6 +300,7 @@ tools/
 - OpenCV 不提供设备友好名称，`name` 返回 `null`，不伪造设备名。
 - 没有评估、报告接口。
 - 没有 BOM 解析和标注接口。
-- 板提取与对齐目前只是纯视觉模块，尚未接入 API/任务流；归一化流水线未实现。
+- 板提取、对齐与归一化流水线目前只是纯视觉模块，尚未接入 API/任务流；批量评估前需要在服务层缓存标准图提取结果。
+- 归一化要求标准图保留板外背景；已是紧裁板面图的标准图会提取失败，当前需重新上传带背景的标准图。
 - 未安装 PyTorch，未验证 CUDA/模型；`capabilities` 会如实返回 torch/CUDA 状态。
 - 旧 PyQt 代码保留用于参考，不得被新 API 导入。

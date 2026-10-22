@@ -366,6 +366,7 @@ def print_quality(pairs: list[dict[str, Any]]) -> None:
             f"matches={pair.get('matches')} inliers={pair.get('inliers')} "
             f"ratio={pair.get('inlier_ratio', 0):.0%} "
             f"overlap={pair.get('overlap_ratio', 0):.0%} "
+            f"corr={pair.get('overlap_correlation', 0):.2f} "
             f"reproj={pair.get('reprojection_error', 0):.2f}px"
         )
         if not pair.get("ok") and pair.get("reason_message"):
@@ -534,6 +535,14 @@ def main() -> int:
             stitched_path = args.output_dir / f"stitched_{job_id[:8]}.jpg"
             download(base_url, result["relative_url"], stitched_path)
             open_path(stitched_path, enabled=not args.no_browser)
+            if result.get("quality_report_url"):
+                quality_path = (
+                    args.output_dir / f"stitching_quality_{job_id[:8]}.json"
+                )
+                download(
+                    base_url, result["quality_report_url"], quality_path
+                )
+                print(f"  质量指标：{quality_path}")
             if result.get("diagnostic_image_url"):
                 diagnostic_path = (
                     args.output_dir / f"diagnostic_{job_id[:8]}.jpg"
@@ -574,6 +583,14 @@ def main() -> int:
                 base_url, details["diagnostic_image_url"], diagnostic_path
             )
             open_path(diagnostic_path, enabled=not args.no_browser)
+        if details.get("quality_report_url"):
+            quality_path = (
+                args.output_dir / f"stitching_quality_{job_id[:8]}.json"
+            )
+            download(
+                base_url, details["quality_report_url"], quality_path
+            )
+            print(f"  质量指标：{quality_path}")
         return 2
     finally:
         if not args.keep_session:

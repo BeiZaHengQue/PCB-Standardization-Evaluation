@@ -9,6 +9,7 @@ from uuid import uuid4
 import numpy as np
 
 from backend.config.settings import Settings
+from backend.services.run_workspace import RunWorkspace
 from backend.storage.file_registry import FileRegistry
 from backend.storage.kit_store import KitStore
 from backend.utils.time import now_iso
@@ -57,6 +58,7 @@ class ArtifactService:
         *,
         filename_prefix: str,
         quality: int = _JPEG_QUALITY,
+        subdir: str = "images",
     ) -> SavedArtifact:
         if not self.kit_store.kit_dir(kit_id).is_dir():
             raise ArtifactWriteError(f"套件已删除，无法保存图片: {kit_id}")
@@ -68,7 +70,7 @@ class ArtifactService:
             kit_id,
             image,
             data,
-            subdir="images",
+            subdir=subdir,
             extension=".jpg",
             content_type="image/jpeg",
             filename_prefix=filename_prefix,
@@ -82,6 +84,7 @@ class ArtifactService:
         kind: str,
         filename_prefix: str,
         quality: int = _JPEG_QUALITY,
+        subdir: str = "images",
     ) -> dict[str, Any]:
         """保存原始来源图（拼接图等），并追加到套件图片列表。"""
 
@@ -90,6 +93,7 @@ class ArtifactService:
             image,
             filename_prefix=filename_prefix,
             quality=quality,
+            subdir=subdir,
         )
         asset = {
             "id": saved.file_id,
@@ -133,6 +137,23 @@ class ArtifactService:
             filename_prefix=filename_prefix,
         )
 
+    def write_run_manifest(
+        self, kit_id: str, run: RunWorkspace, payload: dict[str, Any]
+    ) -> None:
+        """在 run 目录写 ``run.json``，供人工浏览时确认输入与产物。
+
+        该文件不登记到 ``file_registry``（不对外提供 file_id）；写失败只记录日志，
+        不影响已经成功的任务。
+        """
+
+        try:
+            data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+            self.kit_store.write_artifact_bytes(
+                kit_id, _safe_subdir(run.relative_dir), "run.json", data
+            )
+        except Exception:
+            logger.exception("写入任务清单失败 kit_id=%s run=%s", kit_id, run.relative_dir)
+
     def remove(self, artifact: SavedArtifact) -> None:
         """删除已保存的派生文件；用于元数据写入失败时回滚。"""
 
@@ -157,7 +178,8 @@ class ArtifactService:
         filename_prefix: str,
     ) -> SavedArtifact:
         file_id = str(uuid4())
-        filename = f"{file_id}{extension}"
+        filename = f"{filename_prefix}_{file_id[:8]}{extension}"
+        subdir = _safe_subdir(subdir)
         relative_path = f"kits/{kit_id}/{subdir}/{filename}"
         try:
             self.kit_store.write_artifact_bytes(kit_id, subdir, filename, data)
@@ -199,3 +221,13 @@ class ArtifactService:
             )
         except Exception:
             logger.exception("清理派生文件失败 kit_id=%s file=%s", kit_id, filename)
+
+
+def _safe_subdir(subdir: str) -> str:
+    """拒绝绝对路径和 ``..``，确保派生文件只能落在套件目录内。"""
+
+    normalized = subdir.replace("\\", "/").strip("/")
+    parts = normalized.split("/")
+    if not normalized or any(part in {"", ".", ".."} for part in parts):
+        raise ArtifactWriteError(f"非法的产物目录: {subdir}")
+    return normalized

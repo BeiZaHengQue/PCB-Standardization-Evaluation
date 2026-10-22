@@ -89,6 +89,7 @@ class StitchingResultData(BaseModel):
     relative_url: str
     quality: StitchingQualityData
     diagnostic_image_url: str | None
+    quality_report_url: str | None = None
 
 
 class DetectionWarning(Issue):
@@ -125,6 +126,7 @@ class ProcessingResultData(BaseModel):
     stitched_image_id: str | None = None
     stitched_image_url: str | None = None
     diagnostic_image_url: str | None = None
+    stitching_quality_report_url: str | None = None
     width: int | None = None
     height: int | None = None
     board: dict[str, Any]
@@ -145,6 +147,7 @@ class DetectionResultData(BaseModel):
     rectified_image_id: str | None = None
     rectified_image_url: str | None = None
     stitched_image_url: str | None = None
+    stitching_quality_report_url: str | None = None
     report_file_id: str | None = None
     report_url: str | None = None
     evaluation: dict[str, Any] | None = None

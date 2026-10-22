@@ -11,6 +11,7 @@ from backend.core.errors import FILE_NOT_FOUND, PREPARATION_NOT_FOUND, AppError
 from backend.services.artifact_service import ArtifactService
 from backend.services.image_service import ImageService
 from backend.services.pipeline_errors import PreparationError
+from backend.services.run_workspace import RunWorkspace
 from backend.storage.kit_store import KitStore
 from backend.utils.time import now_iso
 from backend.vision.board import BoardOptions, BoardResult, extract_board
@@ -79,6 +80,7 @@ class PreparationService:
         *,
         source_image_id: str | None,
         source_kind: str = "image",
+        run: RunWorkspace | None = None,
     ) -> PreparationArtifact:
         board = extract_board(image, self.options)
         if not board.quality.passed or board.image is None:
@@ -89,6 +91,7 @@ class PreparationService:
             board.image,
             filename_prefix="rectified",
             quality=_RECTIFIED_JPEG_QUALITY,
+            subdir=run.category("processed") if run is not None else "images",
         )
 
         record = {
@@ -160,6 +163,11 @@ def board_to_dict(board: BoardResult) -> dict[str, Any]:
         "quad": (
             [[round(float(x), 2), round(float(y), 2)] for x, y in board.quad]
             if board.quad is not None
+            else None
+        ),
+        "contour": (
+            [[round(float(x), 2), round(float(y), 2)] for x, y in board.contour]
+            if board.contour is not None
             else None
         ),
         "bbox": list(board.bbox) if board.bbox is not None else None,

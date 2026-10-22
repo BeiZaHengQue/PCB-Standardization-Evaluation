@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 from uuid import UUID, uuid4
 
@@ -130,6 +131,26 @@ def test_stitching_job_succeeds_and_result_can_become_standard_image(
     assert diagnostic.status_code == 200
     assert diagnostic.headers["content-type"] == "image/jpeg"
 
+    quality_response = client.get(result["quality_report_url"])
+    assert quality_response.status_code == 200
+    assert quality_response.headers["content-type"] == "application/json"
+    quality_report = quality_response.json()
+    assert quality_report["passed"] is True
+    assert quality_report["capture_ids"] == capture_ids
+    assert quality_report["options"]["min_inliers"] == 12
+    assert len(quality_report["frames"]) == 4
+    assert len(quality_report["pairs"]) == 3
+    first_pair = quality_report["pairs"][0]
+    assert set(first_pair) >= {
+        "matches",
+        "inliers",
+        "inlier_ratio",
+        "overlap_ratio",
+        "overlap_correlation",
+        "reprojection_error",
+    }
+    assert first_pair["inliers"] > 0
+
     listing = client.get(f"/api/v1/kits/{kit['id']}/images").json()["data"]
     stitched = next(image for image in listing if image["id"] == result["image_id"])
     assert stitched["kind"] == "standard_stitched"
@@ -189,6 +210,40 @@ def test_stitching_job_can_set_standard_automatically(
     assert detail["standard_image"]["id"] == job["result"]["image_id"]
     assert detail["standard_image"]["kind"] == "standard_stitched"
     assert detail["status"] == "annotating"
+
+
+def test_stitching_job_writes_products_into_a_readable_run_folder(
+    stitching_client: TestClient,
+    camera_backend: FakeCameraBackend,
+    settings: Settings,
+) -> None:
+    client = stitching_client
+    kit = create_kit(client)
+    session_id = open_session(client)["session_id"]
+    capture_ids = capture_tiles(
+        client, camera_backend, session_id, make_serpentine_tiles(make_pcb_canvas())
+    )
+
+    created = submit_stitching_job(client, kit["id"], capture_ids)
+    job = wait_for_job(client, created["job_id"])
+    assert job["status"] == "succeeded", job
+
+    # 标准侧产物按任务归档：standard/runs/{时间}_{短ID}/{类别}/。
+    runs_root = settings.data_dir / "kits" / kit["id"] / "standard" / "runs"
+    run_dirs = [path for path in runs_root.iterdir() if path.is_dir()]
+    assert len(run_dirs) == 1
+    run_dir = run_dirs[0]
+    assert run_dir.name.endswith(created["job_id"][:8])
+
+    stitched_dir = run_dir / "stitched"
+    assert any(stitched_dir.glob("stitched_*.jpg"))
+    assert any(stitched_dir.glob("stitching_quality_*.json"))
+
+    manifest = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    assert manifest["job_id"] == created["job_id"]
+    assert manifest["status"] == "succeeded"
+    assert manifest["payload"]["capture_ids"] == capture_ids
+    assert manifest["result"]["image_id"] == job["result"]["image_id"]
 
 
 def test_set_standard_failure_keeps_result_and_adds_warning(
@@ -251,6 +306,15 @@ def test_stitching_failure_returns_reason_and_diagnostic(
     diagnostic_url = error["details"]["diagnostic_image_url"]
     assert diagnostic_url
     assert client.get(diagnostic_url).status_code == 200
+
+    quality_url = error["details"]["quality_report_url"]
+    assert quality_url
+    quality_report = client.get(quality_url).json()
+    assert quality_report["passed"] is False
+    assert quality_report["failure_reason"] == "blur"
+    assert quality_report["capture_ids"] == capture_ids
+    # 第 0 帧模糊时在配准前就失败，frames 只记录已经检查的帧。
+    assert len(quality_report["frames"]) == 1
 
     for bad_image_id in (str(uuid4()), capture_ids[0], "not-a-uuid"):
         response = client.post(

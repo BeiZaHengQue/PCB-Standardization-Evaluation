@@ -29,6 +29,7 @@ from backend.services.pipeline_errors import PipelineError
 from backend.services.preparation_service import PreparationService
 from backend.services.processing_pipeline import ProcessingPipeline, ProcessingSource
 from backend.services.report_service import DetectionArtifacts, ReportService
+from backend.services.run_workspace import RunKind, RunWorkspace
 from backend.services.stitching_service import StitchingService
 from backend.services.template_service import TemplateService
 from backend.storage.job_store import JobStore
@@ -212,6 +213,11 @@ class JobService:
     ) -> dict[str, Any]:
         job_id = str(uuid4())
         timestamp = now_iso()
+        run = RunWorkspace.create(
+            kind=_run_kind(job_type),
+            run_id=job_id,
+            created_at=timestamp,
+        )
         job = {
             "id": job_id,
             "type": job_type,
@@ -223,10 +229,12 @@ class JobService:
             "error": None,
             "kit_id": kit_id,
             "payload": payload,
+            "run_dir": run.relative_dir,
             "created_at": timestamp,
             "updated_at": timestamp,
         }
         self.store.create(job)
+        self._write_run_manifest(job_id)
         try:
             self._executor.submit(runner, job_id)
         except RuntimeError:
@@ -382,6 +390,7 @@ class JobService:
             stitched = self.stitching_service.stitch(
                 job["kit_id"],
                 list(job["payload"]["capture_ids"]),
+                run=_job_run(job),
                 progress=self._progress_callback(job_id),
             )
             warnings = list(stitched.warnings)
@@ -420,9 +429,11 @@ class JobService:
                     "relative_url": stitched.relative_url,
                     "quality": quality,
                     "diagnostic_image_url": stitched.diagnostic_url,
-                },
+                    "quality_report_url": stitched.quality_report_url,
+                    },
                 error=None,
             )
+            self._write_run_manifest(job_id)
         except PipelineError as exc:
             self._fail(job_id, exc.code, exc.message, exc.details)
         except AppError as exc:
@@ -451,6 +462,7 @@ class JobService:
             outcome = self.pipeline.run_standard(
                 job["kit_id"],
                 source,
+                run=_job_run(job),
                 progress=self._progress_callback(job_id),
             )
             preparation = outcome.preparation
@@ -469,6 +481,9 @@ class JobService:
                 ),
                 "diagnostic_image_url": (
                     stitching.diagnostic_url if stitching is not None else None
+                ),
+                "stitching_quality_report_url": (
+                    stitching.quality_report_url if stitching is not None else None
                 ),
                 "width": preparation.record.get("width"),
                 "height": preparation.record.get("height"),
@@ -489,6 +504,7 @@ class JobService:
                 result=result,
                 error=None,
             )
+            self._write_run_manifest(job_id)
         except PipelineError as exc:
             self._fail(job_id, exc.code, exc.message, exc.details)
         except AppError as exc:
@@ -515,9 +531,11 @@ class JobService:
                 image_id=job["payload"].get("image_id"),
                 preparation_id=job["payload"].get("preparation_id"),
             )
+            run = _job_run(job)
             outcome = self.pipeline.run_detection(
                 job["kit_id"],
                 source,
+                run=run,
                 progress=self._progress_callback(job_id),
             )
             detection = outcome.detection
@@ -532,6 +550,7 @@ class JobService:
                 detection.aligned_image,
                 filename_prefix="detection_aligned",
                 quality=_ALIGNED_JPEG_QUALITY,
+                subdir=_run_category(run, "processed"),
             )
             try:
                 overlay = self.artifact_service.write_jpeg(
@@ -539,6 +558,7 @@ class JobService:
                     detection.overlay_image,
                     filename_prefix="detection_overlay",
                     quality=_DIAGNOSTIC_JPEG_QUALITY,
+                    subdir=_run_category(run, "processed"),
                 )
             except ArtifactWriteError:
                 logger.exception("保存叠加图失败 job_id=%s", job_id)
@@ -558,7 +578,7 @@ class JobService:
                 artifacts=artifacts,
             )
             saved_report = self.report_service.save_detection_report(
-                job["kit_id"], job_id, report
+                job["kit_id"], job_id, report, run=run
             )
 
             image_id = (
@@ -575,6 +595,11 @@ class JobService:
                 "rectified_image_url": outcome.preparation.rectified_image_url,
                 "stitched_image_url": (
                     outcome.stitched.relative_url
+                    if outcome.stitched is not None
+                    else None
+                ),
+                "stitching_quality_report_url": (
+                    outcome.stitched.quality_report_url
                     if outcome.stitched is not None
                     else None
                 ),
@@ -598,6 +623,7 @@ class JobService:
                 result=result,
                 error=None,
             )
+            self._write_run_manifest(job_id)
             logger.info(
                 "检测任务完成 job_id=%s image_id=%s template=%s size=%sx%s cache_hit=%s",
                 job_id,
@@ -668,6 +694,34 @@ class JobService:
                 "details": details or {},
             },
         )
+        self._write_run_manifest(job_id)
+
+    def _write_run_manifest(self, job_id: str) -> None:
+        """把任务摘要写到 run 目录的 ``run.json``；失败只记录日志。"""
+
+        job = self.store.get(job_id)
+        if job is None:
+            return
+        run = _job_run(job)
+        if run is None:
+            return
+        self.artifact_service.write_run_manifest(
+            str(job["kit_id"]),
+            run,
+            {
+                "job_id": job["id"],
+                "type": job.get("type"),
+                "status": job.get("status"),
+                "stage": job.get("stage"),
+                "message": job.get("message"),
+                "kit_id": job.get("kit_id"),
+                "created_at": job.get("created_at"),
+                "updated_at": job.get("updated_at"),
+                "payload": job.get("payload"),
+                "result": job.get("result"),
+                "error": job.get("error"),
+            },
+        )
 
     def _view(self, job: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -721,3 +775,18 @@ class JobService:
                 logger.exception(
                     "重启后更新遗留任务失败 job_id=%s", job.get("id")
                 )
+
+
+def _run_kind(job_type: str) -> RunKind:
+    """检测任务写 ``detection/``，其余（拼接、板面处理）都写 ``standard/``。"""
+
+    return "detection" if job_type == "detection" else "standard"
+
+
+def _job_run(job: dict[str, Any]) -> RunWorkspace | None:
+    run_dir = job.get("run_dir")
+    return RunWorkspace(str(run_dir)) if run_dir else None
+
+
+def _run_category(run: RunWorkspace | None, name: str) -> str:
+    return run.category(name) if run is not None else "images"

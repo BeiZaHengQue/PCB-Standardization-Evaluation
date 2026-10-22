@@ -304,11 +304,23 @@ def _overlap_ratio(
     if projected is None or not np.all(np.isfinite(projected)):
         return 0.0
 
+    projected_points = projected.reshape(-1, 2).astype(np.float64)
+    # 近似恒等变换会把边界坐标算成 -1e-13 这类浮点误差，而 OpenCV 的
+    # intersectConvexConvex 在这类输入上会明显少算交叠面积。先把贴近边界的
+    # 坐标吸附到 0 或参考图宽高，再求交集。
+    epsilon = 1e-9 * max(reference_width, reference_height)
+    for axis, bound in enumerate((reference_width, reference_height)):
+        column = projected_points[:, axis]
+        column[np.abs(column) < epsilon] = 0.0
+        column[np.abs(column - bound) < epsilon] = bound
+
     reference_quad = np.float32(
         [[0, 0], [reference_width, 0], [reference_width, reference_height], [0, reference_height]]
     )
     try:
-        intersection_area, _ = cv2.intersectConvexConvex(projected.reshape(-1, 2), reference_quad)
+        intersection_area, _ = cv2.intersectConvexConvex(
+            projected_points.astype(np.float32), reference_quad
+        )
     except cv2.error:
         return 0.0
     reference_area = float(reference_width * reference_height)

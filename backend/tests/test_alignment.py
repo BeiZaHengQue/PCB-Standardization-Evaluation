@@ -61,6 +61,16 @@ def test_aligns_rotated_and_shifted_capture_into_reference_frame() -> None:
     assert mean_difference_on_board(reference, result.image) < 20.0
 
 
+def test_identity_alignment_reports_full_overlap() -> None:
+    reference = make_pcb_canvas()
+
+    result = align_to_reference(reference, reference.copy())
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.image is not None
+    assert result.quality.overlap_ratio == pytest.approx(1.0, abs=1e-4)
+
+
 def test_feature_scaling_keeps_full_resolution_output_accurate() -> None:
     reference = make_pcb_canvas(width=1600, height=1200, seed=11)
     moving = rotate_with_border(reference, angle=5.0, scale=1.05)

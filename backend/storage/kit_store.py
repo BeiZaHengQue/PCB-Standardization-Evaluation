@@ -17,7 +17,9 @@ class KitStore:
         data/kits/{kit_id}/kit.json
         data/kits/{kit_id}/images.json
         data/kits/{kit_id}/annotations.json
+        data/kits/{kit_id}/preparations.json
         data/kits/{kit_id}/images/{file_id}.jpg|.png
+        data/kits/{kit_id}/reports/{file_id}.json
     """
 
     def __init__(self, settings: Settings) -> None:
@@ -46,6 +48,9 @@ class KitStore:
 
     def _annotations_file(self, kit_id: str) -> JsonFile:
         return JsonFile(self.kit_dir(kit_id) / "annotations.json")
+
+    def _preparations_file(self, kit_id: str) -> JsonFile:
+        return JsonFile(self.kit_dir(kit_id) / "preparations.json")
 
     def create(self, record: dict[str, Any]) -> None:
         self.kit_dir(record["id"]).mkdir(parents=True, exist_ok=True)
@@ -111,10 +116,45 @@ class KitStore:
             raise ValueError("annotations.json 格式错误")
         return data
 
+    def list_preparations(self, kit_id: str) -> list[dict[str, Any]]:
+        data = self._preparations_file(kit_id).read([])
+        if not isinstance(data, list):
+            raise ValueError("preparations.json 格式错误")
+        return data
+
+    def get_preparation(
+        self, kit_id: str, preparation_id: str
+    ) -> dict[str, Any] | None:
+        return next(
+            (
+                record
+                for record in self.list_preparations(kit_id)
+                if record.get("id") == preparation_id
+            ),
+            None,
+        )
+
+    def add_preparation(self, kit_id: str, record: dict[str, Any]) -> None:
+        records = self.list_preparations(kit_id)
+        records.append(record)
+        self._preparations_file(kit_id).write(records)
+
     def write_image_bytes(self, kit_id: str, filename: str, data: bytes) -> Path:
-        images_dir = self.kit_dir(kit_id) / "images"
-        images_dir.mkdir(parents=True, exist_ok=True)
-        target = images_dir / filename
+        return self._write_bytes(kit_id, "images", filename, data)
+
+    def write_artifact_bytes(
+        self, kit_id: str, subdir: str, filename: str, data: bytes
+    ) -> Path:
+        """写入派生文件（矫正图、报告等），与原始图片目录分开。"""
+
+        return self._write_bytes(kit_id, subdir, filename, data)
+
+    def _write_bytes(
+        self, kit_id: str, subdir: str, filename: str, data: bytes
+    ) -> Path:
+        directory = self.kit_dir(kit_id) / subdir
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / filename
         temp = target.with_name(f".{target.name}.tmp")
         try:
             temp.write_bytes(data)

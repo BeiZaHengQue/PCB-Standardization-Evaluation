@@ -1,6 +1,6 @@
 # PCB 教学智能评估系统
 
-面向校园电子教学的 PCB 装配检查工具，单机、离线、网页应用。前端由其他开发者负责；本仓库当前以后端为主。
+面向校园电子教学的 PCB 装配检查工具，单机、离线、网页应用。
 
 > 本文件描述**真实已实现状态**。计划中的能力会明确标注为未实现，不会把接口占位当作功能完成。
 
@@ -21,10 +21,39 @@
 - 系统能力与依赖自检（真实探测 Python/PyTorch/CUDA、相机、SIFT、模型权重）
 - 测试图对齐到标准图坐标系（SIFT/FLANN/RANSAC、质量指标、双色叠加图）
 - PCB 板提取与旋转/透视矫正
-- 图像归一化流水线：标准图/待测图分别提取板面 → 待测板对齐到标准板坐标系（纯视觉模块，尚未接入 API/任务流）
-- pytest 自动化测试（124 个用例）
+- 板面处理任务：单张图片或多帧采集 → 可选拼接 → 提取/矫正板面，保存可复用准备结果
+- 标准模板冻结：从板面准备结果生成带版本的模板，检测只消费已冻结模板
+- 异步检测任务：加载标准模板 → 处理待测板 → 对齐，输出对齐图、叠加图与 JSON 报告
+- 检测报告：记录来源、模板版本、各阶段质量和产物；元件评估明确标记为未接入
+- pytest 自动化测试（132 个用例）
 
-**未实现**：BOM 解析、标注 CRUD、发布接口、自动标注、评估、报告。接口契约中的其余部分见 `docs/TODO.md`。
+**未实现**：BOM 解析、标注 CRUD、发布接口、自动标注、元件检测与逐项评估。接口契约中的其余部分见 `docs/TODO.md`。
+
+### 业务流程（当前实现）
+
+标准模板和待测图都可以来自同一台相机，也都可以是多帧拼接结果：
+
+```text
+标准套件：拍照/采集 → 拼接（可选）→ 板面处理 → 冻结标准模板 → 标注（未实现）
+检测：    选择套件 → 拍照/采集 → 拼接（可选）→ 板面处理 → 对齐 → 报告
+```
+
+标准模板冻结后，检测任务内部实际执行：
+
+```text
+标准模板：读取已保存的矫正图 → 计算 SIFT 特征（进程内缓存）
+待测图：  提取板面 → 透视/旋转矫正
+对齐：    待测板配准到标准板坐标系 → 输出对齐图 + 双色叠加图
+报告：    记录模板版本、各阶段质量、产物 URL；元件评估标记为 not_available
+```
+
+当前边界：
+
+- 拼接任务只负责“多帧拼成一张完整图”，板面处理是独立的 `processing-job`；
+- 单张图片已覆盖整块板时可以跳过拼接，直接提交板面处理；
+- 标准模板是检测的坐标基准，检测不会重新提取标准图；
+- 标注、元件检测模型尚未接入，报告只输出处理与配准结果，不伪造元件结论；
+- BOM 解析已降级，等标注与检测模型明确后再接。
 
 ## 环境
 
@@ -101,6 +130,12 @@ Invoke-RestMethod http://127.0.0.1:8765/api/v1/health
 | POST | `/api/v1/kits/{kit_id}/stitching-jobs` |
 | GET | `/api/v1/stitching-jobs/{job_id}` |
 | POST | `/api/v1/kits/{kit_id}/standard-image/from-stitch` |
+| POST | `/api/v1/kits/{kit_id}/processing-jobs` |
+| GET | `/api/v1/processing-jobs/{job_id}` |
+| POST | `/api/v1/kits/{kit_id}/standard-template` |
+| POST | `/api/v1/kits/{kit_id}/detection-jobs` |
+| GET | `/api/v1/detection-jobs/{job_id}` |
+| GET | `/api/v1/detection-jobs/{job_id}/report` |
 
 响应包裹、字段结构和实现口径见 `docs/API_CONTRACT.md`。
 
@@ -130,8 +165,10 @@ GET /api/v1/camera/sessions/{session_id}/preview?width=960
 ```
 
 - 返回 `image/jpeg` 原始图片，不是 JSON 包裹。
-- `Cache-Control: no-store`；自测页约 15 FPS（66 ms）轮询，等上一张加载完再请求下一张，避免请求堆积。
-- 会话响应同时返回驱动报告的 `fps`、像素格式 `fourcc` 和实测读取帧率 `read_fps`，用于区分相机瓶颈与预览页瓶颈。
+- `Cache-Control: no-store`；自测页默认约 15 FPS（66 ms）链式加载，等上一张加载完再请求下一张，
+  避免请求堆积；`--preview-fps` 可调（1–30）。
+- 会话响应同时返回驱动报告的 `fps`、像素格式 `fourcc` 和实测读取帧率 `read_fps`，用于区分
+  相机瓶颈与预览页瓶颈；自测页显示实际显示帧率，以及启动时的 `read_fps`/驱动帧率快照。
 - `width` 可选，范围 160–1920，只缩小不放大。
 - 会话关闭或读取失败返回契约错误 JSON（`camera_session_closed` / `camera_unavailable`）。
 - 该接口和 `camera_session_not_found`、`camera_session_closed` 两个错误码需要前端同步。
@@ -191,7 +228,7 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 终端 2 运行自测（脚本默认请求 1280×720；本机显微镜是 `USB Camera`，即 index 1）：
 
 ```powershell
-.\.venv\Scripts\python.exe tools\stitching_selftest.py --device 1
+.\.venv\Scripts\python.exe tools\stitching_selftest.py --device 1 --process
 ```
 
 > 不要用 `--width 640 --height 480` 采集拼接素材：部分 16:9 相机在 4:3 模式下会把画面非等比压缩，采集图本身就会纵向拉长，拼接只是如实保留。若相机不接受 1280×720，脚本会打印提示。
@@ -201,17 +238,120 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 3. 按蛇形顺序移动 PCB，相邻两张保留约 30%–50% 重叠。
 4. 每移动一次按 Enter 拍摄；拍错输入 `d` 删除上一张；输入 `q` 结束拍摄并自动创建套件、提交拼接任务。
 5. 成功后脚本把拼接图和诊断图下载到 `data/selftest/` 并打开；失败时打印 `reason`、每对相邻帧的匹配指标和诊断图。
-6. 退出时关闭相机会话，采集帧保留。`--keep-session` 保留会话，`--no-browser` 不自动打开图片，`--help` 查看全部参数。
+6. 加 `--process` 时，拼接成功后会继续提交板面处理任务，下载矫正图并打印板面质量与告警，可直接验证“拼接 → 提取矫正”链路。
+7. 退出时关闭相机会话，采集帧保留。`--keep-session` 保留会话，`--no-browser` 不自动打开图片，`--help` 查看全部参数。
 
 脚本不会自动把拼接图设为标准图；需要时再调用 `from-stitch`。
 
-## 图像归一化（纯视觉模块）
+## 板面处理、标准模板与检测报告
 
-`backend/vision/normalization.py` 把标准图和待测图串联处理：
+### 板面处理任务
 
 ```text
-extract_board(标准图) + extract_board(待测图) → align_to_reference(标准板, 待测板)
+POST /api/v1/kits/{kit_id}/processing-jobs
+GET  /api/v1/processing-jobs/{job_id}
+GET  /api/v1/jobs/{job_id}
 ```
+
+创建请求二选一：
+
+```json
+{"image_id": "uuid"}
+{"capture_ids": ["uuid", "uuid"]}
+```
+
+- `image_id` 必须是本套件图片列表中的图片；`capture_ids` 至少 2 帧，顺序即拍摄顺序。
+- 多帧输入先拼接，再对拼接图提取/矫正板面；单张输入直接提取/矫正。
+- 成功结果包含 `preparation_id`、`rectified_image_url`、来源图片/拼接图、板面质量与告警。
+- 矫正图和拼接图、诊断图分别登记；矫正图不追加到套件图片列表。
+- 处理结果持久化在套件 `preparations.json`，可被标准模板冻结复用。
+
+### 冻结标准模板
+
+```text
+POST /api/v1/kits/{kit_id}/standard-template
+```
+
+```json
+{"preparation_id": "uuid"}
+```
+
+- 从板面处理结果生成带版本的 `standard_template`，并让标准图指向模板来源图。
+- 冻结后套件状态变为 `annotating`；再次冻结同一套件版本号递增。
+- 重新上传/更换标准图会清空旧模板，避免检测继续使用失效坐标基准。
+- 返回 `template`、`image` 和告警。来源图片已不在套件列表时返回 `standard_source_image_missing` 告警。
+
+### 检测任务
+
+```text
+POST /api/v1/kits/{kit_id}/detection-jobs
+GET  /api/v1/detection-jobs/{job_id}
+GET  /api/v1/detection-jobs/{job_id}/report
+GET  /api/v1/jobs/{job_id}
+```
+
+创建请求三选一：
+
+```json
+{"preparation_id": "uuid"}
+{"image_id": "uuid"}
+{"capture_ids": ["uuid", "uuid"]}
+```
+
+- 套件尚未冻结模板且没有旧标准图时返回 `409 kit_not_ready`。
+- 检测先加载已冻结模板，再处理待测板；模板特征在进程内按模板 ID 缓存。
+- 成功结果包含模板/准备/来源 ID、`rectified_image_url`、`stitched_image_url`、
+  对齐图、叠加图、`report_file_id`/`report_url`、`evaluation` 与各阶段质量。
+- 失败时保留阶段码 `normalize_reference_board_failed` /
+  `normalize_moving_board_failed` / `normalize_alignment_failed`，
+  `details.reason` 指明阶段，`details.quality` 给出完整指标和已生成产物 URL。
+- 服务重启后遗留任务按 `job_interrupted` 处理；当前没有取消接口。
+
+### 检测报告
+
+- 报告保存为 `data/kits/{kit_id}/reports/{file_id}.json`，也通过 `report_url` 访问。
+- 报告记录套件、模板版本、检测来源、各阶段质量、产物 URL 与告警。
+- `evaluation.status=not_available`、
+  `evaluation.reason=component_inspection_unavailable`：标注与元件检测模型尚未接入，
+  报告不输出元件级结论或分数。
+
+### 标准模板特征缓存
+
+- 服务按 `(template_id, AlignOptions)` 缓存模板矫正图与 SIFT 特征；
+  同一模板的多张待测图只计算一次特征。
+- 缓存是进程内 LRU，默认 8 条，可用环境变量 `PCB_REFERENCE_CACHE_SIZE` 调整；
+  进程重启后首次检测重新预热，命中情况通过 `reference_cache_hit` 返回。
+- 重新冻结模板会生成新模板 ID，自然产生新缓存键；旧条目按最近最少使用淘汰。
+
+### 手动测试全流程（不需要相机）
+
+用 `tools/detection_selftest.py` 上传两张已有图片，跑“标准板处理 → 冻结模板 → 检测 → 报告”。
+终端 1 启动后端：
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
+```
+
+终端 2 指定两张同一块板的图运行自测：
+
+```powershell
+.\.venv\Scripts\python.exe tools\detection_selftest.py `
+  --standard data\selftest\stitched_d1f26608.jpg `
+  --moving data\selftest\stitched_d3a0c176.jpg
+```
+
+1. 脚本创建临时套件，先上传待测图、再上传标准图（上传接口会把最后一张设为标准图）。
+2. 提交标准图板面处理任务，轮询 `loading → preparing → saving → completed`。
+3. 用 `preparation_id` 冻结标准模板，打印模板 ID 与版本，下载矫正图。
+4. 提交检测任务并轮询，打印尺寸、`reference_cache_hit`、
+   `matches/inliers/ratio/overlap/reprojection`、告警和报告路径。
+5. 成功时把矫正图、对齐图、叠加图和报告 JSON 下载到 `data/selftest/` 并打开。
+6. 默认结束删除临时套件；`--keep-kit` 保留，`--no-browser` 不自动打开图片，
+   `--wait` 调整超时，`--help` 查看全部参数。
+
+> 当前检测只做板提取、矫正、配准和报告，不执行元件检查，因此报告没有元件级结论。
+
+### 纯视觉模块用法
 
 ```python
 from backend.vision.normalization import normalize_pair
@@ -229,7 +369,8 @@ if result.quality.passed:
 - 标准图也会重新提取板面，因此不能是紧裁到板边、四周没有背景的图；否则以
   `normalize_reference_board_failed` 失败，避免标准图与待测图坐标系口径不一致。
 - 两层板提取的告警会附加 `stage=reference_board|moving_board`，便于区分来源。
-- 当前每次调用都会重新提取标准板并计算特征；批量评估时应在服务层缓存标准图结果。
+- 直接调用 `normalize_pair` 时每次都会重新提取标准板；检测任务改用
+  `prepare_reference` + `normalize_with_prepared`，复用服务层缓存。
 
 ## 数据目录
 
@@ -240,8 +381,11 @@ data/
 │       ├── kit.json
 │       ├── images.json
 │       ├── annotations.json     # 后续标注切片写入
-│       └── images/
-│           └── {file_id}.png|.jpg
+│       ├── preparations.json    # 板面处理结果（矫正图、板面几何、质量）
+│       ├── images/
+│       │   └── {file_id}.png|.jpg   # 原始图 + 派生矫正/对齐/叠加图
+│       └── reports/
+│           └── {file_id}.json       # 检测报告
 ├── camera/
 │   └── sessions/
 │       └── {session_id}/
@@ -286,7 +430,8 @@ docs/
 ├── DEVELOPMENT_LOG.md
 └── TODO.md
 tools/
-└── stitching_selftest.py  # 无前端时的手动拼接自测脚本
+├── stitching_selftest.py  # 无前端时的手动拼接自测脚本（相机）
+└── detection_selftest.py  # 无前端时的手动检测自测脚本（不需要相机）
 ```
 
 ## 已知限制
@@ -298,9 +443,10 @@ tools/
 - 相机采集只支持当前机器的普通 UVC 摄像头；不保证所有相机都支持分辨率、曝光/对焦锁定。
 - 不要再以 640×480 采集拼接素材：16:9 相机可能非等比压缩画面，导致拼接结果纵向拉长；后端默认请求 1280×720，必要时用 `PCB_CAMERA_WIDTH`/`PCB_CAMERA_HEIGHT` 覆盖。
 - OpenCV 不提供设备友好名称，`name` 返回 `null`，不伪造设备名。
-- 没有评估、报告接口。
 - 没有 BOM 解析和标注接口。
-- 板提取、对齐与归一化流水线目前只是纯视觉模块，尚未接入 API/任务流；批量评估前需要在服务层缓存标准图提取结果。
-- 归一化要求标准图保留板外背景；已是紧裁板面图的标准图会提取失败，当前需重新上传带背景的标准图。
+- 检测报告已能输出，但元件评估尚未接入：`evaluation.status=not_available`，
+  没有 `score` 或逐项元件结论。
+- 标准图缓存是进程内内存，重启或超出容量后需重新预热；多进程部署时每个进程各有一份。
+- 板面提取要求图片保留板外背景；已是紧裁板面图会提取失败。当前需上传/拍摄带背景的图片，检测的坐标基准来自冻结的标准模板。
 - 未安装 PyTorch，未验证 CUDA/模型；`capabilities` 会如实返回 torch/CUDA 状态。
 - 旧 PyQt 代码保留用于参考，不得被新 API 导入。

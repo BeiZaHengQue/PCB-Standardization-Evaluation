@@ -3,6 +3,154 @@
 > 本文件按时间倒序记录。每条记录反映当时状态；当前测试数字、已实现模块和未实现清单
 > 以顶部最新记录、README、TODO 和 API_CONTRACT 为准。
 
+## 2026-10-22：板面处理、标准模板与检测报告全流程
+
+### 背景
+
+此前“板面提取/矫正”藏在检测任务内部，标准图每次检测都要重新准备，也没有地方
+承载“处理结果确认”和“标准模板冻结”。本次把图片处理能力拆成独立阶段，同时保持
+外部仍是一条可一次跑通的全流程：拼接、板面处理、模板冻结、检测对齐、报告。
+
+### 本次完成
+
+- 新增基础服务：
+  - `ArtifactService`：派生图/来源图/报告 JSON 统一写盘、文件登记、失败回滚；
+    派生图不追加 `images.json`。
+  - `StitchingService`：采集帧校验/读取、拼接、保存拼接图与诊断图。
+  - `PreparationService`：板面提取/矫正，保存矫正图和 `preparations.json` 记录。
+  - `TemplateService`：冻结/读取标准模板，按 `(template_id, AlignOptions)` 缓存
+    模板矫正图与 SIFT 特征；保留旧标准图兼容路径。
+  - `DetectionService`：把已准备待测板对齐到模板，输出对齐图/叠加图/质量。
+  - `ProcessingPipeline`：只负责阶段顺序、进度和失败阶段映射，服务之间互不调用。
+  - `ReportService`：生成并保存检测报告 JSON。
+- 新增/调整接口：
+  - `POST /kits/{id}/processing-jobs`、`GET /processing-jobs/{job_id}`；
+    输入 `image_id` 或 `capture_ids` 二选一。
+  - `POST /kits/{id}/standard-template`：从 `preparation_id` 冻结模板。
+  - `POST /kits/{id}/detection-jobs`：来源扩展为
+    `preparation_id` / `image_id` / `capture_ids` 三选一。
+  - `GET /detection-jobs/{job_id}/report`：读取报告 JSON。
+- `KitSummary`/`KitDetail` 新增 `standard_template`；上传/切换标准图会清空模板。
+- `JobService` 改为任务层：输入校验、任务持久化/进度/重启恢复，实际流程委托给
+  `ProcessingPipeline`；对齐图、叠加图和报告统一经 `ArtifactService`/`ReportService` 保存。
+- 报告明确输出 `evaluation.status=not_available`、
+  `reason=component_inspection_unavailable`，不伪造元件结论。
+- 删除已由新流水线取代的 `NormalizationService`；`backend/vision/normalization.py`
+  作为旧标准图兼容与纯视觉测试保留。
+- `tools/detection_selftest.py` 改为完整流程：标准图处理 → 冻结模板 → 检测 →
+  下载矫正图/对齐图/叠加图/报告。
+- 决策：后端不生成 HTML 报告，只提供结构化报告 JSON；美观展示交给前端，
+  但所有数据、状态和结论仍以后端返回为准，文件访问与路径校验继续由后端负责。
+
+### 实际执行的验证
+
+- 全量测试：`132 passed, 1 warning in 20.07s`。
+- 用已有两张真实拼接图跑通完整 HTTP 自测（临时 uvicorn，未操作相机）：
+  标准图处理成功 → 冻结模板 version=1 → 检测成功（1525×1462，matches=2343，
+  inlier_ratio=93.5%，overlap=99.8%，reproj=0.39px）→ 报告下载成功。
+- 新增 `backend/tests/test_processing_jobs.py`（3 个用例）：单图处理 + 冻结模板 +
+  检测报告 + 模板缓存命中；多帧采集先拼接再处理；处理/模板/检测参数校验。
+- 既有拼接、检测、套件、图片、相机和纯视觉测试全部保持通过。
+
+### 未执行/未验证
+
+- 未操作相机/PCB；真实 PCB 的板面处理与模板冻结仍需用户在显微镜（index 1）上验证。
+- 元件检测模型、标注和逐项评估未接入，报告没有元件级结论。
+- BOM 解析仍暂停。
+
+## 2026-10-22：检测手动自测、测试日志隔离与预览帧率回归
+
+### 背景
+
+检测任务接入后只有拼接自测脚本，没有不依赖相机的手动检测入口；同时发现运行
+pytest 会向真实 `logs/backend.log` 追加日志。排查后确认根因是
+`backend/main.py` 在模块导入时执行 `app = create_app()`：测试收集阶段导入模块就会
+创建容器、配置项目日志，并触发重启恢复逻辑改写真实 `data/` 中的任务/会话状态。
+
+### 本次完成
+
+- `backend/main.py` 的模块级 `app` 改为 PEP 562 惰性创建：只导入模块不再创建容器；
+  `uvicorn backend.main:app`、`python -m backend.main` 和测试里的 `create_app()` 行为不变。
+- 新增 `tools/detection_selftest.py`：只用标准库和公开 HTTP 接口，接收显式的
+  `--standard`/`--moving` 两张图，上传、创建套件、提交并轮询检测任务、下载对齐图与
+  叠加图；结束后删除临时套件（`--keep-kit` 可保留）。不做“自动取最近两张”的猜测，
+  避免把不同板子的拼接图配成一对后给出误导性失败。
+- 恢复 `tools/stitching_selftest.py` 预览页的 15 FPS 链式加载（上一张 `onload` 后再请求
+  下一帧），并新增 `--preview-fps`（1–30）。页面实时显示“显示 FPS / 相机 read_fps /
+  实际分辨率”，用于区分预览页瓶颈和相机读取瓶颈；终端恢复驱动报告帧率打印。
+- README 增加“手动测试检测（不需要相机）”，TODO 与目录结构同步。
+
+### 实际执行的验证
+
+- 全量测试 `129 passed, 1 warning in 17.71s`；运行前后 `logs/backend.log` 均为 828 行，
+  确认测试不再写真实日志；新增子进程回归测试验证仅导入 `backend.main` 不会创建
+  `data/`、`logs/`。
+- 用临时数据目录启动真实 uvicorn，运行 `tools/detection_selftest.py`：
+  标准图 `data/selftest/stitched_d1f26608.jpg`、待测图 `stitched_d3a0c176.jpg`，
+  任务成功，输出 `1534x1458`，`matches=2285`、`inliers=2169`（94.9%）、
+  `overlap=99.7%`、重投影 `0.39 px`；对齐图与叠加图均下载成功。
+- 预览页脚本通过 `node --check` 语法检查，目标间隔 67 ms（约 15 FPS）。
+
+### 未执行/未验证
+
+- 未操作相机；预览流畅度与 `read_fps` 仍需用户在显微镜（index 1）上确认。
+- 检测仍不执行元件检查，元件评估与阈值调优未开始。
+
+## 2026-10-22：接入检测任务流与标准图缓存
+
+### 背景
+
+归一化流水线此前只是纯视觉模块。批量检测时，如果每张待测图都重新提取标准板并计算
+SIFT 特征，会重复消耗同一次板提取和特征计算；同时还没有接口把“标准图 → 待测图 →
+对齐结果”跑成异步任务。
+
+### 本次完成
+
+- 新增 `backend/services/normalization_service.py`：
+  - `resolve_inputs` 校验套件、标准图、待测图归属与文件可用性；缺少标准图返回
+    `409 kit_not_ready`，待测图不属于套件返回 `404 file_not_found`。
+  - `NormalizationService` 按 `(kit_id, 标准图 ID, NormalizeOptions)` 缓存
+    `prepare_reference` 的结果（标准板矫正图 + SIFT 特征），使用线程安全的有界 LRU；
+    失败的标准图结果同样缓存，避免反复处理不可用标准图。
+  - 容量由 `Settings.reference_cache_size` / `PCB_REFERENCE_CACHE_SIZE` 控制，默认 8。
+  - `normalize_kit_image` 只解码待测图，再调用 `normalize_with_prepared` 复用缓存。
+- 扩展 `backend/vision/normalization.py`：
+  - 新增 `PreparedReference`、`prepare_reference`、`normalize_with_prepared`；
+    `normalize_pair` 保持原有行为，内部改为两步调用。
+  - `alignment.py` 新增 `ReferenceFeatures` 与 `extract_reference_features`；
+    `align_to_reference` 可接收已计算特征，形状/参数不匹配时自动重算并写 debug 日志。
+- 新增检测任务：
+  - `JobService.create_detection_job` / `get_detection_job` / `_run_detection`；
+    复用拼接任务的持久化、单工作线程、进度与重启中断恢复。
+  - 成功时保存对齐图（JPEG 95）与双色叠加图到套件目录并登记，但不追加
+    `images.json`；任务结果包含 `aligned_image_url`、`overlay_image_url`、
+    `reference_cache_hit`、尺寸与对齐质量。
+  - 失败时把归一化阶段码、`cause_code` 和完整质量指标放进 `error.details`。
+  - 消息明确写“元件检查尚未接入”，不把归一化成功当成完整评估结论。
+- 新增接口：`POST /api/v1/kits/{kit_id}/detection-jobs`（202）、
+  `GET /api/v1/detection-jobs/{job_id}`；`JobData.result` 扩展检测结果模型。
+- 抽出 `_write_registered_jpeg` 统一派生图落盘/登记/清理；拼接读取帧改用
+  `load_bgr_image`，任务服务不再直接依赖 OpenCV 解码。
+- 新增 `backend/tests/test_detection_jobs.py`（4 个用例）：成功结果与文件访问、
+  缓存命中/标准图更换后失效、创建参数校验、待测图/标准图两类失败。
+- 全量测试：`128 passed, 1 warning`。
+
+### 实际执行的验证
+
+- 全量测试：`128 passed, 1 warning in 17.37s`。
+- 用 `data/selftest/` 的两张真实拼接图通过检测任务接口跑通：
+  标准图 `board_stitched_d1f26608.jpg`，待测图 `board_stitched_d3a0c176.jpg`。
+  - 任务成功，输出对齐图 `1533x1457`，对齐质量 `matches=2348`、`inliers=2215`
+    （0.943）、`overlap=0.997`、重投影误差 `0.39 px`。
+  - 对齐图与叠加图均可通过文件接口访问；第二次检测 `reference_cache_hit=true`。
+  - 两张真实图都带 `board_touches_edge` / `board_irregular_shape` 告警：板面靠近
+    画面边缘，不能自动证明已拍全。当前按告警继续输出结果，仍需人工确认拼接/拍摄范围。
+
+### 尚未验证
+
+- 检测任务不执行元件检查，批量检测/评估接口仍未实现。
+- 真实标准图/待测图的阈值与告警处理仍需在稳定性测试中系统验证。
+
 ## 2026-10-22：图像归一化流水线
 
 ### 背景

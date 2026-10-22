@@ -28,3 +28,8 @@ JOB_ERROR_RESPONSES = {
     500: {"model": ErrorResponse},
     503: {"model": ErrorResponse},
 }
+
+DETECTION_ERROR_RESPONSES = {
+    **JOB_ERROR_RESPONSES,
+    409: {"model": ErrorResponse},
+}

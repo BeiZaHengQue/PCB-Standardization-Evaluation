@@ -10,6 +10,7 @@
 
 脚本只通过公开 HTTP 接口操作，使用标准库；会创建一个自测套件，采集帧和拼接图
 都保存在 data/ 下。按提示移动 PCB 并拍摄，最后自动提交拼接任务。
+加 ``--process`` 时，拼接成功后继续提交板面处理任务，下载矫正图并打印板面质量。
 """
 
 from __future__ import annotations
@@ -112,12 +113,33 @@ def pick_device(base_url: str, requested: int | None) -> tuple[int, str]:
 
 
 def open_preview(
-    base_url: str, session_id: str, device_label: str, output_dir: Path
+    base_url: str,
+    session_id: str,
+    device_label: str,
+    output_dir: Path,
+    preview_fps: int,
+    session: dict[str, Any],
 ) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / f"preview_{session_id[:8]}.html"
     image_url = (
         f"{base_url}/api/v1/camera/sessions/{session_id}/preview?width=960"
+    )
+    interval_ms = max(33, round(1000 / max(1, preview_fps)))
+    read_fps = session.get("read_fps")
+    read_fps_text = (
+        f"{read_fps:g}" if isinstance(read_fps, (int, float)) else "—"
+    )
+    driver_fps = session.get("fps")
+    driver_fps_text = (
+        f"{driver_fps:g}" if isinstance(driver_fps, (int, float)) else "—"
+    )
+    resolution = (
+        f"{session.get('actual_width')}x{session.get('actual_height')}"
+    )
+    camera_status = (
+        f"相机读取（启动时）{read_fps_text} FPS · 驱动 {driver_fps_text} FPS · "
+        f"{resolution}"
     )
     html = f"""<!doctype html>
 <html lang="zh-CN">
@@ -129,21 +151,54 @@ def open_preview(
   body {{ margin: 0; background: #101214; color: #d8dee3;
          font-family: system-ui, "Microsoft YaHei", sans-serif;
          display: flex; flex-direction: column; align-items: center; }}
-  img {{ max-width: 100vw; max-height: 88vh; object-fit: contain; background: #000; }}
-  p {{ margin: 10px 16px; font-size: 14px; opacity: .8; text-align: center; }}
+  img {{ max-width: 100vw; max-height: 84vh; object-fit: contain; background: #000; }}
+  p {{ margin: 8px 16px; font-size: 14px; opacity: .8; text-align: center; }}
 </style>
 </head>
 <body>
-<p>实时预览（约 15 FPS）· {device_label} · 会话 {session_id[:8]}</p>
+<p>实时预览 · {device_label} · 会话 {session_id[:8]}<br>
+按拍摄顺序移动 PCB，相邻画面保留约 30%–50% 重叠</p>
+<p id="stats">正在统计帧率……</p>
 <img id="preview" alt="相机预览加载中">
 <script>
 const imageUrl = {json.dumps(image_url)};
+const cameraStatus = {json.dumps(camera_status, ensure_ascii=False)};
+const targetInterval = {interval_ms};
 const image = document.getElementById('preview');
-const intervalMs = 66;
-function refresh() {{ image.src = imageUrl + '&t=' + Date.now(); }}
-// 等上一张加载完再请求下一张，避免请求堆积。
-image.onload = () => setTimeout(refresh, intervalMs);
+const stats = document.getElementById('stats');
+let requestAt = 0;
+let loadTimes = [];
+let frames = 0;
+
+function refresh() {{
+  requestAt = performance.now();
+  image.src = imageUrl + '&t=' + Date.now();
+}}
+
+// 等上一张解码完成再发下一帧，避免请求堆积；按目标间隔扣除加载耗时。
+image.onload = () => {{
+  frames += 1;
+  loadTimes.push(performance.now());
+  if (loadTimes.length > 30) loadTimes.shift();
+  const delay = Math.max(0, targetInterval - (performance.now() - requestAt));
+  setTimeout(refresh, delay);
+}};
 image.onerror = () => setTimeout(refresh, 1000);
+
+function updateStats() {{
+  const windowSeconds = loadTimes.length > 1
+    ? (loadTimes[loadTimes.length - 1] - loadTimes[0]) / 1000
+    : 0;
+  const displayFps = windowSeconds > 0
+    ? (loadTimes.length - 1) / windowSeconds
+    : 0;
+  stats.textContent =
+    `显示 ${{displayFps.toFixed(1)}} FPS · ${{cameraStatus}} · ` +
+    `累计 ${{frames}} 帧`;
+}}
+
+updateStats();
+setInterval(updateStats, 1000);
 refresh();
 </script>
 </body>
@@ -213,13 +268,13 @@ def run_capture_loop(
 
 
 def poll_job(
-    base_url: str, job_id: str, timeout: float
+    base_url: str, job_path: str, job_id: str, timeout: float
 ) -> dict[str, Any]:
     started = time.monotonic()
     last_line = None
     job: dict[str, Any] = {}
     while True:
-        job = call(base_url, "GET", f"/api/v1/stitching-jobs/{job_id}")
+        job = call(base_url, "GET", f"{job_path}/{job_id}")
         line = (
             f"  {job['status']:<9} {job['progress'] * 100:5.1f}%  "
             f"{job['stage']:<9} {job['message']}"
@@ -234,6 +289,70 @@ def poll_job(
                 f"等待任务超过 {timeout:.0f} 秒仍未结束，job_id={job_id}"
             )
         time.sleep(0.5)
+
+
+def run_processing(
+    base_url: str,
+    kit_id: str,
+    image_id: str,
+    output_dir: Path,
+    timeout: float,
+    *,
+    open_result: bool,
+) -> int:
+    """用刚拼接出的图继续做板面提取/旋转透视矫正。"""
+
+    print("\n开始板面提取/矫正……")
+    created = call(
+        base_url,
+        "POST",
+        f"/api/v1/kits/{kit_id}/processing-jobs",
+        {"image_id": image_id},
+    )
+    job_id = created["job_id"]
+    print(f"板面处理任务已创建 job_id={job_id}，等待结果……")
+    job = poll_job(
+        base_url, "/api/v1/processing-jobs", job_id, timeout
+    )
+
+    if job["status"] != "succeeded":
+        print("\n板面处理失败")
+        error = job.get("error") or {}
+        print(f"  code：{error.get('code')}")
+        print(f"  message：{error.get('message')}")
+        details = error.get("details") or {}
+        if details.get("reason"):
+            print(f"  reason：{details['reason']}")
+        if details.get("cause_code"):
+            print(f"  cause_code：{details['cause_code']}")
+        quality = details.get("quality") or {}
+        for warning in quality.get("warnings") or []:
+            print(f"  warning：{warning.get('code')}: {warning.get('message')}")
+        if details.get("stitched_image_url"):
+            print(f"  拼接图仍可查看：{base_url}{details['stitched_image_url']}")
+        return 2
+
+    result = job["result"]
+    board = result.get("board") or {}
+    print("\n板面提取/矫正成功")
+    print(f"  尺寸：{result['width']}x{result['height']}")
+    print(f"  preparation_id：{result['preparation_id']}")
+    angle = board.get("angle")
+    if isinstance(angle, (int, float)):
+        print(f"  旋转角：{angle:.2f}°")
+    warnings = (result.get("quality") or {}).get("warnings") or []
+    if warnings:
+        print("  警告：")
+        for warning in warnings:
+            print(f"    - {warning.get('code')}: {warning.get('message')}")
+
+    rectified_path = output_dir / f"rectified_{job_id[:8]}.jpg"
+    download(base_url, result["rectified_image_url"], rectified_path)
+    open_path(rectified_path, enabled=open_result)
+    print(
+        "\n请检查矫正图：板子应完整、边缘平直、无明显透视残留。"
+    )
+    return 0
 
 
 def print_quality(pairs: list[dict[str, Any]]) -> None:
@@ -265,17 +384,15 @@ def main() -> int:
         "--base-url", default="http://127.0.0.1:8765", help="后端地址"
     )
     parser.add_argument("--device", type=int, default=None, help="相机序号")
+    parser.add_argument("--width", type=int, default=None, help="请求分辨率宽")
+    parser.add_argument("--height", type=int, default=None, help="请求分辨率高")
     parser.add_argument(
-        "--width",
+        "--preview-fps",
         type=int,
-        default=1280,
-        help="请求分辨率宽（默认 1280；640x480 在 16:9 相机上可能被纵向拉伸）",
-    )
-    parser.add_argument(
-        "--height",
-        type=int,
-        default=720,
-        help="请求分辨率高（默认 720）",
+        default=15,
+        choices=range(1, 31),
+        metavar="1-30",
+        help="预览页目标帧率（默认 15，上限 30）",
     )
     parser.add_argument("--wait", type=float, default=600.0, help="拼接超时秒数")
     parser.add_argument(
@@ -286,6 +403,11 @@ def main() -> int:
         type=Path,
         default=OUTPUT_DIR,
         help="预览页和结果图保存目录（默认 data/selftest）",
+    )
+    parser.add_argument(
+        "--process",
+        action="store_true",
+        help="拼接成功后继续做板面提取/矫正",
     )
     parser.add_argument(
         "--keep-session", action="store_true", help="结束后不关闭相机会话"
@@ -337,21 +459,30 @@ def main() -> int:
             "16:9 相机可能把画面非等比压缩，导致拼接结果纵向拉长；"
             "请改用 1280x720 或 1920x1080 重拍。"
         )
-
-    preview_path = open_preview(
-        base_url, session_id, device_label, args.output_dir
-    )
-    open_path(preview_path, enabled=not args.no_browser)
+    elif session["actual_width"] < 1280:
+        print(
+            "提示：当前分辨率低于 1280，PCB 细节可能不足。"
+            "可加 --width 1280 --height 720 重试（相机支持时）。"
+        )
 
     time.sleep(0.5)
-    live = call(
-        base_url, "GET", f"/api/v1/camera/sessions/{session_id}"
-    )
+    live = call(base_url, "GET", f"/api/v1/camera/sessions/{session_id}")
     print(
         f"驱动报告 {live.get('fps') or '未知'} FPS / "
         f"格式 {live.get('fourcc') or '未知'} / "
         f"实测读取 {live.get('read_fps') or '未知'} FPS"
     )
+
+    preview_path = open_preview(
+        base_url,
+        session_id,
+        device_label,
+        args.output_dir,
+        args.preview_fps,
+        live,
+    )
+    open_path(preview_path, enabled=not args.no_browser)
+    print(f"预览页目标 {args.preview_fps} FPS；页面顶部显示实际显示帧率。")
 
     try:
         captures = run_capture_loop(base_url, session_id)
@@ -387,7 +518,7 @@ def main() -> int:
         )
         job_id = created["job_id"]
         print(f"拼接任务已创建 job_id={job_id}，等待结果……")
-        job = poll_job(base_url, job_id, args.wait)
+        job = poll_job(base_url, "/api/v1/stitching-jobs", job_id, args.wait)
 
         if job["status"] == "succeeded":
             result = job["result"]
@@ -411,6 +542,19 @@ def main() -> int:
                     base_url, result["diagnostic_image_url"], diagnostic_path
                 )
                 open_path(diagnostic_path, enabled=not args.no_browser)
+            print(
+                "\n请检查拼接图是否完整、接缝是否明显。"
+                "缺边或漏拍时，增加重叠后重新拍摄。"
+            )
+            if args.process:
+                return run_processing(
+                    base_url,
+                    kit["id"],
+                    result["image_id"],
+                    args.output_dir,
+                    args.wait,
+                    open_result=not args.no_browser,
+                )
             return 0
 
         print("\n拼接失败")

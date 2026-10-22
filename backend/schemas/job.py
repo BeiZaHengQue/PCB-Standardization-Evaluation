@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.schemas.common import Issue
-from backend.schemas.image import JobStatus
+from backend.schemas.image import ImageAsset, JobStatus
 
 
 class StitchingJobCreate(BaseModel):
@@ -13,6 +13,56 @@ class StitchingJobCreate(BaseModel):
 
     capture_ids: list[str] = Field(max_length=200)
     set_as_standard: bool = False
+
+
+class ProcessingJobCreate(BaseModel):
+    """标准板处理：多帧拼接或单张图片 → 板面提取/矫正。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    capture_ids: list[str] = Field(default_factory=list, max_length=200)
+    image_id: str | None = None
+
+    @model_validator(mode="after")
+    def exactly_one_source(self) -> "ProcessingJobCreate":
+        if bool(self.capture_ids) == bool(self.image_id):
+            raise ValueError("capture_ids 与 image_id 必须二选一")
+        if self.capture_ids and len(self.capture_ids) < 2:
+            raise ValueError("capture_ids 至少需要 2 帧")
+        return self
+
+
+class DetectionJobCreate(BaseModel):
+    """检测输入：已准备板、单张图片或多帧采集，三选一。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    image_id: str | None = None
+    preparation_id: str | None = None
+    capture_ids: list[str] = Field(default_factory=list, max_length=200)
+
+    @model_validator(mode="after")
+    def exactly_one_source(self) -> "DetectionJobCreate":
+        sources = sum(
+            (
+                bool(self.image_id),
+                bool(self.preparation_id),
+                bool(self.capture_ids),
+            )
+        )
+        if sources != 1:
+            raise ValueError(
+                "image_id、preparation_id、capture_ids 必须且只能提供一个"
+            )
+        if self.capture_ids and len(self.capture_ids) < 2:
+            raise ValueError("capture_ids 至少需要 2 帧")
+        return self
+
+
+class StandardTemplateCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    preparation_id: str
 
 
 class JobCreatedData(BaseModel):
@@ -41,6 +91,76 @@ class StitchingResultData(BaseModel):
     diagnostic_image_url: str | None
 
 
+class DetectionWarning(Issue):
+    """归一化告警按来源阶段标记，避免标准图与待测图告警混淆。"""
+
+    stage: str
+
+
+class DetectionQualityData(BaseModel):
+    passed: bool
+    warnings: list[DetectionWarning]
+    alignment: dict[str, Any] | None = None
+    reference_board: dict[str, Any] | None = None
+    moving_board: dict[str, Any] | None = None
+    stage: str | None = None
+    failure_code: str | None = None
+    failure_message: str | None = None
+    cause_code: str | None = None
+
+
+class ProcessingQualityData(BaseModel):
+    passed: bool
+    warnings: list[Issue]
+    board: dict[str, Any]
+    stitching: dict[str, Any] | None = None
+
+
+class ProcessingResultData(BaseModel):
+    preparation_id: str
+    source_image_id: str
+    source_image_url: str | None
+    rectified_image_id: str
+    rectified_image_url: str
+    stitched_image_id: str | None = None
+    stitched_image_url: str | None = None
+    diagnostic_image_url: str | None = None
+    width: int | None = None
+    height: int | None = None
+    board: dict[str, Any]
+    quality: ProcessingQualityData
+
+
+class DetectionResultData(BaseModel):
+    image_id: str
+    standard_image_id: str | None
+    aligned_image_id: str
+    aligned_image_url: str
+    overlay_image_url: str | None
+    width: int
+    height: int
+    reference_cache_hit: bool
+    template_id: str | None = None
+    preparation_id: str | None = None
+    rectified_image_id: str | None = None
+    rectified_image_url: str | None = None
+    stitched_image_url: str | None = None
+    report_file_id: str | None = None
+    report_url: str | None = None
+    evaluation: dict[str, Any] | None = None
+    quality: DetectionQualityData
+
+
+class StandardTemplateData(BaseModel):
+    template: dict[str, Any]
+    image: ImageAsset | None
+    warnings: list[Issue] = Field(default_factory=list)
+
+
+class ReportData(BaseModel):
+    report: dict[str, Any]
+
+
 class JobData(BaseModel):
     id: str
     type: str
@@ -48,7 +168,9 @@ class JobData(BaseModel):
     progress: float
     stage: str
     message: str
-    result: StitchingResultData | None
+    result: (
+        StitchingResultData | ProcessingResultData | DetectionResultData | None
+    )
     error: JobErrorData | None
 
 

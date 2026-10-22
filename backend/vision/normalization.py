@@ -6,7 +6,15 @@ from typing import Any
 
 import numpy as np
 
-from backend.vision.alignment import AlignOptions, AlignQuality, AlignResult, align_to_reference
+from backend.vision.alignment import (
+    CODE_INSUFFICIENT_FEATURES,
+    AlignOptions,
+    AlignQuality,
+    AlignResult,
+    ReferenceFeatures,
+    align_to_reference,
+    extract_reference_features,
+)
 from backend.vision.board import BoardOptions, BoardQuality, BoardResult, extract_board
 
 logger = logging.getLogger(__name__)
@@ -28,6 +36,25 @@ class NormalizeOptions:
 
     board: BoardOptions = field(default_factory=BoardOptions)
     align: AlignOptions = field(default_factory=AlignOptions)
+
+
+@dataclass(slots=True)
+class PreparedReference:
+    """标准图的板面矫正与特征准备结果，可缓存后复用于多张待测图。"""
+
+    reference_image: np.ndarray | None
+    board: BoardResult
+    features: ReferenceFeatures | None
+    options: NormalizeOptions
+    warnings: list[dict[str, str]]
+    stage: str | None = None
+    failure_code: FailureCode | None = None
+    failure_message: str | None = None
+    cause_code: FailureCode | None = None
+
+    @property
+    def passed(self) -> bool:
+        return self.failure_code is None
 
 
 @dataclass(slots=True)
@@ -104,21 +131,97 @@ def normalize_pair(
     失败，而不是悄悄跳过提取，避免两边坐标系口径不一致。
     """
 
-    opts = options or NormalizeOptions()
-    warnings: list[dict[str, str]] = []
+    prepared = prepare_reference(reference, options)
+    return normalize_with_prepared(prepared, moving)
 
-    reference_board = extract_board(reference, opts.board)
-    warnings.extend(_tag_warnings(reference_board, STAGE_REFERENCE_BOARD))
-    if not reference_board.quality.passed:
-        return _failure(
-            code=CODE_REFERENCE_BOARD_FAILED,
-            stage=STAGE_REFERENCE_BOARD,
-            cause=reference_board.quality.failure_code,
-            message=f"标准图板面提取失败：{reference_board.quality.failure_message}",
+
+def prepare_reference(
+    reference: np.ndarray | None,
+    options: NormalizeOptions | None = None,
+) -> PreparedReference:
+    """提取标准板面并提前计算 SIFT 特征，供多张待测图复用。
+
+    服务层可以按标准图 ID 缓存返回值；失败结果同样可以缓存，避免反复处理
+    同一张不可用的标准图。
+    """
+
+    opts = options or NormalizeOptions()
+    board = extract_board(reference, opts.board)
+    warnings = _tag_warnings(board, STAGE_REFERENCE_BOARD)
+
+    if not board.quality.passed:
+        return PreparedReference(
+            reference_image=None,
+            board=board,
+            features=None,
+            options=opts,
             warnings=warnings,
-            reference_board=reference_board,
+            stage=STAGE_REFERENCE_BOARD,
+            failure_code=CODE_REFERENCE_BOARD_FAILED,
+            failure_message=f"标准图板面提取失败：{board.quality.failure_message}",
+            cause_code=board.quality.failure_code,
         )
 
+    reference_image = board.image
+    if reference_image is None:
+        return PreparedReference(
+            reference_image=None,
+            board=board,
+            features=None,
+            options=opts,
+            warnings=warnings,
+            stage=STAGE_REFERENCE_BOARD,
+            failure_code=CODE_REFERENCE_BOARD_FAILED,
+            failure_message="板提取报告成功但未返回矫正图，内部状态不一致。",
+            cause_code="board_result_inconsistent",
+        )
+
+    features = extract_reference_features(reference_image, opts.align)
+    if features is None:
+        return PreparedReference(
+            reference_image=None,
+            board=board,
+            features=None,
+            options=opts,
+            warnings=warnings,
+            stage=STAGE_REFERENCE_BOARD,
+            failure_code=CODE_REFERENCE_BOARD_FAILED,
+            failure_message="标准图板面特征点过少，无法进行对齐。",
+            cause_code=CODE_INSUFFICIENT_FEATURES,
+        )
+
+    return PreparedReference(
+        reference_image=reference_image,
+        board=board,
+        features=features,
+        options=opts,
+        warnings=warnings,
+    )
+
+
+def normalize_with_prepared(
+    prepared: PreparedReference,
+    moving: np.ndarray | None,
+) -> NormalizeResult:
+    """用已准备的标准图归一化一张待测图。
+
+    板提取与对齐参数沿用 ``prepared.options``，保证标准图与待测图处理口径一致。
+    """
+
+    opts = prepared.options
+    warnings = list(prepared.warnings)
+
+    if not prepared.passed or prepared.reference_image is None:
+        return _failure(
+            code=prepared.failure_code or CODE_REFERENCE_BOARD_FAILED,
+            stage=prepared.stage or STAGE_REFERENCE_BOARD,
+            cause=prepared.cause_code,
+            message=prepared.failure_message or "标准图板面准备失败。",
+            warnings=warnings,
+            reference_board=prepared.board,
+        )
+
+    reference_board = prepared.board
     moving_board = extract_board(moving, opts.board)
     warnings.extend(_tag_warnings(moving_board, STAGE_MOVING_BOARD))
     if not moving_board.quality.passed:
@@ -132,7 +235,7 @@ def normalize_pair(
             moving_board=moving_board,
         )
 
-    reference_image = reference_board.image
+    reference_image = prepared.reference_image
     moving_image = moving_board.image
     if reference_image is None or moving_image is None:
         # extract_board 承诺 passed=True 时返回图像，这里只防内部状态不一致。
@@ -149,7 +252,12 @@ def normalize_pair(
             moving_board=moving_board,
         )
 
-    alignment = align_to_reference(reference_image, moving_image, opts.align)
+    alignment = align_to_reference(
+        reference_image,
+        moving_image,
+        opts.align,
+        reference_features=prepared.features,
+    )
     if not alignment.quality.passed:
         return _failure(
             code=CODE_ALIGNMENT_FAILED,

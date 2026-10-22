@@ -30,6 +30,7 @@ class KitService:
             "description": payload.description,
             "status": "draft",
             "standard_image": None,
+            "standard_template": None,
             "bom": None,
             "enabled_checks": {
                 "assembly": True,
@@ -93,10 +94,35 @@ class KitService:
         logger.info("删除套件 kit_id=%s", canonical)
         return {"deleted": True, "kit_id": canonical}
 
-    def set_standard_image(self, kit: dict[str, Any], asset: dict[str, Any]) -> None:
+    def set_standard_image(
+        self,
+        kit: dict[str, Any],
+        asset: dict[str, Any],
+        *,
+        preserve_template: bool = False,
+    ) -> None:
         kit["standard_image"] = asset
+        if not preserve_template:
+            # 标准图一变，旧模板和基于旧模板的标注都不再可信。
+            kit["standard_template"] = None
         if kit.get("status") in ("draft", "ready"):
             # ready 套件更换模板图后必须重新发布，不能继续冒充已验证模板。
+            kit["status"] = "annotating"
+        kit["updated_at"] = now_iso()
+        self.store.save(kit)
+
+    def set_standard_template(
+        self,
+        kit: dict[str, Any],
+        template: dict[str, Any],
+        source_asset: dict[str, Any] | None,
+    ) -> None:
+        """冻结标准模板，并让标准图指向模板来源图。"""
+
+        kit["standard_template"] = template
+        if source_asset is not None:
+            kit["standard_image"] = source_asset
+        if kit.get("status") in ("draft", "ready"):
             kit["status"] = "annotating"
         kit["updated_at"] = now_iso()
         self.store.save(kit)
@@ -118,6 +144,7 @@ class KitService:
             "description": kit.get("description", ""),
             "status": kit["status"],
             "standard_image": kit.get("standard_image"),
+            "standard_template": kit.get("standard_template"),
             "bom": kit.get("bom"),
             "annotation_summary": self.annotation_summary(kit["id"]),
             "created_at": kit["created_at"],

@@ -4,11 +4,13 @@ from fastapi import APIRouter
 
 from backend.api.v1 import (
     camera,
+    detection,
     files,
     health,
     images,
     jobs,
     kits,
+    processing,
     stitching,
     system,
 )
@@ -21,4 +23,6 @@ api_router.include_router(images.router)
 api_router.include_router(camera.router)
 api_router.include_router(jobs.router)
 api_router.include_router(stitching.router)
+api_router.include_router(processing.router)
+api_router.include_router(detection.router)
 api_router.include_router(files.router)

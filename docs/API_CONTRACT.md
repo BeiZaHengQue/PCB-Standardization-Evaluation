@@ -78,6 +78,12 @@
 | POST | `/api/v1/kits/{kit_id}/stitching-jobs` | 202 | 创建异步拼接任务 |
 | GET | `/api/v1/stitching-jobs/{job_id}` | 200 | 查询拼接任务 |
 | POST | `/api/v1/kits/{kit_id}/standard-image/from-stitch` | 201 | 把成功拼接图设为标准图 |
+| POST | `/api/v1/kits/{kit_id}/processing-jobs` | 202 | 创建异步板面处理任务 |
+| GET | `/api/v1/processing-jobs/{job_id}` | 200 | 查询板面处理任务 |
+| POST | `/api/v1/kits/{kit_id}/standard-template` | 201 | 从板面处理结果冻结标准模板 |
+| POST | `/api/v1/kits/{kit_id}/detection-jobs` | 202 | 创建异步检测任务 |
+| GET | `/api/v1/detection-jobs/{job_id}` | 200 | 查询检测任务 |
+| GET | `/api/v1/detection-jobs/{job_id}/report` | 200 | 读取检测报告 JSON |
 
 ### 系统能力自检
 
@@ -138,6 +144,7 @@
   "description": "",
   "status": "draft",
   "standard_image": null,
+  "standard_template": null,
   "bom": null,
   "annotation_summary": {
     "total": 0,
@@ -152,6 +159,10 @@
 ```
 
 `annotation_summary` 由 `annotations.json` 实时统计；`total` 包含所有状态，四个分类只统计对应状态。
+
+`standard_template` 是冻结后的模板记录：`id`、`version`、`preparation_id`、
+`source_image_id`、`rectified_image_id`、`rectified_image_url`、`board`、`options`、
+`created_at`。尚未冻结时为 `null`。重新上传/更换标准图会清空该字段。
 
 ### KitDetail（创建/详情/修改）
 
@@ -288,7 +299,8 @@ Query：`limit`、`offset`、`status`、`q`。
 - 只接受可真实解码的 JPEG/PNG；声明类型与扩展名只作参考。
 - 默认上限 20 MB、8000 万像素；超限分别返回 `413 file_too_large`、`422 image_decode_failed`。
 - 自动标注未接入：`auto_annotate=true` 时仍只保存图片，`annotation_job=null` 并给出 warning；不会创建假任务或假框。
-- 允许重新上传标准图：旧图片保留并可访问，`standard_image` 切换到新图，状态变为 `annotating`。旧标注仍绑定旧 `image_id`。
+- 允许重新上传标准图：旧图片保留并可访问，`standard_image` 切换到新图，
+  `standard_template` 清空，状态变为 `annotating`。旧标注仍绑定旧 `image_id`/旧模板，需重新标注。
 - 主契约的 `GET annotations` 没有 `image_id` 过滤；后续实现标注接口时计划增加可选 `image_id` 参数（向后兼容扩展），前端需同步。
 
 ## 6. 图片列表与文件访问
@@ -536,7 +548,8 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 - 成功 `201`，响应与标准图上传相同：`image.kind=standard_stitched`，`annotation_job=null`。
 - `auto_annotate=true`（默认）时返回 `auto_annotation_unavailable` 警告；不会创建假标注任务。
 - 幂等：重复调用同一张成功拼接图仍返回 `201`。
-- 切换后套件状态为 `annotating`（`draft`/`ready` 均如此）。
+- 切换后套件状态为 `annotating`（`draft`/`ready` 均如此），并清空旧 `standard_template`；
+  需要重新走“板面处理 → 冻结标准模板”。
 
 ### 前端注意
 
@@ -544,7 +557,264 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 2. 质量门槛只能证明帧之间能稳定配准，不能证明 PCB 已拍全；必须展示拼接结果让人工确认，必要时补拍。
 3. 拼接任务耗时取决于帧数和分辨率，不要把创建任务当作同步上传处理。
 
-## 9. 已实现的稳定错误码
+## 9. 板面处理与标准模板
+
+### 创建板面处理任务
+
+```text
+POST /api/v1/kits/{kit_id}/processing-jobs
+```
+
+请求二选一：
+
+```json
+{"image_id": "uuid"}
+{"capture_ids": ["uuid", "uuid"]}
+```
+
+- `capture_ids` 至少 2 帧，顺序即拍摄顺序；多帧先拼接，再提取/矫正板面。
+- `image_id` 必须是本套件图片列表中的图片；不存在或属于其他套件返回 `404 file_not_found`。
+- 同时提供或都不提供返回 `422 validation_error`。
+- 成功返回 `202`：`{"data": {"job_id": "uuid", "status": "queued"}}`。
+
+### 查询板面处理任务
+
+```text
+GET /api/v1/processing-jobs/{job_id}
+GET /api/v1/jobs/{job_id}
+```
+
+- 任务 `type=processing`；`stage` 依次为 `queued`、`loading`、
+  `stitching`（多帧输入时）、`preparing`、`saving`、`completed` / `failed`。
+- 轮询、持久化与重启中断规则同拼接任务。
+
+成功结果：
+
+```json
+{
+  "preparation_id": "uuid",
+  "source_image_id": "uuid",
+  "source_image_url": "/api/v1/files/uuid",
+  "rectified_image_id": "uuid",
+  "rectified_image_url": "/api/v1/files/uuid",
+  "stitched_image_id": null,
+  "stitched_image_url": null,
+  "diagnostic_image_url": null,
+  "width": 718,
+  "height": 519,
+  "board": {"quad": [], "bbox": [], "angle": 0.0, "homography": [], "quality": {}},
+  "quality": {
+    "passed": true,
+    "warnings": [],
+    "board": {},
+    "stitching": null
+  }
+}
+```
+
+- 矫正图、拼接图、诊断图均单独登记；矫正图不追加到 `images.json`。
+- 处理记录追加到 `preparations.json`，可通过 `preparation_id` 冻结模板或直接检测。
+- 标准板处理无需事先有标准图；`preparation_id` 不能作为处理任务输入。
+- 失败码：标准板提取失败为 `processing_board_failed`，阶段 `preparing`；
+  拼接、保存、输入文件错误沿用 `stitching_failed` / `file_not_found` / `validation_error`。
+
+### 冻结标准模板
+
+```text
+POST /api/v1/kits/{kit_id}/standard-template
+```
+
+```json
+{"preparation_id": "uuid"}
+```
+
+- `preparation_id` 必须属于该套件，否则 `404 preparation_not_found`。
+- 成功 `201`：
+
+```json
+{
+  "template": {
+    "id": "uuid",
+    "version": 1,
+    "kit_id": "uuid",
+    "preparation_id": "uuid",
+    "source_image_id": "uuid",
+    "rectified_image_id": "uuid",
+    "rectified_image_url": "/api/v1/files/uuid",
+    "board": {},
+    "options": {},
+    "created_at": "..."
+  },
+  "image": { "id": "uuid", "kind": "standard_uploaded", "...": "..." },
+  "warnings": []
+}
+```
+
+- 冻结后 `KitSummary.standard_template` 更新，套件状态变为 `annotating`，
+  标准图指向模板来源图；版本号递增。
+- 来源图已不在套件图片列表时 `image=null`，并返回 `standard_source_image_missing` 告警。
+- 重新上传/更换标准图会清空 `standard_template`；旧模板不再参与检测。
+- 标注（尚未实现）必须绑定模板 ID/版本，不能只绑定标准图。
+
+## 10. 检测任务与报告
+
+### 创建
+
+```text
+POST /api/v1/kits/{kit_id}/detection-jobs
+```
+
+请求三选一：
+
+```json
+{"preparation_id": "uuid"}
+{"image_id": "uuid"}
+{"capture_ids": ["uuid", "uuid"]}
+```
+
+- `preparation_id`：复用本套件已有板面处理结果，不再重新提取待测板。
+- `image_id`：本套件图片列表（拼接图、采集帧、上传图），任务内先处理板面。
+- `capture_ids`：至少 2 帧，任务内先拼接再处理板面。
+- 套件不存在返回 `404 kit_not_found`；既无冻结模板也无标准图返回 `409 kit_not_ready`。
+- 来源非 UUID 返回 `422 validation_error`；图片不属于套件返回 `404 file_not_found`；
+  准备结果不存在返回 `404 preparation_not_found`。
+- 创建时提前确认模板/标准图与来源文件可访问，避免创建必然失败的任务。
+- 成功 `202`，结构同拼接任务。
+
+### 查询
+
+```text
+GET /api/v1/detection-jobs/{job_id}
+GET /api/v1/jobs/{job_id}
+GET /api/v1/detection-jobs/{job_id}/report
+```
+
+- 任务 `type=detection`；`stage` 依次为 `queued`、`loading`、`loading_template`、
+  `stitching`（多帧输入时）、`preparing`、`aligning`、`saving`、`completed` / `failed`。
+- 检测先加载标准模板，再处理待测板；模板失败时仍返回标准侧质量。
+- **不执行元件检查**；成功消息为“检测完成；元件检查尚未接入”。
+
+成功结果：
+
+```json
+{
+  "image_id": "uuid",
+  "standard_image_id": "uuid",
+  "template_id": "uuid",
+  "preparation_id": "uuid",
+  "rectified_image_id": "uuid",
+  "rectified_image_url": "/api/v1/files/uuid",
+  "stitched_image_url": null,
+  "aligned_image_id": "uuid",
+  "aligned_image_url": "/api/v1/files/uuid",
+  "overlay_image_url": "/api/v1/files/uuid",
+  "report_file_id": "uuid",
+  "report_url": "/api/v1/files/uuid",
+  "width": 718,
+  "height": 519,
+  "reference_cache_hit": true,
+  "evaluation": {
+    "status": "not_available",
+    "reason": "component_inspection_unavailable",
+    "message": "元件检测模型与标注尚未接入，本次仅输出板面处理与配准结果。",
+    "items": []
+  },
+  "quality": {
+    "passed": true,
+    "warnings": [],
+    "reference_board": {},
+    "moving_board": {},
+    "alignment": {}
+  }
+}
+```
+
+- `width`/`height` 为模板矫正图尺寸，也是 `aligned_image` 的尺寸。
+- 对齐图、叠加图、矫正图、报告均单独登记，**不**追加到套件图片列表。
+- `reference_cache_hit` 表示是否复用模板矫正图与 SIFT 特征。
+- `quality.warnings` 每条带 `stage`（`reference_board` / `moving_board`）。
+- `evaluation` 明确标记元件评估未接入；前端不能把检测成功当成装配合格。
+
+失败时 `error`：
+
+```json
+{
+  "code": "normalize_moving_board_failed",
+  "message": "待测图板面提取失败：未检测到 PCB 板",
+  "details": {
+    "reason": "moving_board",
+    "cause_code": "board_not_found",
+    "quality": {
+      "passed": false,
+      "stage": "moving_board",
+      "reference_board": {"passed": true},
+      "moving_board": {"passed": false},
+      "alignment": null
+    }
+  }
+}
+```
+
+- `error.code` 为阶段码：`normalize_reference_board_failed`、`normalize_moving_board_failed` 或
+  `normalize_alignment_failed`；运行异常或结果保存失败时为 `detection_failed`。
+- `details.reason` 为阶段，`details.cause_code` 保留 `board_*` / `align_*` 原始失败码；
+  多帧或板面已生成时，`details` 还会带 `stitched_image_url`、`rectified_image_url`、
+  `preparation_id`，便于排查。
+- 创建/查询错误：`kit_not_ready`（409）、`preparation_not_found`（404）、
+  `file_not_found`（404）、`job_not_found`（404）。
+
+### 检测报告
+
+- 仅 `status=succeeded` 的任务可读取；否则返回 `409 report_not_found`。
+- 报告结构：
+
+```json
+{
+  "report_version": 1,
+  "generated_at": "...",
+  "app_version": "0.1.0",
+  "kit": {"id": "uuid", "name": "...", "status": "annotating"},
+  "standard_template": {
+    "template_id": "uuid",
+    "version": 1,
+    "legacy": false,
+    "source_image_id": "uuid",
+    "preparation_id": "uuid",
+    "rectified_image_url": "/api/v1/files/uuid"
+  },
+  "detection": {
+    "job_id": "uuid",
+    "image_id": "uuid",
+    "preparation_id": "uuid",
+    "rectified_image_id": "uuid",
+    "stitched_image_id": null
+  },
+  "stages": {"stitching": null, "preparation": {}, "alignment": {}},
+  "artifacts": {
+    "source_image_url": "/api/v1/files/uuid",
+    "stitched_image_url": null,
+    "rectified_image_url": "/api/v1/files/uuid",
+    "aligned_image_url": "/api/v1/files/uuid",
+    "overlay_image_url": "/api/v1/files/uuid"
+  },
+  "evaluation": {"status": "not_available", "reason": "component_inspection_unavailable", "items": []},
+  "warnings": []
+}
+```
+
+- 报告也保存为 `data/kits/{kit_id}/reports/{file_id}.json`，`report_url` 可直接下载。
+- 报告版本当前为 `1`；字段扩展必须保持向后兼容。
+
+### 标准模板缓存
+
+- 缓存键为 `(template_id, AlignOptions)`，值为模板矫正图与 SIFT 特征。
+- 同一模板的多张待测图只计算一次特征；重新冻结模板生成新模板 ID，自动重新准备。
+- 缓存为进程内 LRU，默认 8 条，可用环境变量 `PCB_REFERENCE_CACHE_SIZE` 调整；
+  进程重启后首次检测重新预热。多进程部署时每个进程各有一份缓存。
+- 旧套件没有 `standard_template` 时，兼容“标准图 + 即时提取”路径，
+  `template_id` 返回 `legacy:<标准图ID>`，`standard_template.legacy=true`。
+
+## 11. 已实现的稳定错误码
 
 | Code | HTTP | 场景 |
 |---|---|---|
@@ -562,6 +832,15 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 | `stitching_insufficient_images` | 422 | 创建拼接任务时少于 2 帧 |
 | `image_quality_rejected` | 422 | `from-stitch` 的图片不是本套件成功拼接结果 |
 | `stitching_failed` | 任务状态 | 拼接运行失败，出现在 `job.error.code` |
+| `kit_not_ready` | 409 | 检测任务缺少标准模板/标准图（主契约中该码也用于未发布套件） |
+| `preparation_not_found` | 404 | 板面处理结果不存在或不属于该套件 |
+| `processing_board_failed` | 任务状态 | 标准板板面提取失败 |
+| `processing_failed` | 任务状态 | 板面处理运行异常 |
+| `report_not_found` | 409/404 | 任务未成功完成，或该任务没有报告 |
+| `normalize_reference_board_failed` | 任务状态 | 标准模板/标准图准备失败 |
+| `normalize_moving_board_failed` | 任务状态 | 待测图板面提取失败 |
+| `normalize_alignment_failed` | 任务状态 | 标准板与待测板对齐失败 |
+| `detection_failed` | 任务状态 | 检测运行异常或结果保存失败 |
 | `job_interrupted` | 任务状态 | 服务重启导致任务中断，出现在 `job.error.code` |
 | `not_found` | 404 | 路由不存在 |
 | `method_not_allowed` | 405 | 方法不允许 |
@@ -569,22 +848,22 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 
 主契约建议表中的其余错误码会在对应功能实现时启用。
 
-## 10. 尚未实现（不要据此联调）
+## 12. 尚未实现（不要据此联调）
 
 - BOM 上传/读取/修改
 - 自动标注、标注 CRUD、批量复核
 - 发布接口
-- 评估、报告
+- 元件检测与逐项评估（报告已实现，但 `evaluation` 固定为 `not_available`）
 - `GET annotations` 的 `image_id` 过滤
 - 任务取消、优先级、并发配置
 
-## 11. 开发期 CORS
+## 13. 开发期 CORS
 
 允许来源正则：`^https?://(127\.0\.0\.1|localhost)(:\d+)?$`。
 
 生产形态下前端构建产物如何由后端托管尚未实现；Vite 开发服务器可直接跨端口调用。
 
-## 12. 需要前端确认的扩展
+## 14. 需要前端确认的扩展
 
 1. `annotation_summary`、`publish_check`、`BomSummary` 的具体字段（见本文第 3 节）。
 2. 标注接口的 `image_id` 过滤参数（后续切片）。
@@ -596,3 +875,7 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 8. `POST /kits/{id}/standard-image/from-stitch` 只接受本套件成功拼接图，其他图片返回 `422 image_quality_rejected`；`auto_annotate` 目前只产生 warning。
 9. 任务重启中断错误码 `job_interrupted`（任务状态），以及创建任务时少于 2 帧的 `stitching_insufficient_images`（422）。
 10. 单帧删除接口 `DELETE /camera/sessions/{session_id}/captures/{capture_id}`（本文第 7 节）：响应 `{"deleted": true, "capture_id": "uuid"}`，删除后剩余帧 `sequence` 重排为连续编号。
+11. 检测任务接口（本文第 10 节）：`POST /kits/{id}/detection-jobs` 返回 `202`，需要轮询；成功结果是板面处理/配准/报告，不是完整评估结论。来源三选一：`preparation_id`、`image_id`、`capture_ids`。新增 `kit_not_ready`（409）、`preparation_not_found`（404）、阶段码 `normalize_reference_board_failed` / `normalize_moving_board_failed` / `normalize_alignment_failed` 和运行失败码 `detection_failed`（均在任务 `error.code`）。结果新增 `template_id`、`preparation_id`、`rectified_image_url`、`stitched_image_url`、`report_file_id`、`report_url`、`evaluation`。
+12. 板面处理任务（本文第 9 节）：`POST /kits/{id}/processing-jobs` 返回 `202`，支持 `image_id` 或 `capture_ids`；新增 `GET /processing-jobs/{job_id}`、`processing_board_failed`、`processing_failed`。
+13. 标准模板冻结：`POST /kits/{id}/standard-template`，请求 `{"preparation_id": "uuid"}`，返回 201 与 `template`/`image`/`warnings`；`KitSummary`/`KitDetail` 新增 `standard_template` 字段。
+14. 检测报告：`GET /detection-jobs/{job_id}/report` 返回 `{"report": {...}}`；任务失败/未完成返回 `report_not_found`。当前 `evaluation.status=not_available`，不能展示为合格结论。

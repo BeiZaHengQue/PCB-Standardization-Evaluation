@@ -39,6 +39,29 @@ class AlignOptions:
     min_overlap_ratio: float = 0.05
 
 
+@dataclass(frozen=True, slots=True)
+class ReferenceFeatures:
+    """标准图特征。可在同一标准图上复用于多张待测图，避免重复检测 SIFT。
+
+    特征在缩放副本上提取，``scale`` 与 ``image_shape`` 用于确认缓存与当前
+    参考图、对齐参数一致；不一致时调用方应重新提取，而不是硬用旧特征。
+    """
+
+    image_shape: tuple[int, int]
+    keypoints: tuple[cv2.KeyPoint, ...]
+    descriptors: np.ndarray
+    scale: float
+    max_working_dimension: int
+    sift_features: int
+
+    def matches(self, options: "AlignOptions", image_shape: tuple[int, int]) -> bool:
+        return (
+            self.image_shape == image_shape
+            and self.max_working_dimension == options.max_working_dimension
+            and self.sift_features == options.sift_features
+        )
+
+
 @dataclass(slots=True)
 class AlignQuality:
     passed: bool
@@ -72,15 +95,43 @@ class AlignResult:
     quality: AlignQuality
 
 
+def extract_reference_features(
+    reference: np.ndarray | None,
+    options: AlignOptions | None = None,
+) -> ReferenceFeatures | None:
+    """提取标准图 SIFT 特征，供多次对齐复用；图像不可用或无特征时返回 ``None``。"""
+
+    reference_bgr = to_bgr(reference)
+    if reference_bgr is None:
+        return None
+    opts = options or AlignOptions()
+    scaled, scale = _resize_for_features(reference_bgr, opts.max_working_dimension)
+    keypoints, descriptors = _detect_features(scaled, opts.sift_features)
+    if descriptors is None:
+        return None
+    return ReferenceFeatures(
+        image_shape=reference_bgr.shape[:2],
+        keypoints=tuple(keypoints),
+        descriptors=descriptors,
+        scale=scale,
+        max_working_dimension=opts.max_working_dimension,
+        sift_features=opts.sift_features,
+    )
+
+
 def align_to_reference(
     reference: np.ndarray,
     moving: np.ndarray,
     options: AlignOptions | None = None,
+    *,
+    reference_features: ReferenceFeatures | None = None,
 ) -> AlignResult:
     """把 ``moving`` 透视变换到 ``reference`` 的坐标系。
 
     ``reference`` 通常是套件的标准图，``moving`` 是拼接并提取后的待测图。
     成功时返回与标准图同高宽的对齐图，供 ``RegionEvaluator`` 在统一坐标系下比较。
+    ``reference_features`` 是 ``extract_reference_features`` 的缓存结果；
+    参数或参考图尺寸不一致时会被忽略并重新提取。
     """
 
     opts = options or AlignOptions()
@@ -94,12 +145,22 @@ def align_to_reference(
                 f"{name}不可用：需要非空、uint8、通道数为 1/3/4 的图像。",
             )
 
-    reference_scaled, reference_scale = _resize_for_features(
-        reference_bgr, opts.max_working_dimension
-    )
-    moving_scaled, moving_scale = _resize_for_features(moving_bgr, opts.max_working_dimension)
+    reference_shape = reference_bgr.shape[:2]
+    if reference_features is not None and reference_features.matches(opts, reference_shape):
+        keypoints_ref = reference_features.keypoints
+        descriptors_ref: np.ndarray | None = reference_features.descriptors
+        reference_scale = reference_features.scale
+    else:
+        if reference_features is not None:
+            logger.debug("标准图特征缓存与当前参数/尺寸不一致，重新提取")
+        reference_scaled, reference_scale = _resize_for_features(
+            reference_bgr, opts.max_working_dimension
+        )
+        keypoints_ref, descriptors_ref = _detect_features(
+            reference_scaled, opts.sift_features
+        )
 
-    keypoints_ref, descriptors_ref = _detect_features(reference_scaled, opts.sift_features)
+    moving_scaled, moving_scale = _resize_for_features(moving_bgr, opts.max_working_dimension)
     keypoints_mov, descriptors_mov = _detect_features(moving_scaled, opts.sift_features)
     if descriptors_ref is None or descriptors_mov is None:
         return _failure(CODE_INSUFFICIENT_FEATURES, "图像特征点过少，无法进行对齐。")

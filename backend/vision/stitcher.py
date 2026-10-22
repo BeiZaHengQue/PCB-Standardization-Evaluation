@@ -12,6 +12,10 @@ from backend.vision.image_ops import to_bgr
 
 logger = logging.getLogger(__name__)
 
+# 归一化距离权重是 0..1，相差不超过该值的两帧视为处在同一条接缝上。
+# 对应的实际宽度与画面尺寸相关（720p 约数像素），只用于柔化接缝、不参与配准。
+_SEAM_BLEND_BAND = 0.02
+
 
 @dataclass(frozen=True, slots=True)
 class StitchOptions:
@@ -21,9 +25,13 @@ class StitchOptions:
     max_output_pixels: int = 24_000_000
     max_output_dimension: int = 12_000
     min_images: int = 2
-    min_matches: int = 30
-    min_inlier_ratio: float = 0.30
+    sift_features: int = 8000
+    sift_contrast_threshold: float = 0.01
+    min_matches: int = 20
+    min_inliers: int = 12
+    min_inlier_ratio: float = 0.20
     min_overlap_ratio: float = 0.15
+    min_overlap_correlation: float = 0.30
     min_blur_variance: float = 20.0
     max_exposure_delta: float = 40.0
     max_reprojection_error: float = 4.0
@@ -51,6 +59,7 @@ class PairQuality:
     reprojection_error: float
     ok: bool
     exposure_delta: float = 0.0
+    overlap_correlation: float = 0.0
     reason_code: str | None = None
     reason_message: str | None = None
 
@@ -107,6 +116,12 @@ class _PreparedFrame:
 class _FrameFeatures:
     keypoints: Sequence[cv2.KeyPoint]
     descriptors: np.ndarray | None
+
+
+@dataclass(frozen=True, slots=True)
+class _OverlapStats:
+    exposure_delta: float
+    correlation: float
 
 
 def stitch_frames(
@@ -207,8 +222,8 @@ def stitch_frames(
         pair, homography_feature, visual = _match_pair(
             previous.feature_gray,
             current.feature_gray,
-            _cached_features(feature_cache, prepared, index - 1),
-            _cached_features(feature_cache, prepared, index),
+            _cached_features(feature_cache, prepared, index - 1, opts),
+            _cached_features(feature_cache, prepared, index, opts),
             opts,
             index,
         )
@@ -315,8 +330,8 @@ def stitch_frames(
     output_transforms = [translate @ transform for transform in cumulative]
 
     reference_brightness = frame_quality[0].mean_brightness
-    accumulator = np.zeros((canvas_height, canvas_width, 3), dtype=np.float32)
-    weight_sum = np.zeros((canvas_height, canvas_width), dtype=np.float32)
+    mosaic = np.zeros((canvas_height, canvas_width, 3), dtype=np.uint8)
+    best_weight = np.zeros((canvas_height, canvas_width), dtype=np.float32)
 
     for index, (frame, transform) in enumerate(zip(prepared, output_transforms)):
         source = frame.bgr
@@ -355,14 +370,32 @@ def stitch_frames(
         weight = np.zeros_like(distance, dtype=np.float32)
         if peak > 0:
             weight[inside] = distance[inside] / peak
-        weight[inside] += 0.05
+        weight[inside] = np.maximum(weight[inside], 1e-3)
 
-        accumulator += warped.astype(np.float32) * weight[..., None]
-        weight_sum += weight
+        # 每个像素以“离自己画面边界最远”的一帧为准，而不是把重叠帧加权平均：
+        # 累计单应存在像素级残差，平均会把这些错位叠成重影。
+        delta = weight - best_weight
+        replace = (best_weight <= 0) | (delta > _SEAM_BLEND_BAND)
+        mosaic[replace] = warped[replace]
+        best_weight[replace] = weight[replace]
 
-    blended = accumulator / np.maximum(weight_sum[..., None], 1e-6)
-    image = np.clip(blended, 0, 255).astype(np.uint8)
-    coverage_ratio = float((weight_sum > 0).mean())
+        # 只在两帧权重几乎相同的位置（自然接缝的数像素内）做线性过渡，
+        # 既不会把大片重叠区平均成重影，又不会留下硬切口。
+        blend = inside & (~replace) & (np.abs(delta) <= _SEAM_BLEND_BAND)
+        if np.any(blend):
+            new_weight = weight[blend][:, None]
+            old_weight = best_weight[blend][:, None]
+            mosaic[blend] = np.rint(
+                (
+                    warped[blend].astype(np.float32) * new_weight
+                    + mosaic[blend].astype(np.float32) * old_weight
+                )
+                / np.maximum(new_weight + old_weight, 1e-6)
+            ).astype(np.uint8)
+            best_weight[blend] = np.maximum(best_weight[blend], weight[blend])
+
+    image = mosaic
+    coverage_ratio = float((best_weight > 0).mean())
 
     if coverage_ratio < 0.35:
         warnings.append(
@@ -399,8 +432,13 @@ def stitch_frames(
     )
 
 
-def _extract_features(gray: np.ndarray) -> _FrameFeatures:
-    sift = cv2.SIFT_create(nfeatures=5000, contrastThreshold=0.03)
+def _extract_features(
+    gray: np.ndarray, opts: StitchOptions
+) -> _FrameFeatures:
+    sift = cv2.SIFT_create(
+        nfeatures=opts.sift_features,
+        contrastThreshold=opts.sift_contrast_threshold,
+    )
     keypoints, descriptors = sift.detectAndCompute(gray, None)
     return _FrameFeatures(
         keypoints=keypoints if keypoints is not None else (),
@@ -412,10 +450,11 @@ def _cached_features(
     cache: list[_FrameFeatures | None],
     prepared: Sequence[_PreparedFrame],
     index: int,
+    opts: StitchOptions,
 ) -> _FrameFeatures:
     features = cache[index]
     if features is None:
-        features = _extract_features(prepared[index].feature_gray)
+        features = _extract_features(prepared[index].feature_gray, opts)
         cache[index] = features
     return features
 
@@ -516,7 +555,7 @@ def _match_pair(
         gray_a, keypoints_a, gray_b, keypoints_b, good, inlier_mask
     )
 
-    if inliers < opts.min_matches or inlier_ratio < opts.min_inlier_ratio:
+    if inliers < opts.min_inliers or inlier_ratio < opts.min_inlier_ratio:
         return (
             PairQuality(
                 index=index,
@@ -528,8 +567,10 @@ def _match_pair(
                 ok=False,
                 reason_code="geometry_inconsistent",
                 reason_message=(
-                    f"第 {index - 1} 张与第 {index} 张内点比例仅 {inlier_ratio:.0%}，"
-                    "可能是重复纹理或重叠不足"
+                    f"第 {index - 1} 张与第 {index} 张内点 {inliers} 个"
+                    f"（{inlier_ratio:.0%}），未达到内点 ≥{opts.min_inliers} 个"
+                    f"且比例 ≥{opts.min_inlier_ratio:.0%} 的要求；"
+                    "可能是重复纹理、跳拍或翻面，请确认相邻两张拍到同一区域"
                 ),
             ),
             None,
@@ -581,8 +622,8 @@ def _match_pair(
             visual,
         )
 
-    exposure_delta = _overlap_exposure_delta(gray_a, gray_b, homography)
-    if exposure_delta > opts.max_exposure_delta:
+    stats = _overlap_stats(gray_a, gray_b, homography)
+    if stats.exposure_delta > opts.max_exposure_delta:
         return (
             PairQuality(
                 index=index,
@@ -592,11 +633,36 @@ def _match_pair(
                 overlap_ratio=overlap,
                 reprojection_error=error,
                 ok=False,
-                exposure_delta=exposure_delta,
+                exposure_delta=stats.exposure_delta,
+                overlap_correlation=stats.correlation,
                 reason_code="exposure_mismatch",
                 reason_message=(
-                    f"第 {index - 1} 张与第 {index} 张重叠区域亮度差 {exposure_delta:.1f} 过大，"
-                    "请固定曝光后重新拍摄"
+                    f"第 {index - 1} 张与第 {index} 张重叠区域亮度差 "
+                    f"{stats.exposure_delta:.1f} 过大，请固定曝光后重新拍摄"
+                ),
+            ),
+            None,
+            visual,
+        )
+
+    # 低纹理板的内点比例天然偏低；用重叠区域的相关性补一道独立校验，
+    # 避免放宽内点门槛后接受错误的重复纹理配准。
+    if stats.correlation < opts.min_overlap_correlation:
+        return (
+            PairQuality(
+                index=index,
+                matches=len(good),
+                inliers=inliers,
+                inlier_ratio=inlier_ratio,
+                overlap_ratio=overlap,
+                reprojection_error=error,
+                ok=False,
+                exposure_delta=stats.exposure_delta,
+                overlap_correlation=stats.correlation,
+                reason_code="overlap_mismatch",
+                reason_message=(
+                    f"第 {index - 1} 张与第 {index} 张重叠区域纹理相关性仅 "
+                    f"{stats.correlation:.2f}，配准结果不可信，请确认重叠区域是否拍全"
                 ),
             ),
             None,
@@ -613,7 +679,8 @@ def _match_pair(
                 overlap_ratio=overlap,
                 reprojection_error=error,
                 ok=False,
-                exposure_delta=exposure_delta,
+                exposure_delta=stats.exposure_delta,
+                overlap_correlation=stats.correlation,
                 reason_code="geometry_inconsistent",
                 reason_message=(
                     f"第 {index - 1} 张与第 {index} 张重投影误差 {error:.2f}px 过大"
@@ -632,7 +699,8 @@ def _match_pair(
             overlap_ratio=overlap,
             reprojection_error=error,
             ok=True,
-            exposure_delta=exposure_delta,
+            exposure_delta=stats.exposure_delta,
+            overlap_correlation=stats.correlation,
         ),
         homography,
         visual,
@@ -740,9 +808,15 @@ def _reprojection_error(
     return float(np.linalg.norm(projected - target.reshape(-1, 2), axis=1).mean())
 
 
-def _overlap_exposure_delta(
+def _overlap_stats(
     gray_a: np.ndarray, gray_b: np.ndarray, homography: np.ndarray
-) -> float:
+) -> _OverlapStats:
+    """统计重叠区域的亮度差与纹理相关性。
+
+    相关性是零均值归一化互相关，对曝光差异不敏感，只反映结构是否对齐；
+    低纹理板特征点少、内点比例低，但正确配准的重叠区域仍有明显相关性。
+    """
+
     height, width = gray_a.shape[:2]
     warped_b = cv2.warpPerspective(
         gray_b,
@@ -763,8 +837,26 @@ def _overlap_exposure_delta(
         eroded = mask
     valid = eroded > 0
     if not np.any(valid):
+        return _OverlapStats(exposure_delta=0.0, correlation=0.0)
+
+    samples_a = gray_a[valid].astype(np.float32)
+    samples_b = warped_b[valid].astype(np.float32)
+    exposure_delta = abs(float(samples_a.mean()) - float(samples_b.mean()))
+    return _OverlapStats(
+        exposure_delta=exposure_delta,
+        correlation=_correlation(samples_a, samples_b),
+    )
+
+
+def _correlation(samples_a: np.ndarray, samples_b: np.ndarray) -> float:
+    if samples_a.size < 100:
         return 0.0
-    return abs(float(gray_a[valid].mean()) - float(warped_b[valid].mean()))
+    centered_a = samples_a - samples_a.mean()
+    centered_b = samples_b - samples_b.mean()
+    denominator = float(np.linalg.norm(centered_a) * np.linalg.norm(centered_b))
+    if denominator <= 1e-6:
+        return 0.0
+    return float(np.clip(np.dot(centered_a, centered_b) / denominator, -1.0, 1.0))
 
 
 def _draw_pair_visual(

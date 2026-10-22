@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-from backend.tests.helpers import make_pcb_canvas
+from backend.tests.helpers import make_pcb_canvas, make_repetitive_pcb_canvas
 from backend.vision.stitcher import StitchOptions, stitch_frames
 
 
@@ -112,6 +112,53 @@ def test_nine_jpeg_tiles_cover_three_by_three_pcb() -> None:
     assert all(pair.ok for pair in result.quality.pairs)
     assert result.quality.coverage_ratio is not None
     assert result.quality.coverage_ratio > 0.6
+
+
+def test_repetitive_low_texture_board_still_stitches() -> None:
+    # 重复焊盘让 Lowe ratio 过滤后只剩少量稳定匹配，内点数可能低于 30；
+    # 只要几何、重叠和纹理相关性成立，就应接受而不是直接判失败。
+    canvas = make_repetitive_pcb_canvas()
+    tiles = [crop(canvas, 0, 0), crop(canvas, 400, 0), crop(canvas, 400, 300)]
+
+    result = stitch_frames(tiles)
+
+    assert result.quality.passed is True
+    assert result.image is not None
+    assert len(result.quality.pairs) == 2
+    assert all(pair.ok for pair in result.quality.pairs)
+    assert all(pair.overlap_correlation > 0.5 for pair in result.quality.pairs)
+
+
+def test_repetitive_boards_from_different_scenes_are_rejected() -> None:
+    first = crop(make_repetitive_pcb_canvas(seed=3), 0, 0)
+    second = crop(make_repetitive_pcb_canvas(seed=99), 400, 0)
+
+    result = stitch_frames([first, second])
+
+    assert result.quality.passed is False
+    assert result.image is None
+
+
+def test_overlap_keeps_one_frame_instead_of_averaging_misaligned_content() -> None:
+    # 重叠区里两帧内容一致但亮度不同；加权平均会得到中间亮度（重影/发灰），
+    # 正确做法是每个像素只保留离自身画面边界最远的那一帧。
+    canvas = make_pcb_canvas()
+    first = canvas[0:400, 0:500].copy()
+    second = np.clip(
+        canvas[0:400, 300:800].astype(np.float32) * 1.25, 0, 255
+    ).astype(np.uint8)
+
+    result = stitch_frames([first, second])
+
+    assert result.quality.passed is True
+    image = result.image
+    assert image is not None
+    # second 相对 first 右移 300 像素，重叠区为 x∈[300, 500)。
+    # 接缝左侧应完全是 first 的像素，右侧应完全是 second（含 1.25 增益）的像素。
+    left = image[200, 340].astype(np.int16)
+    right = image[200, 460].astype(np.int16)
+    assert np.abs(left - first[200, 340].astype(np.int16)).max() <= 2
+    assert np.abs(right - second[200, 160].astype(np.int16)).max() <= 3
 
 
 def test_insufficient_images_fails_with_stable_code() -> None:

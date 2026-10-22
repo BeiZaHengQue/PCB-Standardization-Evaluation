@@ -46,6 +46,7 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/vision/stitcher.py` | 相邻帧 SIFT/FLANN/RANSAC 配准、单应链、羽化融合、质量门槛与诊断 |
 | `backend/vision/board.py` | PCB 板面分割、最大轮廓、四边形/最小外接矩形、旋转与透视矫正、mask/quad/angle 与告警 |
 | `backend/vision/alignment.py` | SIFT/FLANN/RANSAC 把待测图对齐到标准图坐标系、质量指标与双色叠加图 |
+| `backend/vision/normalization.py` | 标准图/待测图板提取 + 对齐的组合流水线，按阶段输出失败原因与质量摘要 |
 | `backend/vision/camera.py` | OpenCV 设备探测、MJPG/分辨率/帧率协商与回读、打开/读取/释放、JPEG 编码、预览缩放 |
 | `backend/services/camera_service.py` | 采集会话、后台抓帧线程、单帧保存、预览、关闭与重启恢复 |
 | `backend/storage/camera_store.py` | 会话 JSON、采集帧 JPEG 的原子落盘 |
@@ -152,6 +153,22 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
 - 启动时扫描任务目录，把遗留 `queued`/`running` 任务改为 `failed`，错误码 `job_interrupted`，不尝试恢复半成品。
 - 进程退出时 `shutdown(wait=False, cancel_futures=True)`；被取消的排队任务在下次启动时按中断处理。
 
+## 图像归一化流水线
+
+- 输入：标准图和待测图（标准图或拼接图），两者都应包含完整 PCB 板及周围背景。
+- 步骤：`extract_board(标准图)` → `extract_board(待测图)` → `align_to_reference(标准板, 待测板)`。
+- 输出：`reference_image`（标准板矫正图）与 `aligned_image`（同高宽的待测板图），
+  可直接交给 `RegionEvaluator`；两张板图都已在各自的板面坐标系中完成旋转/透视矫正。
+- 标准图也必须重新提取。若标准图本身是紧裁板面图、没有背景可分割，流水线以
+  `normalize_reference_board_failed` 失败，而不是跳过提取造成两边坐标系不一致。
+- 失败码按阶段区分：`normalize_reference_board_failed`、
+  `normalize_moving_board_failed`、`normalize_alignment_failed`；`stage` 指明阶段，
+  `cause_code` 保留 `board_*` / `align_*` 原始失败码。
+- 失败时不返回半成品图像，但保留各阶段质量指标与告警；板提取告警附加
+  `stage=reference_board|moving_board`。
+- 当前是纯函数模块，未接入 API/任务流；同一标准图批量检测时会重复提取，
+  接入服务层时应缓存标准板提取结果与特征。
+
 ## 旧代码边界
 
 - `backend/ui/`、`main_teacher.py`、`main_student.py`、`core/` 下的旧业务模块保留原位作为参考。
@@ -169,8 +186,8 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
 
 ## 尚未决策/未实现
 
-- 归一化流水线：拼接图 → `extract_board` → `align_to_reference` → 同尺寸图交给
-  `RegionEvaluator`；板提取与对齐目前仍是纯视觉模块，未接入 API/任务流。
+- 归一化流水线已实现为纯视觉模块，但尚未接入检测任务/API；接入时需要缓存
+  标准板提取与特征结果，并把阶段失败码映射为任务错误详情。
 - BOM 解析与逐位号展开（已确认方向：`R1-R6` 展开为 6 条 Item）。
 - 标注 CRUD、发布接口、标注任务持久化与重启恢复。
 - `GET annotations` 的可选 `image_id` 过滤（已确认方向，需与前端同步）。

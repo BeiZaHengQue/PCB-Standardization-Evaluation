@@ -3,6 +3,60 @@
 > 本文件按时间倒序记录。每条记录反映当时状态；当前测试数字、已实现模块和未实现清单
 > 以顶部最新记录、README、TODO 和 API_CONTRACT 为准。
 
+## 2026-10-22：图像归一化流水线
+
+### 背景
+
+`RegionEvaluator` 要求标准图与待测图同尺寸、共用坐标系。拼接只解决“拍不全”，
+板提取只解决“板在画面里的位置/角度不固定”，两者还没有串成一条可直接调用的流程。
+
+### 本次完成
+
+- 新增 `backend/vision/normalization.py`：
+  - `normalize_pair(reference, moving, options)` 依次执行
+    `extract_board(标准图)` → `extract_board(待测图)` → `align_to_reference(标准板, 待测板)`。
+  - 成功返回 `reference_image`（标准板矫正图）与 `aligned_image`（同高宽待测图）；
+    板提取得到的 quad/mask/homography 仍保留在 `reference_board`/`moving_board` 中。
+  - 标准图同样重新提取板面；标准图没有可分割背景时明确失败，避免两边坐标系不一致。
+  - 失败码按阶段划分：`normalize_reference_board_failed`、
+    `normalize_moving_board_failed`、`normalize_alignment_failed`；
+    `stage` 指明阶段，`cause_code` 保留底层 `board_*` / `align_*` 失败码。
+  - 失败不返回半成品图像，但保留已执行阶段的质量指标；板提取告警附加
+    `stage=reference_board|moving_board`。
+  - `NormalizeOptions` 组合 `BoardOptions` 与 `AlignOptions`，默认值可直接用于 720p/1080p。
+- 修复 `alignment.py` 的重叠率计算：近似恒等变换会把边界坐标算成 `-1e-13`，
+  OpenCV `intersectConvexConvex` 在这种输入下把重叠面积少算近一半
+  （同尺寸同内容时 `overlap_ratio=0.52`）。先把贴近边界的坐标吸附到边界，
+  修正后为 `1.0`，并新增恒等对齐回归测试。
+- 新增 `backend/tests/test_normalization.py`（12 个用例）：旋转/透视矫正后归一化、
+  灰度输入、标准图/待测图/对齐三类失败、紧裁标准图失败、告警阶段标记、`to_dict` 口径。
+- 全量测试：`124 passed, 1 warning`。
+
+### 实际执行的验证
+
+- 全量测试：`124 passed, 1 warning in 15.61s`。
+- 用 `data/selftest/` 的三张真实拼接图交叉验证（同一块板、同一套光照）：
+
+| 标准图 | 待测图 | matches / inliers | overlap | 重投影误差 | 结果 |
+|---|---|---|---|---|---|
+| stitched_d1e73a75.jpg | stitched_d1f26608.jpg | 426 / 306 | 0.988 | 0.65 px | 通过 |
+| stitched_d1e73a75.jpg | stitched_d3a0c176.jpg | 361 / 259 | 0.989 | 0.60 px | 通过 |
+
+两张都无板提取告警；标准板矫正图 987×758，待测图对齐后同尺寸。
+
+### 当前边界
+
+- 归一化仍是纯视觉模块，未接入 API/任务流。
+- 每次调用都会重新提取标准板并计算特征；批量检测接入服务层时应缓存标准图结果。
+- 阈值只在合成图和同一块真实板/同一套光照上验证过；标准图必须带背景的约束
+  还需要用真实上传图确认。
+
+### 下一步
+
+1. 把归一化接入检测任务流，输出 `reference_image`/`aligned_image` 与阶段失败详情。
+2. 缓存标准板提取与特征，避免每张待测图重复计算。
+3. 用真实标准图/待测图复调阈值，再做稳定性测试。
+
 ## 2026-10-21：合并板提取模块与文档口径对齐
 
 ### 本次完成
@@ -13,9 +67,9 @@
 - 逐份检查 README、API 口径、主契约、架构、TODO、开发记录和交接说明，
   统一已实现模块、测试数字与下一步口径。
 
-### 当前边界
+### 当时边界
 
-- 板提取仍是纯视觉模块，尚未接入 API、任务流或归一化流水线。
+- 板提取当时仍是纯视觉模块，尚未接入 API/任务流；归一化流水线在 2026-10-22 实现。
 - 根目录未跟踪的 `requirements.txt` 已删除；依赖只以 `backend/requirements.txt` 为准。
 - 合并提交使用 Conventional Commits 的 `feat:` 类型；已有历史提交保持不变。
 
@@ -145,7 +199,7 @@
 
 - 只用了同一块板、同一套光照的三张拼接图；其他板色（黑/蓝/白阻焊）、
   强反光、浅色背景、板面被裁切时仍需实测复调阈值。
-- 尚未接入归一化流水线或 API/任务流。
+- 当时尚未接入归一化流水线或 API/任务流；归一化流水线于 2026-10-22 实现。
 - 未实现用板面 mask 对矫正图二次裁边；当前四边形即板面边界，
   `minAreaRect` 回退路径可能包含少量背景三角区。
 

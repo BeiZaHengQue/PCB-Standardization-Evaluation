@@ -4,7 +4,11 @@ import cv2
 import numpy as np
 import pytest
 
-from backend.tests.helpers import make_board_scene, make_perspective_board_scene
+from backend.tests.helpers import (
+    make_board_scene,
+    make_irregular_board_scene,
+    make_perspective_board_scene,
+)
 from backend.vision.board import (
     CODE_AREA_INVALID,
     CODE_INVALID_IMAGE,
@@ -77,6 +81,38 @@ def test_rectifies_perspective_board() -> None:
     aspect_ratio = result.image.shape[1] / result.image.shape[0]
     assert 1.2 <= aspect_ratio <= 1.7
     assert result.image.mean() > 40.0
+
+
+def test_preserves_irregular_board_silhouette() -> None:
+    scene, truth = make_irregular_board_scene()
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.contour is not None
+    assert result.mask is not None
+    assert result.image is not None
+    assert len(result.contour) >= 6
+    assert mask_iou(result.mask, truth) > 0.95
+
+    height, width = result.image.shape[:2]
+    # 缺口在右下角，矫正图里应保持背景色而不是被补成矩形。
+    assert float(result.image[height - 4, width - 4].mean()) < 20.0
+    assert float(result.image[4, 4].mean()) > 25.0
+    assert float(result.image[4, width - 5].mean()) > 25.0
+    assert float(result.image[height - 4, 4].mean()) > 25.0
+
+
+def test_preserves_irregular_silhouette_when_rotated() -> None:
+    scene, truth = make_irregular_board_scene(angle=8.0)
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.contour is not None
+    assert result.mask is not None
+    assert len(result.contour) >= 6
+    assert mask_iou(result.mask, truth) > 0.92
 
 
 def test_analysis_downscale_still_outputs_full_resolution() -> None:

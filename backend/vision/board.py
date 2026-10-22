@@ -24,8 +24,10 @@ CODE_PERSPECTIVE_INVALID = "board_perspective_invalid"
 class BoardOptions:
     """PCB 板提取参数。
 
-    分割在缩放到 ``max_working_dimension`` 的副本上完成，四边形换算回原图坐标后
-    再对原图做透视矫正，因此输出保留原始细节。默认值面向 720p/1080p 的拼接图。
+    分割在缩放到 ``max_working_dimension`` 的副本上完成，四边形和真实轮廓都换算
+    回原图坐标后再对原图做透视矫正，因此输出保留原始细节。默认值面向
+    720p/1080p 的拼接图。``approx_epsilon_ratio`` 只控制透视矫正四边形，
+    ``contour_epsilon_ratio`` 控制真实外轮廓的简化程度。
     """
 
     max_working_dimension: int = 2000
@@ -33,6 +35,8 @@ class BoardOptions:
     max_area_ratio: float = 0.98
     min_solidity: float = 0.85
     approx_epsilon_ratio: float = 0.02
+    contour_epsilon_ratio: float = 0.003
+    quad_containment_tolerance_ratio: float = 0.001
     border_margin_ratio: float = 0.005
     min_contrast: float = 20.0
     small_board_area_ratio: float = 0.10
@@ -74,13 +78,18 @@ class BoardQuality:
 class BoardResult:
     """板提取结果。
 
-    成功时 ``image`` 是矫正后的板图；``mask``、``quad``、``bbox`` 均使用原图坐标，
-    原图保持不变，调用方可以把它作为事实源。失败时所有图像字段均为 ``None``。
+    成功时 ``image`` 是矫正后的板图，板面以外的像素为黑色，因此异形板的轮廓
+    （缺口、圆角）会被保留而不是被填成矩形。``mask``、``quad``、``contour``、
+    ``bbox`` 均使用原图坐标，原图保持不变，调用方可以把它作为事实源。
+
+    ``quad`` 只用于旋转/透视矫正，始终是四点；``contour`` 是板的真实外轮廓
+    （可能多于四点），``mask`` 按该轮廓填充。失败时所有图像字段均为 ``None``。
     """
 
     image: np.ndarray | None
     mask: np.ndarray | None
     quad: np.ndarray | None
+    contour: np.ndarray | None
     bbox: tuple[int, int, int, int] | None
     angle: float | None
     homography: np.ndarray | None
@@ -90,6 +99,7 @@ class BoardResult:
 @dataclass(slots=True)
 class _BoardCandidate:
     quad: np.ndarray
+    contour: np.ndarray
     area_ratio: float
     solidity: float
     contrast: float | None
@@ -158,6 +168,13 @@ def extract_board(
             segmentation=candidate.channel,
         )
 
+    # 真实外轮廓用于 mask 和矫正图，四边形只负责确定矫正坐标系。
+    contour = _scale_contour(
+        candidate.contour, 1.0 / scale, (height, width), opts
+    )
+    if contour is None:
+        contour = quad
+
     output_size = _rectified_size(quad, opts)
     if output_size is None:
         return _failure(
@@ -189,6 +206,7 @@ def extract_board(
             segmentation=candidate.channel,
         )
 
+    mask = _polygon_mask((height, width), contour)
     rectified = cv2.warpPerspective(
         bgr,
         homography,
@@ -197,10 +215,18 @@ def extract_board(
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=(0, 0, 0),
     )
-    mask = _quad_mask((height, width), quad)
-    bbox = _quad_bbox(quad, width, height)
+    rectified_mask = cv2.warpPerspective(
+        mask,
+        homography,
+        (output_width, output_height),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    )
+    rectified = _apply_mask(rectified, rectified_mask)
+    bbox = _polygon_bbox(np.vstack([contour, quad]), width, height)
     angle = _quad_angle(quad)
-    touches_edge = _touches_edge(quad, (height, width), opts.border_margin_ratio)
+    touches_edge = _touches_edge(contour, (height, width), opts.border_margin_ratio)
     warnings = _collect_warnings(
         area_ratio=area_ratio,
         solidity=candidate.solidity,
@@ -223,6 +249,7 @@ def extract_board(
         image=rectified,
         mask=mask,
         quad=quad,
+        contour=contour,
         bbox=bbox,
         angle=angle,
         homography=homography,
@@ -240,18 +267,37 @@ def extract_board(
 
 
 def _segment_board(image: np.ndarray, opts: BoardOptions) -> _BoardCandidate | None:
-    """在饱和度和灰度上分别做 Otsu 分割，选出最可信的板面候选。"""
+    """用多组 Otsu 掩码提取板面候选，选出最可信的一个。
+
+    只看饱和度会把焊盘、丝印、磨损等低饱和区域判成背景；只看亮度又容易被
+    浅色背景干扰。把两者取并集可以补回板内低饱和区域，避免真实轮廓出现
+    大块缺口。灰度掩码继续作为深色/浅色场景的兜底。
+    """
 
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    channels = (
-        ("saturation", hsv[:, :, 1]),
-        ("gray", cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)),
+    saturation = cv2.GaussianBlur(hsv[:, :, 1], (5, 5), 0)
+    value = cv2.GaussianBlur(hsv[:, :, 2], (5, 5), 0)
+    gray = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+
+    saturation_binary = _otsu(saturation)
+    value_binary = _otsu(value)
+    masks = (
+        ("saturation", saturation_binary, saturation),
+        ("gray", _otsu(gray), gray),
+        (
+            "shape",
+            cv2.bitwise_or(saturation_binary, value_binary),
+            gray,
+        ),
     )
 
     best: _BoardCandidate | None = None
     best_score = -math.inf
-    for channel_name, channel in channels:
-        for candidate in _candidates_for_channel(channel, channel_name, opts):
+    for channel_name, binary, contrast_channel in masks:
+        candidates = _candidates_for_mask(
+            binary, contrast_channel, channel_name, opts
+        )
+        for candidate in candidates:
             # 前景覆盖接近整幅图说明没有可用的背景边界，不能当作板面。
             if candidate.area_ratio > opts.max_area_ratio:
                 continue
@@ -266,15 +312,23 @@ def _segment_board(image: np.ndarray, opts: BoardOptions) -> _BoardCandidate | N
     return best
 
 
-def _candidates_for_channel(
-    channel: np.ndarray, channel_name: str, opts: BoardOptions
+def _otsu(channel: np.ndarray) -> np.ndarray:
+    _, binary = cv2.threshold(
+        channel, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+    )
+    return binary
+
+
+def _candidates_for_mask(
+    binary: np.ndarray,
+    contrast_channel: np.ndarray,
+    channel_name: str,
+    opts: BoardOptions,
 ) -> list[_BoardCandidate]:
     """对二值掩码及其反相各取最大外轮廓，返回可能的前景候选。"""
 
-    blurred = cv2.GaussianBlur(channel, (5, 5), 0)
-    _, binary = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    kernel = _morph_kernel(channel.shape, opts.morph_kernel_ratio)
-    image_area = float(channel.shape[0] * channel.shape[1])
+    kernel = _morph_kernel(binary.shape, opts.morph_kernel_ratio)
+    image_area = float(binary.shape[0] * binary.shape[1])
 
     candidates: list[_BoardCandidate] = []
     for mask in (binary, cv2.bitwise_not(binary)):
@@ -298,14 +352,15 @@ def _candidates_for_channel(
         if quad is None:
             continue
 
-        contour_mask = np.zeros_like(channel)
+        contour_mask = np.zeros_like(contrast_channel)
         cv2.drawContours(contour_mask, [contour], -1, 255, thickness=cv2.FILLED)
         candidates.append(
             _BoardCandidate(
                 quad=quad,
+                contour=contour,
                 area_ratio=area / image_area,
                 solidity=solidity,
-                contrast=_mask_contrast(channel, contour_mask),
+                contrast=_mask_contrast(contrast_channel, contour_mask),
                 channel=channel_name,
             )
         )
@@ -313,7 +368,11 @@ def _candidates_for_channel(
 
 
 def _extract_quad(contour: np.ndarray, opts: BoardOptions) -> np.ndarray | None:
-    """优先用四边形逼近保留透视，失败时退回最小外接矩形。"""
+    """确定矫正坐标系：优先四边形逼近保留透视，失败时退回最小外接矩形。
+
+    逼近出的四边形必须包住整个凸包，否则会切掉圆角或异形板的边角；
+    这种情况下改用最小外接矩形，它只做旋转矫正但不会丢轮廓。
+    """
 
     hull = cv2.convexHull(contour)
     perimeter = cv2.arcLength(hull, True)
@@ -323,7 +382,11 @@ def _extract_quad(contour: np.ndarray, opts: BoardOptions) -> np.ndarray | None:
     approx = cv2.approxPolyDP(hull, opts.approx_epsilon_ratio * perimeter, True)
     if len(approx) == 4:
         ordered = _order_quad(approx.reshape(4, 2).astype(np.float32))
-        if ordered is not None and _quad_is_valid(ordered):
+        if (
+            ordered is not None
+            and _quad_is_valid(ordered)
+            and _quad_encloses(ordered, hull, opts)
+        ):
             return ordered
 
     rect = cv2.minAreaRect(hull)
@@ -333,6 +396,26 @@ def _extract_quad(contour: np.ndarray, opts: BoardOptions) -> np.ndarray | None:
     if ordered is None or not _quad_is_valid(ordered):
         return None
     return ordered
+
+
+def _quad_encloses(
+    quad: np.ndarray, points: np.ndarray, opts: BoardOptions
+) -> bool:
+    """检查四边形是否包住所有轮廓点，避免矫正时裁掉板角。"""
+
+    side = min(
+        float(np.linalg.norm(quad[1] - quad[0])),
+        float(np.linalg.norm(quad[3] - quad[0])),
+    )
+    tolerance = max(1.0, side * opts.quad_containment_tolerance_ratio)
+    quad32 = quad.reshape(-1, 1, 2).astype(np.float32)
+    for point in points.reshape(-1, 2):
+        distance = cv2.pointPolygonTest(
+            quad32, (float(point[0]), float(point[1])), True
+        )
+        if distance < -tolerance:
+            return False
+    return True
 
 
 def _order_quad(quad: np.ndarray) -> np.ndarray | None:
@@ -433,7 +516,10 @@ def _collect_warnings(
         warnings.append(
             {
                 "code": "board_irregular_shape",
-                "message": f"板面轮廓实心度 {solidity:.2f} 偏低，可能包含缺口或背景。",
+                "message": (
+                    f"板面轮廓实心度 {solidity:.2f} 偏低；异形板属正常，"
+                    "否则请检查分割是否混入了背景。"
+                ),
             }
         )
     if output_scale < 0.99:
@@ -481,16 +567,49 @@ def _resize_for_analysis(image: np.ndarray, max_dimension: int) -> tuple[np.ndar
     return resized, scale
 
 
-def _quad_mask(shape: tuple[int, int], quad: np.ndarray) -> np.ndarray:
+def _scale_contour(
+    contour: np.ndarray,
+    factor: float,
+    shape: tuple[int, int],
+    opts: BoardOptions,
+) -> np.ndarray | None:
+    """把分析分辨率下的轮廓按 ``factor`` 换算坐标，裁剪并简化为多边形。"""
+
+    height, width = shape
+    points = contour.reshape(-1, 2).astype(np.float32) * float(factor)
+    points[:, 0] = np.clip(points[:, 0], 0.0, width - 1.0)
+    points[:, 1] = np.clip(points[:, 1], 0.0, height - 1.0)
+    points = points.reshape(-1, 1, 2)
+
+    perimeter = cv2.arcLength(points, True)
+    if perimeter <= 0:
+        return None
+    approx = cv2.approxPolyDP(
+        points, opts.contour_epsilon_ratio * perimeter, True
+    )
+    polygon = approx.reshape(-1, 2).astype(np.float32)
+    if len(polygon) < 3 or abs(float(cv2.contourArea(polygon))) <= 1.0:
+        return None
+    return polygon
+
+
+def _polygon_mask(shape: tuple[int, int], polygon: np.ndarray) -> np.ndarray:
     mask = np.zeros(shape, dtype=np.uint8)
-    cv2.fillPoly(mask, [np.round(quad).astype(np.int32)], 255)
+    cv2.fillPoly(mask, [np.round(polygon).astype(np.int32)], 255)
     return mask
 
 
-def _quad_bbox(
-    quad: np.ndarray, width: int, height: int
+def _apply_mask(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """按板面掩码压暗板外像素，保留真实轮廓和边缘过渡。"""
+
+    alpha = (mask.astype(np.float32) / 255.0)[:, :, None]
+    return np.clip(image.astype(np.float32) * alpha, 0, 255).astype(np.uint8)
+
+
+def _polygon_bbox(
+    polygon: np.ndarray, width: int, height: int
 ) -> tuple[int, int, int, int]:
-    x, y, w, h = cv2.boundingRect(np.round(quad).astype(np.int32))
+    x, y, w, h = cv2.boundingRect(np.round(polygon).astype(np.int32))
     x = max(0, min(int(x), width - 1))
     y = max(0, min(int(y), height - 1))
     w = max(1, min(int(w), width - x))
@@ -513,15 +632,15 @@ def _quad_angle(quad: np.ndarray) -> float:
 
 
 def _touches_edge(
-    quad: np.ndarray, shape: tuple[int, int], margin_ratio: float
+    polygon: np.ndarray, shape: tuple[int, int], margin_ratio: float
 ) -> bool:
     height, width = shape
     margin = max(2.0, min(height, width) * margin_ratio)
     return bool(
-        np.any(quad[:, 0] <= margin)
-        or np.any(quad[:, 0] >= (width - 1) - margin)
-        or np.any(quad[:, 1] <= margin)
-        or np.any(quad[:, 1] >= (height - 1) - margin)
+        np.any(polygon[:, 0] <= margin)
+        or np.any(polygon[:, 0] >= (width - 1) - margin)
+        or np.any(polygon[:, 1] <= margin)
+        or np.any(polygon[:, 1] >= (height - 1) - margin)
     )
 
 
@@ -543,6 +662,7 @@ def _failure(
         image=None,
         mask=None,
         quad=None,
+        contour=None,
         bbox=None,
         angle=None,
         homography=None,

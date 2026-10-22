@@ -312,7 +312,7 @@ Query：`limit`、`offset`、`status`、`q`。
 ```
 
 - OpenCV 不提供设备友好名称，`name` 为 `null`，不伪造名称。
-- 当前探测 `index=0..3`；真实机器上 index 0 最高 1280×720（疑似电子显微镜），index 1/3 可到 4K。
+- 当前探测 `index=0..3`；设备索引不固定，必须按设备列表和实际首帧判断。本机自测使用的电子显微镜是 `index=1`（`name=null`）。
 - 设备被占用时不出现在新会话可用列表里，打开会返回 `503 camera_unavailable`。
 
 打开会话请求：

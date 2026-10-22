@@ -43,6 +43,106 @@ def make_pcb_canvas(width: int = 900, height: int = 700, seed: int = 7) -> np.nd
     return np.clip(image.astype(np.float32) + texture, 0, 255).astype(np.uint8)
 
 
+def rotate_with_alpha(image: np.ndarray, angle: float) -> tuple[np.ndarray, np.ndarray]:
+    """旋转图像并返回有效区域掩码，用于把 PCB 放到背景上。"""
+
+    height, width = image.shape[:2]
+    center = (width / 2.0 - 0.5, height / 2.0 - 0.5)
+    matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
+    cos, sin = abs(matrix[0, 0]), abs(matrix[0, 1])
+    new_width = int(round(height * sin + width * cos))
+    new_height = int(round(height * cos + width * sin))
+    matrix[0, 2] += new_width / 2.0 - center[0]
+    matrix[1, 2] += new_height / 2.0 - center[1]
+
+    rotated = cv2.warpAffine(
+        image, matrix, (new_width, new_height), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0)
+    )
+    mask = cv2.warpAffine(
+        np.full((height, width), 255, dtype=np.uint8),
+        matrix,
+        (new_width, new_height),
+        flags=cv2.INTER_NEAREST,
+        borderValue=0,
+    )
+    return rotated, mask
+
+
+def make_board_scene(
+    *,
+    board_width: int = 720,
+    board_height: int = 520,
+    canvas_width: int = 1100,
+    canvas_height: int = 900,
+    background: tuple[int, int, int] = (15, 15, 15),
+    angle: float = 0.0,
+    offset: tuple[int, int] = (0, 0),
+    seed: int = 7,
+) -> tuple[np.ndarray, np.ndarray]:
+    """把合成 PCB 放到背景上，返回 (场景图, 板面真值掩码)。"""
+
+    board = make_pcb_canvas(board_width, board_height, seed=seed)
+    if angle:
+        board, board_mask = rotate_with_alpha(board, angle)
+    else:
+        board_mask = np.full(board.shape[:2], 255, dtype=np.uint8)
+
+    canvas = np.full((canvas_height, canvas_width, 3), background, dtype=np.uint8)
+    truth = np.zeros((canvas_height, canvas_width), dtype=np.uint8)
+    x = (canvas_width - board.shape[1]) // 2 + offset[0]
+    y = (canvas_height - board.shape[0]) // 2 + offset[1]
+
+    x0, y0 = max(0, x), max(0, y)
+    x1 = min(canvas_width, x + board.shape[1])
+    y1 = min(canvas_height, y + board.shape[0])
+    if x1 > x0 and y1 > y0:
+        sx0, sy0 = x0 - x, y0 - y
+        sx1, sy1 = sx0 + (x1 - x0), sy0 + (y1 - y0)
+        region = canvas[y0:y1, x0:x1]
+        source = board[sy0:sy1, sx0:sx1]
+        mask = board_mask[sy0:sy1, sx0:sx1] > 0
+        region[mask] = source[mask]
+        truth[y0:y1, x0:x1] = mask.astype(np.uint8) * 255
+    return canvas, truth
+
+
+def make_perspective_board_scene(
+    *,
+    board_width: int = 720,
+    board_height: int = 520,
+    canvas_width: int = 1100,
+    canvas_height: int = 900,
+    background: tuple[int, int, int] = (15, 15, 15),
+    seed: int = 7,
+) -> tuple[np.ndarray, np.ndarray]:
+    """把合成 PCB 透视变形后放到背景上，返回 (场景图, 板面真值掩码)。"""
+
+    board = make_pcb_canvas(board_width, board_height, seed=seed)
+    canvas = np.full((canvas_height, canvas_width, 3), background, dtype=np.uint8)
+    margin_x = (canvas_width - board_width) // 2
+    margin_y = (canvas_height - board_height) // 2
+    source = np.float32(
+        [[0, 0], [board_width - 1, 0], [board_width - 1, board_height - 1], [0, board_height - 1]]
+    )
+    target = np.float32(
+        [
+            [margin_x + 40, margin_y + 20],
+            [margin_x + board_width - 10, margin_y + 60],
+            [margin_x + board_width - 30, margin_y + board_height - 10],
+            [margin_x + 10, margin_y + board_height - 50],
+        ]
+    )
+    homography = cv2.getPerspectiveTransform(source, target)
+    warped = cv2.warpPerspective(board, homography, (canvas_width, canvas_height))
+    mask = cv2.warpPerspective(
+        np.full((board_height, board_width), 255, dtype=np.uint8),
+        homography,
+        (canvas_width, canvas_height),
+    )
+    canvas[mask > 0] = warped[mask > 0]
+    return canvas, mask
+
+
 def make_image(
     *,
     image_format: str = "PNG",

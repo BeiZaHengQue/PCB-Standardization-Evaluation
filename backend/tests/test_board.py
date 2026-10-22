@@ -1,0 +1,238 @@
+from __future__ import annotations
+
+import cv2
+import numpy as np
+import pytest
+
+from backend.tests.helpers import make_board_scene, make_perspective_board_scene
+from backend.vision.board import (
+    CODE_AREA_INVALID,
+    CODE_INVALID_IMAGE,
+    CODE_NOT_FOUND,
+    BoardOptions,
+    extract_board,
+)
+
+
+def mask_iou(actual: np.ndarray, expected: np.ndarray) -> float:
+    actual_mask = actual > 0
+    expected_mask = expected > 0
+    union = np.logical_or(actual_mask, expected_mask).sum()
+    if union == 0:
+        return 0.0
+    return float(np.logical_and(actual_mask, expected_mask).sum() / union)
+
+
+def warning_codes(result) -> set[str]:
+    return {warning["code"] for warning in result.quality.warnings}
+
+
+def test_extracts_upright_board_and_returns_rectified_image() -> None:
+    scene, truth = make_board_scene()
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.image is not None
+    assert result.mask is not None and result.mask.shape == scene.shape[:2]
+    assert result.quad is not None and result.quad.shape == (4, 2)
+    assert result.bbox is not None
+    assert result.homography is not None
+    assert abs(result.quality.angle) <= 1.5
+    assert result.quality.area_ratio == pytest.approx(
+        (720 * 520) / (1100 * 900), abs=0.03
+    )
+    assert mask_iou(result.mask, truth) > 0.95
+    assert result.image.shape[1] == pytest.approx(720, abs=12)
+    assert result.image.shape[0] == pytest.approx(520, abs=12)
+
+
+def test_rectifies_rotated_board() -> None:
+    scene, truth = make_board_scene(angle=12.0)
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.image is not None
+    assert result.mask is not None
+    assert result.quality.angle is not None
+    assert 8.0 <= abs(result.quality.angle) <= 16.0
+    assert mask_iou(result.mask, truth) > 0.92
+
+    short_side, long_side = sorted(result.image.shape[:2])
+    assert short_side == pytest.approx(520, rel=0.06)
+    assert long_side == pytest.approx(720, rel=0.06)
+    assert result.image.mean() > 40.0
+
+
+def test_rectifies_perspective_board() -> None:
+    scene, truth = make_perspective_board_scene()
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.image is not None
+    assert result.mask is not None
+    assert mask_iou(result.mask, truth) > 0.90
+    aspect_ratio = result.image.shape[1] / result.image.shape[0]
+    assert 1.2 <= aspect_ratio <= 1.7
+    assert result.image.mean() > 40.0
+
+
+def test_analysis_downscale_still_outputs_full_resolution() -> None:
+    scene, _ = make_board_scene(
+        board_width=1800,
+        board_height=1300,
+        canvas_width=2400,
+        canvas_height=1800,
+    )
+
+    result = extract_board(scene, BoardOptions(max_working_dimension=600))
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.image is not None
+    short_side, long_side = sorted(result.image.shape[:2])
+    assert short_side == pytest.approx(1300, rel=0.06)
+    assert long_side == pytest.approx(1800, rel=0.06)
+
+
+def test_output_is_capped_by_max_dimension() -> None:
+    scene, _ = make_board_scene(
+        board_width=1800,
+        board_height=1300,
+        canvas_width=2400,
+        canvas_height=1800,
+    )
+
+    result = extract_board(scene, BoardOptions(max_output_dimension=600))
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.image is not None
+    assert max(result.image.shape[:2]) <= 600
+    assert "board_output_downscaled" in warning_codes(result)
+
+
+def test_blank_background_reports_not_found() -> None:
+    scene = np.full((600, 800, 3), (20, 20, 20), dtype=np.uint8)
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is False
+    assert result.quality.failure_code == CODE_NOT_FOUND
+    assert result.image is None
+    assert result.mask is None
+    assert result.quad is None
+
+
+def test_too_small_board_reports_area_invalid() -> None:
+    scene, _ = make_board_scene(
+        board_width=80,
+        board_height=60,
+        canvas_width=1000,
+        canvas_height=800,
+    )
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is False
+    assert result.quality.failure_code == CODE_AREA_INVALID
+    assert result.quality.area_ratio is not None
+    assert result.quality.area_ratio < 0.02
+    assert result.image is None
+
+
+def test_board_touching_edge_emits_warning() -> None:
+    scene, _ = make_board_scene(offset=(-188, 0))
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.quality.touches_edge is True
+    assert "board_touches_edge" in warning_codes(result)
+
+
+def test_low_contrast_emits_warning() -> None:
+    scene, _ = make_board_scene()
+
+    result = extract_board(scene, BoardOptions(min_contrast=300.0))
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.quality.contrast is not None
+    assert result.quality.contrast < 300.0
+    assert "board_low_contrast" in warning_codes(result)
+
+
+def test_accepts_grayscale_scene_and_returns_bgr() -> None:
+    scene, _ = make_board_scene()
+    gray = cv2.cvtColor(scene, cv2.COLOR_BGR2GRAY)
+
+    result = extract_board(gray)
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.image is not None
+    assert result.image.ndim == 3
+    assert result.image.shape[2] == 3
+
+
+@pytest.mark.parametrize(
+    "bad_image",
+    [
+        None,
+        np.zeros((0, 0, 3), dtype=np.uint8),
+        np.zeros((120, 160, 3), dtype=np.float32),
+        np.zeros((120, 160, 2), dtype=np.uint8),
+    ],
+)
+def test_rejects_invalid_image(bad_image: np.ndarray | None) -> None:
+    result = extract_board(bad_image)
+
+    assert result.quality.passed is False
+    assert result.quality.failure_code == CODE_INVALID_IMAGE
+    assert result.image is None
+    assert result.mask is None
+    assert result.quad is None
+
+
+def test_geometry_outputs_are_consistent() -> None:
+    scene, _ = make_board_scene(angle=5.0)
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.quad is not None
+    assert result.mask is not None
+    assert result.bbox is not None
+    assert result.homography is not None
+    assert result.image is not None
+
+    height, width = scene.shape[:2]
+    assert np.all(result.quad[:, 0] >= 0)
+    assert np.all(result.quad[:, 0] <= width - 1)
+    assert np.all(result.quad[:, 1] >= 0)
+    assert np.all(result.quad[:, 1] <= height - 1)
+
+    x, y, box_width, box_height = result.bbox
+    assert 0 <= x < width
+    assert 0 <= y < height
+    assert 0 < box_width <= width - x
+    assert 0 < box_height <= height - y
+    for point_x, point_y in result.quad:
+        assert x - 1 <= point_x <= x + box_width + 1
+        assert y - 1 <= point_y <= y + box_height + 1
+
+    center_x, center_y = result.quad.mean(axis=0)
+    assert result.mask[int(round(center_y)), int(round(center_x))] == 255
+
+    output_height, output_width = result.image.shape[:2]
+    projected = cv2.perspectiveTransform(
+        result.quad.reshape(-1, 1, 2), result.homography
+    ).reshape(-1, 2)
+    expected = np.float32(
+        [
+            [0, 0],
+            [output_width - 1, 0],
+            [output_width - 1, output_height - 1],
+            [0, output_height - 1],
+        ]
+    )
+    assert np.allclose(projected, expected, atol=1.0)

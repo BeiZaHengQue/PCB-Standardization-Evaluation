@@ -1,5 +1,24 @@
 # 开发记录
 
+> 本文件按时间倒序记录。每条记录反映当时状态；当前测试数字、已实现模块和未实现清单
+> 以顶部最新记录、README、TODO 和 API_CONTRACT 为准。
+
+## 2026-10-21：合并板提取模块与文档口径对齐
+
+### 本次完成
+
+- 将 `feature/board-extraction` 合入 `main`；当前 `main` 同时包含 OCR 移除、
+  系统能力自检和 PCB 板提取。
+- 合并后全量测试：`111 passed, 1 warning in 11.93s`。
+- 逐份检查 README、API 口径、主契约、架构、TODO、开发记录和交接说明，
+  统一已实现模块、测试数字与下一步口径。
+
+### 当前边界
+
+- 板提取仍是纯视觉模块，尚未接入 API、任务流或归一化流水线。
+- 根目录未跟踪的 `requirements.txt` 已删除；依赖只以 `backend/requirements.txt` 为准。
+- 合并提交使用 Conventional Commits 的 `feat:` 类型；已有历史提交保持不变。
+
 ## 2026-10-21：系统能力自检与依赖可见性
 
 ### 背景
@@ -40,7 +59,8 @@
 .\.venv\Scripts\python.exe -m pytest backend/tests -q
 ```
 
-结果：`96 passed, 1 warning in 11.29s`。
+结果：当时的能力分支为 `96 passed, 1 warning in 11.29s`；与板提取合并后为
+`111 passed`（见顶部合并记录）。
 
 依赖自检第一次运行就发现 `backend/requirements.txt` 里 `pyqt5_sip==2.18.0`
 写错（PyPI 只有 `12.x`），而实际安装的是 `12.18.0`，这正是新环境安装会失败、
@@ -60,8 +80,80 @@
 - 未在真实相机上调用能力接口，避免占用硬件；相机分支由 FakeCameraBackend 覆盖。
 - 当前 `.venv` 未安装 torch，`runtime` 实际返回 `torch_available=false`；
   CUDA/GPU 分支需在装有 PyTorch 的环境验证。
-- 根目录未跟踪的 `requirements.txt` 与仓库清单版本不同，未纳入版本控制，也未删除；
-  安装仍以 `backend/requirements.txt` 为准。
+- 根目录未跟踪的 `requirements.txt` 已删除；安装以 `backend/requirements.txt` 为准。
+
+## 2026-10-21：PCB 板提取与透视矫正
+
+### 背景
+
+拼接解决“相机拍不全一块板”，但拼接图仍带背景，且板面位置和角度每次手摆都不同。
+下游 `RegionEvaluator` 需要无背景、方向一致的板图，因此新增纯算法模块
+`backend/vision/board.py`，每张图独立提取，不依赖固定坐标或母版。
+
+### 本次完成
+
+- 新增 `backend/vision/board.py`：
+  - `extract_board(image, options)` → `BoardResult`，成功时返回矫正图 +
+    原图坐标 `mask` / `quad` / `bbox` / `angle` + `homography` + 质量指标；
+    失败时不返回半成品图。
+  - 分割优先 HSV 饱和度（阻焊层有颜色，背景通常中性/黑色），失败回退灰度；
+    两种极性都尝试，避免深色板面被 Otsu 判成背景。
+  - 形态学闭/开运算去噪，`RETR_EXTERNAL` 取最大轮廓，凸包实心度作为质量指标。
+  - 四边形优先 `approxPolyDP` 保留透视，失败退回 `minAreaRect`；按
+    左上/右上/右下/左下排序并拒绝重复点。
+  - 轮廓分析在 `max_working_dimension` 副本上完成，四边形换算回原图坐标后
+    再对原图做 `warpPerspective`，输出保留原始细节；尺寸受最大边/像素数限制。
+  - 失败码：`board_invalid_image` / `board_not_found` / `board_area_invalid` /
+    `board_perspective_invalid`。
+  - 告警：`board_touches_edge`、`board_small_in_frame`、`board_low_contrast`、
+    `board_irregular_shape`、`board_output_downscaled`。
+- 新增共享 `backend/vision/image_ops.py::to_bgr`；`stitcher.py` 与 `alignment.py`
+  改为共用，拼接保留“非 uint8 截断转换”，对齐/板提取保持严格校验。
+- 新增测试辅助 `make_board_scene` / `make_perspective_board_scene` /
+  `rotate_with_alpha`，可生成带背景、旋转、透视的合成板面。
+- 新增 `backend/tests/test_board.py`（15 个用例）：直立/旋转/透视矫正、
+  分析缩放后仍输出原分辨率、输出尺寸上限、空背景、过小板面、触边告警、
+  低对比度告警、灰度输入、非法输入、mask/quad/bbox/单应一致性。
+
+### 实际执行的验证
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests/test_board.py -q
+```
+
+结果：`15 passed, 1 warning in 0.88s`。
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests -q
+```
+
+结果：板提取分支当时为 `104 passed, 1 warning in 15.34s`；与能力自检合并后为
+`111 passed`（见顶部合并记录）。
+
+真实拼接图（`data/selftest/`，不提交）验证：
+
+| 文件 | 尺寸 | area | solidity | angle | contrast | 结果 |
+|---|---|---|---|---|---|---|
+| stitched_d3a0c176.jpg | 1665×1592 | 0.851 | 0.967 | -0.26° | 109.9 | 通过 |
+| stitched_d1f26608.jpg | 1649×1590 | 0.858 | 0.967 | -0.34° | 121.2 | 通过 |
+| stitched_d1e73a75.jpg | 862×1059 | 0.844 | 0.988 | 1.21° | 120.8 | 通过 |
+
+三张都走饱和度通道，无告警；矫正图、mask、四边形叠加图保存到
+`data/selftest/board_*`，人工检查板边贴合、无背景残留。
+
+### 未执行/未验证
+
+- 只用了同一块板、同一套光照的三张拼接图；其他板色（黑/蓝/白阻焊）、
+  强反光、浅色背景、板面被裁切时仍需实测复调阈值。
+- 尚未接入归一化流水线或 API/任务流。
+- 未实现用板面 mask 对矫正图二次裁边；当前四边形即板面边界，
+  `minAreaRect` 回退路径可能包含少量背景三角区。
+
+### 下一步
+
+1. 归一化流水线：拼接图 → `extract_board` → `align_to_reference` → 同尺寸图。
+2. 用更多真实板/背景组合复调 `BoardOptions` 与 `AlignOptions`。
+3. 再进入稳定性测试与产品功能。
 
 ## 2026-10-21：统一坐标系——测试图对齐到标准图
 
@@ -113,8 +205,9 @@
 ### 未执行/未验证
 
 - 尚未用真实 PCB 拼接图验证对齐成功率和阈值。
-- PCB 板轮廓提取/旋转矫正模块（`backend/vision/board.py`）尚未实现。
-- 尚未接入 API/任务流，暂不影响现有契约。
+- PCB 板轮廓提取/旋转矫正模块（`backend/vision/board.py`）当时尚未实现
+  （后续已完成，见本文件 2026-10-21 板提取记录）。
+- 对齐模块尚未接入 API/任务流，暂不影响现有契约。
 
 ## 2026-10-21：提高相机预览帧率并暴露实测帧率
 

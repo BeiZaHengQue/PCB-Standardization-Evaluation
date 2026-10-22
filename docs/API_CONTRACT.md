@@ -255,7 +255,8 @@ Query：`limit`、`offset`、`status`、`q`。
 {"data": {"deleted": true, "kit_id": "uuid"}, "request_id": "uuid"}
 ```
 
-删除套件目录、图片文件和文件登记记录。异步任务尚未实现，因此当前没有 `kit_has_running_jobs` 检查。
+删除套件目录、图片文件和文件登记记录。删除时尚未检查运行中的拼接任务，
+因此当前没有 `kit_has_running_jobs` 检查。
 
 ## 5. 标准图上传
 

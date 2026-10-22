@@ -42,7 +42,10 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/storage/kit_store.py` | 套件目录与 JSON 文件唯一入口 |
 | `backend/storage/file_registry.py` | `file_id → 相对路径` 登记表 |
 | `backend/storage/json_store.py` | 进程内锁 + 临时文件 + `os.replace` 原子写 |
+| `backend/vision/image_ops.py` | 图像输入校验与统一 BGR 转换（严格 uint8 / 拼接可转换） |
 | `backend/vision/stitcher.py` | 相邻帧 SIFT/FLANN/RANSAC 配准、单应链、羽化融合、质量门槛与诊断 |
+| `backend/vision/board.py` | PCB 板面分割、最大轮廓、四边形/最小外接矩形、旋转与透视矫正、mask/quad/angle 与告警 |
+| `backend/vision/alignment.py` | SIFT/FLANN/RANSAC 把待测图对齐到标准图坐标系、质量指标与双色叠加图 |
 | `backend/vision/camera.py` | OpenCV 设备探测、MJPG/分辨率/帧率协商与回读、打开/读取/释放、JPEG 编码、预览缩放 |
 | `backend/services/camera_service.py` | 采集会话、后台抓帧线程、单帧保存、预览、关闭与重启恢复 |
 | `backend/storage/camera_store.py` | 会话 JSON、采集帧 JPEG 的原子落盘 |
@@ -166,6 +169,8 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
 
 ## 尚未决策/未实现
 
+- 归一化流水线：拼接图 → `extract_board` → `align_to_reference` → 同尺寸图交给
+  `RegionEvaluator`；板提取与对齐目前仍是纯视觉模块，未接入 API/任务流。
 - BOM 解析与逐位号展开（已确认方向：`R1-R6` 展开为 6 条 Item）。
 - 标注 CRUD、发布接口、标注任务持久化与重启恢复。
 - `GET annotations` 的可选 `image_id` 过滤（已确认方向，需与前端同步）。

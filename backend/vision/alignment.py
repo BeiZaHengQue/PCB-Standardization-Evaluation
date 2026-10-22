@@ -7,6 +7,8 @@ from typing import Any
 import cv2
 import numpy as np
 
+from backend.vision.image_ops import to_bgr
+
 logger = logging.getLogger(__name__)
 
 FailureCode = str
@@ -83,8 +85,8 @@ def align_to_reference(
 
     opts = options or AlignOptions()
 
-    reference_bgr = _as_bgr(reference)
-    moving_bgr = _as_bgr(moving)
+    reference_bgr = to_bgr(reference)
+    moving_bgr = to_bgr(moving)
     for name, image in (("标准图", reference_bgr), ("待测图", moving_bgr)):
         if image is None:
             return _failure(
@@ -194,8 +196,8 @@ def build_overlay(reference: np.ndarray, aligned: np.ndarray) -> np.ndarray:
     标准图映射到蓝色通道、对齐图映射到绿色通道，错位会显示为蓝/绿色边缘。
     """
 
-    reference_bgr = _as_bgr(reference)
-    aligned_bgr = _as_bgr(aligned)
+    reference_bgr = to_bgr(reference)
+    aligned_bgr = to_bgr(aligned)
     if reference_bgr is None or aligned_bgr is None:
         raise ValueError("叠加图需要两张可用的 BGR 图像。")
     if reference_bgr.shape[:2] != aligned_bgr.shape[:2]:
@@ -207,25 +209,6 @@ def build_overlay(reference: np.ndarray, aligned: np.ndarray) -> np.ndarray:
     overlay[:, :, 0] = cv2.cvtColor(reference_bgr, cv2.COLOR_BGR2GRAY)
     overlay[:, :, 1] = cv2.cvtColor(aligned_bgr, cv2.COLOR_BGR2GRAY)
     return overlay
-
-
-def _as_bgr(image: np.ndarray | None) -> np.ndarray | None:
-    """校验并转换成三通道 uint8 BGR；不满足条件时返回 ``None``。"""
-
-    if not isinstance(image, np.ndarray) or image.size == 0:
-        return None
-    if image.dtype != np.uint8:
-        return None
-    if image.ndim == 2:
-        return cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-    if image.ndim != 3:
-        return None
-    channels = image.shape[2]
-    if channels == 3:
-        return image
-    if channels == 4:
-        return cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
-    return None
 
 
 def _resize_for_features(image: np.ndarray, max_dimension: int) -> tuple[np.ndarray, float]:

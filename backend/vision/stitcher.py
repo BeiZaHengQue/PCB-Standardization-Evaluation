@@ -8,6 +8,8 @@ from typing import Any, Sequence
 import cv2
 import numpy as np
 
+from backend.vision.image_ops import to_bgr
+
 logger = logging.getLogger(__name__)
 
 
@@ -133,7 +135,7 @@ def stitch_frames(
     prepared: list[_PreparedFrame] = []
     raw_frames: list[np.ndarray] = []
     for index, frame in enumerate(frames):
-        normalized = _to_bgr(frame)
+        normalized = to_bgr(frame, convert_non_uint8=True)
         if normalized is None:
             return _failure(
                 code="stitching_failed",
@@ -802,7 +804,7 @@ def _frames_diagnostic(
             frame = prepared_frames[item.index]
         else:
             frame = np.full((240, 320, 3), 40, dtype=np.uint8)
-        tile = _resize_height(_to_bgr(frame), 240)
+        tile = _resize_height(to_bgr(frame, convert_non_uint8=True), 240)
         cv2.putText(
             tile,
             f"#{item.index} blur={item.blur_variance:.0f} mean={item.mean_brightness:.0f}",
@@ -851,25 +853,6 @@ def _failure(
         ),
         scale=1.0,
     )
-
-
-def _to_bgr(frame: np.ndarray | None) -> np.ndarray | None:
-    if frame is None:
-        return None
-    array = np.asarray(frame)
-    if array.size == 0:
-        return None
-    if array.dtype != np.uint8:
-        array = np.clip(array, 0, 255).astype(np.uint8)
-    if array.ndim == 2:
-        return cv2.cvtColor(array, cv2.COLOR_GRAY2BGR)
-    if array.ndim != 3:
-        return None
-    if array.shape[2] == 4:
-        return cv2.cvtColor(array, cv2.COLOR_BGRA2BGR)
-    if array.shape[2] == 3:
-        return array
-    return None
 
 
 def _resize_for_features(

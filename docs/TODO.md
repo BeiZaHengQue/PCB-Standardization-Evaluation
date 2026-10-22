@@ -78,8 +78,10 @@
 - [x] 真实显微镜（index 1）验证完成：预览流畅、拼接测试通过（2026-10-21）
 - [x] 特征对齐模块 `backend/vision/alignment.py`：测试图透视变换到标准图坐标系，
       缩放坐标求解后换算回原图，输出质量指标与失败码（全量 89 passed）
-- [ ] PCB 板提取 `backend/vision/board.py`：背景分割、最大轮廓、最小外接矩形/四边形、
-      旋转与透视矫正；输出 mask + bbox/quad + angle，触边/占比/低对比度告警
+- [x] PCB 板提取 `backend/vision/board.py`：饱和度/灰度 Otsu 双通道与双极性候选、
+      最大外轮廓、四边形逼近（退回最小外接矩形）、旋转与透视矫正；输出裁剪图 +
+      原图坐标 mask/quad/bbox/angle，触边/占比/低对比度/实心度/缩放告警；
+      15 个测试，三张真实拼接图验证通过（全量 104 passed）
 - [ ] 归一化流水线：拼接图 → 提取 PCB 板 → 对齐标准图 → 同尺寸图交给 `RegionEvaluator`
 - [ ] 稳定性测试：固定条件下多次重复拍摄，人工审核拼接/提取/对齐结果并记录成功率
 - [ ] 用真实 PCB 多帧验证拼接与对齐阈值，复调 `AlignOptions`/`StitchOptions`

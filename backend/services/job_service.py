@@ -1,55 +1,49 @@
 from __future__ import annotations
 
+import json
 import logging
 import threading
-from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
-import cv2
-import numpy as np
-
 from backend.config.settings import Settings
 from backend.core.errors import (
+    DETECTION_FAILED,
     FILE_NOT_FOUND,
     IMAGE_QUALITY_REJECTED,
     INTERNAL_ERROR,
     JOB_INTERRUPTED,
     JOB_NOT_FOUND,
-    STITCHING_FAILED,
-    STITCHING_INSUFFICIENT_IMAGES,
+    KIT_NOT_READY,
+    PROCESSING_FAILED,
+    REPORT_NOT_FOUND,
     VALIDATION_ERROR,
     AppError,
 )
-from backend.services.camera_service import CameraService
+from backend.services.artifact_service import ArtifactService, ArtifactWriteError
 from backend.services.image_service import AUTO_ANNOTATION_UNAVAILABLE, ImageService
 from backend.services.kit_service import KitService
-from backend.storage.file_registry import FileRegistry
+from backend.services.pipeline_errors import PipelineError
+from backend.services.preparation_service import PreparationService
+from backend.services.processing_pipeline import ProcessingPipeline, ProcessingSource
+from backend.services.report_service import DetectionArtifacts, ReportService
+from backend.services.stitching_service import StitchingService
+from backend.services.template_service import TemplateService
 from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
 from backend.utils.time import now_iso
-from backend.vision.camera import encode_jpeg
-from backend.vision.stitcher import StitchResult, stitch_frames
 
 logger = logging.getLogger(__name__)
 
-_STITCHED_JPEG_QUALITY = 95
+_ALIGNED_JPEG_QUALITY = 95
 _DIAGNOSTIC_JPEG_QUALITY = 90
 
 
-class _JobFailure(Exception):
-    def __init__(
-        self, code: str, message: str, details: dict[str, Any] | None = None
-    ) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.details = details or {}
-
-
 class JobService:
+    """任务生命周期与结果持久化；具体图像流程委托给 ProcessingPipeline。"""
+
     def __init__(
         self,
         settings: Settings,
@@ -57,16 +51,24 @@ class JobService:
         kit_store: KitStore,
         kit_service: KitService,
         image_service: ImageService,
-        camera_service: CameraService,
-        registry: FileRegistry,
+        preparation_service: PreparationService,
+        stitching_service: StitchingService,
+        pipeline: ProcessingPipeline,
+        template_service: TemplateService,
+        report_service: ReportService,
+        artifact_service: ArtifactService,
     ) -> None:
         self.settings = settings
         self.store = store
         self.kit_store = kit_store
         self.kit_service = kit_service
         self.image_service = image_service
-        self.camera_service = camera_service
-        self.registry = registry
+        self.preparation_service = preparation_service
+        self.stitching_service = stitching_service
+        self.pipeline = pipeline
+        self.template_service = template_service
+        self.report_service = report_service
+        self.artifact_service = artifact_service
         self._lock = threading.RLock()
         self._executor = ThreadPoolExecutor(
             max_workers=max(1, settings.job_worker_count),
@@ -77,65 +79,160 @@ class JobService:
     def create_stitching_job(
         self, kit_id: str, capture_ids: list[str], set_as_standard: bool
     ) -> dict[str, Any]:
+        canonical_kit = self.stitching_service.validate_captures(
+            kit_id, capture_ids
+        )
+        created = self._create_job(
+            job_type="stitching",
+            kit_id=canonical_kit,
+            payload={
+                "capture_ids": list(capture_ids),
+                "set_as_standard": bool(set_as_standard),
+            },
+            runner=self._run_stitching,
+        )
+        logger.info(
+            "创建拼接任务 job_id=%s kit_id=%s captures=%s set_as_standard=%s",
+            created["job_id"],
+            canonical_kit,
+            len(capture_ids),
+            set_as_standard,
+        )
+        return created
+
+    def create_processing_job(
+        self,
+        kit_id: str,
+        *,
+        capture_ids: list[str] | None = None,
+        image_id: str | None = None,
+    ) -> dict[str, Any]:
         kit = self.kit_service.get(kit_id)
-        canonical_kit = kit["id"]
+        captures = list(capture_ids or [])
+        if captures:
+            canonical_kit = self.stitching_service.validate_captures(
+                kit["id"], captures
+            )
+        else:
+            canonical_kit = kit["id"]
+            if not image_id:
+                raise AppError(
+                    422, VALIDATION_ERROR, "必须提供采集帧或图片"
+                )
+            canonical_image = self._require_uuid(image_id, "image_id")
+            asset = self.image_service.get_image_asset(canonical_kit, canonical_image)
+            if asset is None:
+                raise AppError(404, FILE_NOT_FOUND, "未找到该套件的图片")
+            self.image_service.resolve_file(canonical_image)
+            image_id = canonical_image
 
-        if len(capture_ids) < 2:
+        created = self._create_job(
+            job_type="processing",
+            kit_id=canonical_kit,
+            payload={"capture_ids": captures, "image_id": image_id},
+            runner=self._run_processing,
+        )
+        logger.info(
+            "创建板面处理任务 job_id=%s kit_id=%s captures=%s image_id=%s",
+            created["job_id"],
+            canonical_kit,
+            len(captures),
+            image_id,
+        )
+        return created
+
+    def create_detection_job(
+        self,
+        kit_id: str,
+        *,
+        image_id: str | None = None,
+        preparation_id: str | None = None,
+        capture_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        kit = self.kit_service.get(kit_id)
+        if not kit.get("standard_template") and not kit.get("standard_image"):
             raise AppError(
-                422,
-                STITCHING_INSUFFICIENT_IMAGES,
-                "至少需要 2 张采集帧才能拼接",
-                details={"provided": len(capture_ids), "minimum": 2},
-            )
-        if len(set(capture_ids)) != len(capture_ids):
-            counts = Counter(capture_ids)
-            duplicates = sorted(
-                capture_id for capture_id, count in counts.items() if count > 1
-            )
-            raise AppError(
-                422,
-                VALIDATION_ERROR,
-                "capture_ids 不能重复",
-                details={"duplicates": duplicates},
+                409,
+                KIT_NOT_READY,
+                "套件尚未设置标准模板或标准图，无法进行检测",
             )
 
-        self.camera_service.resolve_captures(capture_ids)
-        for capture_id in capture_ids:
-            self.image_service.resolve_file(capture_id)
+        captures = list(capture_ids or [])
+        if captures:
+            canonical_kit = self.stitching_service.validate_captures(
+                kit["id"], captures
+            )
+        else:
+            canonical_kit = kit["id"]
+            if preparation_id:
+                preparation_id = self._require_uuid(
+                    preparation_id, "preparation_id"
+                )
+                self.preparation_service.get_record(
+                    canonical_kit, preparation_id
+                )
+            elif image_id:
+                image_id = self._require_uuid(image_id, "image_id")
+                asset = self.image_service.get_image_asset(
+                    canonical_kit, image_id
+                )
+                if asset is None:
+                    raise AppError(404, FILE_NOT_FOUND, "未找到该套件的图片")
+                self.image_service.resolve_file(image_id)
+            else:
+                raise AppError(
+                    422, VALIDATION_ERROR, "必须提供检测图片来源"
+                )
 
+        created = self._create_job(
+            job_type="detection",
+            kit_id=canonical_kit,
+            payload={
+                "image_id": image_id,
+                "preparation_id": preparation_id,
+                "capture_ids": captures,
+            },
+            runner=self._run_detection,
+        )
+        logger.info(
+            "创建检测任务 job_id=%s kit_id=%s source=%s",
+            created["job_id"],
+            canonical_kit,
+            "captures" if captures else ("preparation" if preparation_id else "image"),
+        )
+        return created
+
+    def _create_job(
+        self,
+        *,
+        job_type: str,
+        kit_id: str,
+        payload: dict[str, Any],
+        runner: Callable[[str], None],
+    ) -> dict[str, Any]:
         job_id = str(uuid4())
         timestamp = now_iso()
         job = {
             "id": job_id,
-            "type": "stitching",
+            "type": job_type,
             "status": "queued",
             "progress": 0.0,
             "stage": "queued",
             "message": "任务已排队",
             "result": None,
             "error": None,
-            "kit_id": canonical_kit,
-            "payload": {
-                "capture_ids": list(capture_ids),
-                "set_as_standard": bool(set_as_standard),
-            },
+            "kit_id": kit_id,
+            "payload": payload,
             "created_at": timestamp,
             "updated_at": timestamp,
         }
         self.store.create(job)
         try:
-            self._executor.submit(self._run_stitching, job_id)
+            self._executor.submit(runner, job_id)
         except RuntimeError:
-            logger.exception("提交拼接任务失败 job_id=%s", job_id)
+            logger.exception("提交任务失败 type=%s job_id=%s", job_type, job_id)
             self._fail(job_id, INTERNAL_ERROR, "任务执行器不可用，请重启服务后重试")
             raise AppError(503, INTERNAL_ERROR, "任务执行器不可用")
-        logger.info(
-            "创建拼接任务 job_id=%s kit_id=%s captures=%s set_as_standard=%s",
-            job_id,
-            canonical_kit,
-            len(capture_ids),
-            set_as_standard,
-        )
         return {"job_id": job_id, "status": "queued"}
 
     def get_job(self, job_id: str) -> dict[str, Any]:
@@ -150,6 +247,34 @@ class JobService:
         if job.get("type") != "stitching":
             raise AppError(404, JOB_NOT_FOUND, "未找到该拼接任务")
         return job
+
+    def get_processing_job(self, job_id: str) -> dict[str, Any]:
+        job = self.get_job(job_id)
+        if job.get("type") != "processing":
+            raise AppError(404, JOB_NOT_FOUND, "未找到该板面处理任务")
+        return job
+
+    def get_detection_job(self, job_id: str) -> dict[str, Any]:
+        job = self.get_job(job_id)
+        if job.get("type") != "detection":
+            raise AppError(404, JOB_NOT_FOUND, "未找到该检测任务")
+        return job
+
+    def get_detection_report(self, job_id: str) -> dict[str, Any]:
+        job = self.get_detection_job(job_id)
+        if job.get("status") != "succeeded":
+            raise AppError(
+                409, REPORT_NOT_FOUND, "检测任务尚未成功完成，暂无报告"
+            )
+        report_file_id = (job.get("result") or {}).get("report_file_id")
+        if not report_file_id:
+            raise AppError(404, REPORT_NOT_FOUND, "该检测任务没有报告")
+        _, path = self.image_service.resolve_file(str(report_file_id))
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.exception("读取检测报告失败 job_id=%s", job_id)
+            raise AppError(500, INTERNAL_ERROR, "检测报告读取失败") from exc
 
     def find_succeeded_stitching_for_image(
         self, kit_id: str, image_id: str
@@ -217,6 +342,27 @@ class JobService:
         )
         return {"image": asset, "annotation_job": None, "warnings": warnings}
 
+    def freeze_standard_template(
+        self, kit_id: str, preparation_id: str
+    ) -> dict[str, Any]:
+        template = self.template_service.freeze(kit_id, preparation_id)
+        kit = self.kit_service.get(kit_id)
+        source_image_id = template.get("source_image_id")
+        image = (
+            self.image_service.get_image_asset(kit["id"], str(source_image_id))
+            if source_image_id
+            else None
+        )
+        warnings = []
+        if image is None:
+            warnings.append(
+                {
+                    "code": "standard_source_image_missing",
+                    "message": "标准模板已保存，但来源图片不在套件图片列表中",
+                }
+            )
+        return {"template": template, "image": image, "warnings": warnings}
+
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
@@ -225,7 +371,6 @@ class JobService:
         if job is None:
             logger.error("拼接任务不存在 job_id=%s", job_id)
             return
-
         try:
             self._update(
                 job_id,
@@ -234,63 +379,17 @@ class JobService:
                 stage="loading",
                 message="加载采集帧",
             )
-            capture_ids = list(job["payload"]["capture_ids"])
-            frames: list[np.ndarray] = []
-            for capture_id in capture_ids:
-                try:
-                    _, path = self.image_service.resolve_file(capture_id)
-                except AppError as exc:
-                    raise _JobFailure(
-                        STITCHING_FAILED,
-                        f"采集帧 {capture_id} 已被删除或不可访问",
-                        {"reason": "capture_missing", "capture_id": capture_id},
-                    ) from exc
-                frame = _read_image(path)
-                if frame is None:
-                    raise _JobFailure(
-                        STITCHING_FAILED,
-                        f"无法解码采集帧 {capture_id}",
-                        {"reason": "capture_decode_failed", "capture_id": capture_id},
-                    )
-                frames.append(frame)
-
-            self._update(
-                job_id,
-                progress=0.2,
-                stage="matching",
-                message="正在配准相邻帧",
+            stitched = self.stitching_service.stitch(
+                job["kit_id"],
+                list(job["payload"]["capture_ids"]),
+                progress=self._progress_callback(job_id),
             )
-            result = stitch_frames(frames)
-
-            if not result.quality.passed:
-                diagnostic_url = self._save_diagnostic(job, result)
-                details: dict[str, Any] = {
-                    "reason": result.quality.failure_reason,
-                    "quality": result.quality.to_dict(include_internal=True),
-                }
-                if diagnostic_url:
-                    details["diagnostic_image_url"] = diagnostic_url
-                self._fail(
-                    job_id,
-                    result.quality.failure_code or STITCHING_FAILED,
-                    result.quality.failure_message or "拼接失败",
-                    details,
-                )
-                return
-
-            self._update(
-                job_id,
-                progress=0.9,
-                stage="saving",
-                message="保存拼接结果",
-            )
-            asset, diagnostic_url, warnings = self._save_success(job, result)
-
+            warnings = list(stitched.warnings)
             standard_warning = None
             if job["payload"].get("set_as_standard"):
                 try:
                     kit = self.kit_service.get(job["kit_id"])
-                    self.kit_service.set_standard_image(kit, asset)
+                    self.kit_service.set_standard_image(kit, stitched.asset)
                 except Exception:
                     logger.exception(
                         "拼接成功但设为标准图失败 job_id=%s kit_id=%s",
@@ -303,10 +402,8 @@ class JobService:
                     }
                     warnings.append(standard_warning)
 
-            quality = result.quality.to_dict()
-            quality["warnings"] = list(quality.get("warnings", []))
-            if warnings:
-                quality["warnings"].extend(warnings)
+            quality = dict(stitched.quality)
+            quality["warnings"] = warnings
             message = "拼接完成"
             if standard_warning:
                 message = "拼接完成，但设为标准图失败"
@@ -317,23 +414,16 @@ class JobService:
                 stage="completed",
                 message=message,
                 result={
-                    "image_id": asset["id"],
-                    "width": asset["width"],
-                    "height": asset["height"],
-                    "relative_url": asset["relative_url"],
+                    "image_id": stitched.image_id,
+                    "width": stitched.asset["width"],
+                    "height": stitched.asset["height"],
+                    "relative_url": stitched.relative_url,
                     "quality": quality,
-                    "diagnostic_image_url": diagnostic_url,
+                    "diagnostic_image_url": stitched.diagnostic_url,
                 },
                 error=None,
             )
-            logger.info(
-                "拼接任务完成 job_id=%s image_id=%s size=%sx%s",
-                job_id,
-                asset["id"],
-                asset["width"],
-                asset["height"],
-            )
-        except _JobFailure as exc:
+        except PipelineError as exc:
             self._fail(job_id, exc.code, exc.message, exc.details)
         except AppError as exc:
             self._fail(job_id, exc.code, exc.message, exc.details)
@@ -341,91 +431,211 @@ class JobService:
             logger.exception("拼接任务异常 job_id=%s", job_id)
             self._fail(job_id, INTERNAL_ERROR, "拼接任务异常，请查看服务日志")
 
-    def _save_success(
-        self, job: dict[str, Any], result: StitchResult
-    ) -> tuple[dict[str, Any], str | None, list[dict[str, str]]]:
-        assert result.image is not None
-        kit_id = job["kit_id"]
-        self._require_kit_dir(kit_id)
-        image_id = str(uuid4())
-        timestamp = now_iso()
-        filename = f"{image_id}.jpg"
+    def _run_processing(self, job_id: str) -> None:
+        job = self.store.get(job_id)
+        if job is None:
+            logger.error("板面处理任务不存在 job_id=%s", job_id)
+            return
         try:
-            data = encode_jpeg(result.image, _STITCHED_JPEG_QUALITY)
-        except ValueError as exc:
-            raise _JobFailure(
-                STITCHING_FAILED, "拼接图编码失败", {"reason": "encode_failed"}
-            ) from exc
-
-        self.kit_store.write_image_bytes(kit_id, filename, data)
-        absolute_path = self.kit_store.kit_dir(kit_id) / "images" / filename
-        asset = {
-            "id": image_id,
-            "kind": "standard_stitched",
-            "original_filename": f"stitched_{job['id'][:8]}.jpg",
-            "content_type": "image/jpeg",
-            "width": int(result.image.shape[1]),
-            "height": int(result.image.shape[0]),
-            "relative_url": f"/api/v1/files/{image_id}",
-            "created_at": timestamp,
-        }
-        record = {
-            "file_id": image_id,
-            "kit_id": kit_id,
-            "relative_path": f"kits/{kit_id}/images/{filename}",
-            "content_type": "image/jpeg",
-            "original_filename": asset["original_filename"],
-            "created_at": timestamp,
-        }
-        try:
-            self.registry.register(record)
-            self.kit_store.add_image(kit_id, asset)
-        except Exception:
-            self.registry.remove(image_id)
-            absolute_path.unlink(missing_ok=True)
-            raise
-
-        diagnostic_url = self._save_diagnostic(job, result)
-        return asset, diagnostic_url, []
-
-    def _save_diagnostic(
-        self, job: dict[str, Any], result: StitchResult
-    ) -> str | None:
-        if result.diagnostic_image is None:
-            return None
-        kit_id = job["kit_id"]
-        if not self.kit_store.kit_dir(kit_id).is_dir():
-            logger.warning("套件已删除，跳过拼接诊断图 job_id=%s", job["id"])
-            return None
-        diagnostic_id = str(uuid4())
-        timestamp = now_iso()
-        filename = f"{diagnostic_id}.jpg"
-        absolute_path = self.kit_store.kit_dir(kit_id) / "images" / filename
-        try:
-            data = encode_jpeg(
-                result.diagnostic_image, _DIAGNOSTIC_JPEG_QUALITY
+            self._update(
+                job_id,
+                status="running",
+                progress=0.05,
+                stage="loading",
+                message="加载输入图片",
             )
-            self.kit_store.write_image_bytes(kit_id, filename, data)
-            record = {
-                "file_id": diagnostic_id,
-                "kit_id": kit_id,
-                "relative_path": f"kits/{kit_id}/images/{filename}",
-                "content_type": "image/jpeg",
-                "original_filename": f"stitching_diagnostic_{job['id'][:8]}.jpg",
-                "created_at": timestamp,
+            source = ProcessingSource(
+                capture_ids=tuple(job["payload"].get("capture_ids") or []),
+                image_id=job["payload"].get("image_id"),
+            )
+            outcome = self.pipeline.run_standard(
+                job["kit_id"],
+                source,
+                progress=self._progress_callback(job_id),
+            )
+            preparation = outcome.preparation
+            stitching = outcome.stitched
+            result = {
+                "preparation_id": preparation.id,
+                "source_image_id": outcome.source_image_id,
+                "source_image_url": outcome.source_image.get("relative_url"),
+                "rectified_image_id": preparation.rectified_image_id,
+                "rectified_image_url": preparation.rectified_image_url,
+                "stitched_image_id": (
+                    stitching.image_id if stitching is not None else None
+                ),
+                "stitched_image_url": (
+                    stitching.relative_url if stitching is not None else None
+                ),
+                "diagnostic_image_url": (
+                    stitching.diagnostic_url if stitching is not None else None
+                ),
+                "width": preparation.record.get("width"),
+                "height": preparation.record.get("height"),
+                "board": preparation.board,
+                "quality": {
+                    "passed": True,
+                    "warnings": preparation.warnings,
+                    "board": preparation.board.get("quality"),
+                    "stitching": stitching.quality if stitching is not None else None,
+                },
             }
-            self.registry.register(record)
-            return f"/api/v1/files/{diagnostic_id}"
+            self._update(
+                job_id,
+                status="succeeded",
+                progress=1.0,
+                stage="completed",
+                message="板面处理完成，可确认标准模板",
+                result=result,
+                error=None,
+            )
+        except PipelineError as exc:
+            self._fail(job_id, exc.code, exc.message, exc.details)
+        except AppError as exc:
+            self._fail(job_id, exc.code, exc.message, exc.details)
         except Exception:
-            logger.exception(
-                "保存拼接诊断图失败 job_id=%s kit_id=%s", job["id"], kit_id
+            logger.exception("板面处理任务异常 job_id=%s", job_id)
+            self._fail(job_id, PROCESSING_FAILED, "板面处理任务异常，请查看服务日志")
+
+    def _run_detection(self, job_id: str) -> None:
+        job = self.store.get(job_id)
+        if job is None:
+            logger.error("检测任务不存在 job_id=%s", job_id)
+            return
+        try:
+            self._update(
+                job_id,
+                status="running",
+                progress=0.05,
+                stage="loading",
+                message="准备检测输入",
+            )
+            source = ProcessingSource(
+                capture_ids=tuple(job["payload"].get("capture_ids") or []),
+                image_id=job["payload"].get("image_id"),
+                preparation_id=job["payload"].get("preparation_id"),
+            )
+            outcome = self.pipeline.run_detection(
+                job["kit_id"],
+                source,
+                progress=self._progress_callback(job_id),
+            )
+            detection = outcome.detection
+            self._update(
+                job_id,
+                progress=0.95,
+                stage="saving",
+                message="保存对齐结果",
+            )
+            aligned = self.artifact_service.write_jpeg(
+                job["kit_id"],
+                detection.aligned_image,
+                filename_prefix="detection_aligned",
+                quality=_ALIGNED_JPEG_QUALITY,
             )
             try:
-                self.registry.remove(diagnostic_id)
-            except Exception:
-                logger.exception("清理诊断图登记失败 file_id=%s", diagnostic_id)
-            absolute_path.unlink(missing_ok=True)
-            return None
+                overlay = self.artifact_service.write_jpeg(
+                    job["kit_id"],
+                    detection.overlay_image,
+                    filename_prefix="detection_overlay",
+                    quality=_DIAGNOSTIC_JPEG_QUALITY,
+                )
+            except ArtifactWriteError:
+                logger.exception("保存叠加图失败 job_id=%s", job_id)
+                overlay = None
+
+            artifacts = DetectionArtifacts(
+                aligned_image_id=aligned.file_id,
+                aligned_image_url=aligned.relative_url,
+                overlay_image_id=overlay.file_id if overlay is not None else None,
+                overlay_image_url=overlay.relative_url if overlay is not None else None,
+            )
+            kit = self.kit_service.get(job["kit_id"])
+            report = self.report_service.build_detection_report(
+                job_id=job_id,
+                kit=kit,
+                outcome=outcome,
+                artifacts=artifacts,
+            )
+            saved_report = self.report_service.save_detection_report(
+                job["kit_id"], job_id, report
+            )
+
+            image_id = (
+                outcome.source_image.get("id")
+                if isinstance(outcome.source_image, dict)
+                else outcome.preparation.source_image_id
+            ) or outcome.preparation.id
+            result = {
+                "image_id": str(image_id),
+                "standard_image_id": detection.standard_image_id,
+                "template_id": detection.template.template_id,
+                "preparation_id": outcome.preparation.id,
+                "rectified_image_id": outcome.preparation.rectified_image_id,
+                "rectified_image_url": outcome.preparation.rectified_image_url,
+                "stitched_image_url": (
+                    outcome.stitched.relative_url
+                    if outcome.stitched is not None
+                    else None
+                ),
+                "aligned_image_id": aligned.file_id,
+                "aligned_image_url": aligned.relative_url,
+                "overlay_image_url": artifacts.overlay_image_url,
+                "report_file_id": saved_report.file_id,
+                "report_url": saved_report.relative_url,
+                "width": int(detection.aligned_image.shape[1]),
+                "height": int(detection.aligned_image.shape[0]),
+                "reference_cache_hit": detection.reference_cache_hit,
+                "evaluation": report["evaluation"],
+                "quality": detection.quality,
+            }
+            self._update(
+                job_id,
+                status="succeeded",
+                progress=1.0,
+                stage="completed",
+                message="检测完成；元件检查尚未接入",
+                result=result,
+                error=None,
+            )
+            logger.info(
+                "检测任务完成 job_id=%s image_id=%s template=%s size=%sx%s cache_hit=%s",
+                job_id,
+                image_id,
+                detection.template.template_id,
+                detection.aligned_image.shape[1],
+                detection.aligned_image.shape[0],
+                detection.reference_cache_hit,
+            )
+        except PipelineError as exc:
+            self._fail(job_id, exc.code, exc.message, exc.details)
+        except AppError as exc:
+            self._fail(job_id, exc.code, exc.message, exc.details)
+        except ArtifactWriteError:
+            logger.exception("检测结果保存失败 job_id=%s", job_id)
+            self._fail(
+                job_id,
+                DETECTION_FAILED,
+                "检测结果保存失败",
+                {"reason": "artifact_save_failed"},
+            )
+        except Exception:
+            logger.exception("检测任务异常 job_id=%s", job_id)
+            self._fail(job_id, DETECTION_FAILED, "检测任务异常，请查看服务日志")
+
+    def _progress_callback(
+        self, job_id: str
+    ) -> Callable[[float, str, str], None]:
+        def report(value: float, stage: str, message: str) -> None:
+            self._update(
+                job_id,
+                status="running",
+                progress=max(0.0, min(1.0, value)),
+                stage=stage,
+                message=message,
+            )
+
+        return report
 
     def _update(self, job_id: str, **changes: Any) -> None:
         with self._lock:
@@ -444,7 +654,7 @@ class JobService:
         message: str,
         details: dict[str, Any] | None = None,
     ) -> None:
-        logger.info("拼接任务失败 job_id=%s code=%s message=%s", job_id, code, message)
+        logger.info("任务失败 job_id=%s code=%s message=%s", job_id, code, message)
         self._update(
             job_id,
             status="failed",
@@ -477,13 +687,14 @@ class JobService:
         except (ValueError, TypeError) as exc:
             raise AppError(404, JOB_NOT_FOUND, "未找到该任务") from exc
 
-    def _require_kit_dir(self, kit_id: str) -> None:
-        if not self.kit_store.kit_dir(kit_id).is_dir():
-            raise _JobFailure(
-                STITCHING_FAILED,
-                "套件已删除，拼接结果无法保存",
-                {"reason": "kit_deleted", "kit_id": kit_id},
-            )
+    @staticmethod
+    def _require_uuid(value: str, field: str) -> str:
+        try:
+            return str(UUID(value))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise AppError(
+                422, VALIDATION_ERROR, f"{field} 必须是 UUID"
+            ) from exc
 
     def _reconcile_interrupted_jobs(self) -> None:
         for job in self.store.list_jobs():
@@ -510,14 +721,3 @@ class JobService:
                 logger.exception(
                     "重启后更新遗留任务失败 job_id=%s", job.get("id")
                 )
-
-
-def _read_image(path: Path) -> np.ndarray | None:
-    try:
-        data = np.fromfile(path, dtype=np.uint8)
-    except OSError:
-        logger.exception("读取采集帧失败 path=%s", path)
-        return None
-    if data.size == 0:
-        return None
-    return cv2.imdecode(data, cv2.IMREAD_COLOR)

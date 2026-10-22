@@ -37,8 +37,15 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/api/v1/images.py` | 标准图上传、图片列表、上传限流读取 |
 | `backend/api/v1/files.py` | 按 `file_id` 返回已登记文件 |
 | `backend/services/capabilities_service.py` | 真实环境探测、requirements 版本对照、启动依赖告警 |
-| `backend/services/kit_service.py` | 套件状态、视图组装、发布前检查（只读计算） |
-| `backend/services/image_service.py` | 图片校验、落盘、登记、回滚 |
+| `backend/services/kit_service.py` | 套件状态、视图组装、标准图/标准模板切换、发布前检查（只读计算） |
+| `backend/services/image_service.py` | 图片校验、落盘、登记、回滚、按文件 ID 解码 |
+| `backend/services/artifact_service.py` | 派生图/来源图/JSON 报告统一写盘、登记与回滚 |
+| `backend/services/stitching_service.py` | 采集帧校验、读取、拼接、保存拼接图与诊断图 |
+| `backend/services/preparation_service.py` | 板面提取/矫正、保存矫正图与 `preparations.json` 记录 |
+| `backend/services/template_service.py` | 冻结/读取标准模板，按模板 ID 缓存标准板特征，兼容旧标准图 |
+| `backend/services/detection_service.py` | 已准备待测板对齐到标准模板，输出对齐图/叠加图/质量 |
+| `backend/services/processing_pipeline.py` | 顺序编排拼接、板面准备、检测对齐；只负责进度与失败阶段映射 |
+| `backend/services/report_service.py` | 生成并保存带溯源信息的检测报告 JSON |
 | `backend/storage/kit_store.py` | 套件目录与 JSON 文件唯一入口 |
 | `backend/storage/file_registry.py` | `file_id → 相对路径` 登记表 |
 | `backend/storage/json_store.py` | 进程内锁 + 临时文件 + `os.replace` 原子写 |
@@ -46,15 +53,18 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/vision/stitcher.py` | 相邻帧 SIFT/FLANN/RANSAC 配准、单应链、羽化融合、质量门槛与诊断 |
 | `backend/vision/board.py` | PCB 板面分割、最大轮廓、四边形/最小外接矩形、旋转与透视矫正、mask/quad/angle 与告警 |
 | `backend/vision/alignment.py` | SIFT/FLANN/RANSAC 把待测图对齐到标准图坐标系、质量指标与双色叠加图 |
-| `backend/vision/normalization.py` | 标准图/待测图板提取 + 对齐的组合流水线，按阶段输出失败原因与质量摘要 |
+| `backend/vision/normalization.py` | 标准图/待测图板提取 + 对齐的纯视觉流水线，按阶段输出失败原因与质量摘要；`prepare_reference` 支持复用旧标准图结果 |
 | `backend/vision/camera.py` | OpenCV 设备探测、MJPG/分辨率/帧率协商与回读、打开/读取/释放、JPEG 编码、预览缩放 |
 | `backend/services/camera_service.py` | 采集会话、后台抓帧线程、单帧保存、预览、关闭与重启恢复 |
 | `backend/storage/camera_store.py` | 会话 JSON、采集帧 JPEG 的原子落盘 |
 | `backend/api/v1/camera.py` | 相机设备、会话、拍摄、帧列表、预览、关闭路由 |
-| `backend/services/job_service.py` | 单工作线程任务执行、拼接结果落盘、进度持久化、重启中断恢复 |
+| `backend/services/job_service.py` | 单工作线程任务执行（拼接/板面处理/检测）、输入校验、结果落盘、进度持久化、重启中断恢复 |
+| `backend/services/container.py` | 组合根：按依赖顺序装配存储、基础服务、流水线与任务层 |
 | `backend/storage/job_store.py` | `data/jobs/{job_id}.json` 的原子读写 |
 | `backend/api/v1/jobs.py` | 通用任务查询 |
 | `backend/api/v1/stitching.py` | 创建/查询拼接任务、把拼接图设为标准图 |
+| `backend/api/v1/processing.py` | 创建/查询板面处理任务、冻结标准模板 |
+| `backend/api/v1/detection.py` | 创建/查询检测任务、读取检测报告 |
 
 ## 请求生命周期
 
@@ -65,7 +75,7 @@ vision/     纯图像算法（独立于 Web 与存储）
 5. 业务错误抛 `AppError(status, code, message, details)`；异常处理器输出契约错误结构。
 6. 未预期异常写日志（含堆栈），对外只返回 `internal_error`，不暴露绝对路径或环境变量。
 7. FastAPI lifespan 启动时执行依赖版本自检并记录警告；退出时先关闭任务执行器，再调用 `camera_service.close_all()` 释放所有相机句柄。
-8. 拼接任务由进程内 `ThreadPoolExecutor` 串行执行；HTTP 请求只创建/查询任务，不阻塞等待算法完成。
+8. 拼接、板面处理与检测任务由进程内 `ThreadPoolExecutor` 串行执行；HTTP 请求只创建/查询任务，不阻塞等待算法完成。
 
 ## 存储
 
@@ -73,7 +83,9 @@ vision/     纯图像算法（独立于 Web 与存储）
 data/kits/{kit_id}/kit.json         套件主记录
 data/kits/{kit_id}/images.json      图片资产列表（按上传顺序）
 data/kits/{kit_id}/annotations.json 后续标注切片使用
-data/kits/{kit_id}/images/*.png|jpg 原图，文件名为后端生成的 file_id
+data/kits/{kit_id}/preparations.json 板面处理记录（矫正图、板面几何、质量）
+data/kits/{kit_id}/images/*.png|jpg 原图 + 派生矫正/对齐/叠加图，文件名为后端生成的 file_id
+data/kits/{kit_id}/reports/*.json    检测报告
 data/file_registry.json             file_id → 相对路径/类型/套件
 data/camera/sessions/{session_id}/session.json   会话状态与帧元数据
 data/camera/sessions/{session_id}/captures/*.jpg 相机原始帧（逐帧独立保存）
@@ -89,8 +101,9 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
 ## 套件状态
 
 - 创建：`draft`
-- 上传/更换标准图：`draft` 或 `ready` → `annotating`
-- `ready` 套件更换标准图后必须重新发布，不能继续冒充已验证模板
+- 上传/更换标准图：`draft` 或 `ready` → `annotating`，并清空 `standard_template`
+- 冻结标准模板：`draft` 或 `ready` → `annotating`；模板版本递增
+- `ready` 套件更换标准图/模板后必须重新发布，不能继续冒充已验证模板
 - 发布接口尚未实现；当前没有路径把状态设为 `ready` 或 `archived`
 
 `publish_check` 是详情响应中的只读计算结果，当前规则：
@@ -153,21 +166,37 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
 - 启动时扫描任务目录，把遗留 `queued`/`running` 任务改为 `failed`，错误码 `job_interrupted`，不尝试恢复半成品。
 - 进程退出时 `shutdown(wait=False, cancel_futures=True)`；被取消的排队任务在下次启动时按中断处理。
 
-## 图像归一化流水线
+## 板面处理流水线
 
-- 输入：标准图和待测图（标准图或拼接图），两者都应包含完整 PCB 板及周围背景。
-- 步骤：`extract_board(标准图)` → `extract_board(待测图)` → `align_to_reference(标准板, 待测板)`。
-- 输出：`reference_image`（标准板矫正图）与 `aligned_image`（同高宽的待测板图），
-  可直接交给 `RegionEvaluator`；两张板图都已在各自的板面坐标系中完成旋转/透视矫正。
-- 标准图也必须重新提取。若标准图本身是紧裁板面图、没有背景可分割，流水线以
-  `normalize_reference_board_failed` 失败，而不是跳过提取造成两边坐标系不一致。
-- 失败码按阶段区分：`normalize_reference_board_failed`、
-  `normalize_moving_board_failed`、`normalize_alignment_failed`；`stage` 指明阶段，
-  `cause_code` 保留 `board_*` / `align_*` 原始失败码。
-- 失败时不返回半成品图像，但保留各阶段质量指标与告警；板提取告警附加
-  `stage=reference_board|moving_board`。
-- 当前是纯函数模块，未接入 API/任务流；同一标准图批量检测时会重复提取，
-  接入服务层时应缓存标准板提取结果与特征。
+- 输入二选一：单张套件图片，或至少 2 帧采集帧；多帧先调用 `StitchingService` 拼接。
+- `PreparationService` 只接收图像，调用 `extract_board` 得到矫正板、四边形/外接框、
+  旋转角、单应矩阵和质量；失败时抛 `PreparationError`，由流水线映射阶段码。
+- 矫正图以 JPEG 95 写入套件 `images/` 并登记文件表，但不追加 `images.json`；
+  处理记录写入 `preparations.json`，包含 `preparation_id`、来源、板面几何和选项。
+- 单张输入和多帧输入共用同一条准备路径；拼接产物本身仍会进入套件图片列表。
+- 标准板处理失败码为 `processing_board_failed`，阶段 `preparing`；
+  多帧拼接失败沿用 `stitching_failed`。
+
+## 标准模板与检测
+
+- 冻结模板：`TemplateService.freeze(kit_id, preparation_id)` 读取处理记录，
+  写入 `kit.standard_template`（含 `id`、`version`、来源、矫正图、板面几何、选项），
+  并把 `standard_image` 指向来源图。模板是检测的坐标基准。
+- 检测创建前校验套件有模板或旧标准图，来源三选一：
+  `preparation_id`（复用已准备板）、`image_id`（套件图片）、`capture_ids`（多帧先拼接）。
+- `ProcessingPipeline.run_detection` 只做顺序与阶段映射：
+  加载模板 →（可选拼接）→ 板面准备 → `DetectionService.detect_prepared`。
+  服务之间不互相调用；流水线把板面失败映射为 `normalize_moving_board_failed`，
+  对齐失败映射为 `normalize_alignment_failed`。
+- `TemplateService` 按 `(template_id, AlignOptions)` 缓存模板矫正图与 SIFT 特征，
+  容量来自 `PCB_REFERENCE_CACHE_SIZE`（默认 8）；重新冻结模板会生成新键。
+- 旧套件没有 `standard_template` 时兼容“标准图 + 即时 `prepare_reference`”，
+  返回 `legacy:<标准图ID>` 模板 ID 和 `legacy=true` 报告标记。
+- 成功时保存对齐图（JPEG 95）、叠加图（JPEG 90）与报告 JSON；
+  派生图/报告只登记文件表，不追加 `images.json`。
+- `ReportService` 输出模板版本、阶段质量、产物 URL 和
+  `evaluation.status=not_available`；在标注与元件模型接入前不生成任何元件结论。
+- 检测只做板面处理、配准与报告，不调用 `RegionEvaluator`；消息明确写“元件检查尚未接入”。
 
 ## 旧代码边界
 
@@ -186,13 +215,14 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
 
 ## 尚未决策/未实现
 
-- 归一化流水线已实现为纯视觉模块，但尚未接入检测任务/API；接入时需要缓存
-  标准板提取与特征结果，并把阶段失败码映射为任务错误详情。
+- 检测任务已产出板面处理/配准结果与报告，但尚未调用 `RegionEvaluator`，
+  报告中的 `evaluation` 固定为 `not_available`；批量检测与结果汇总尚未实现。
+- 标注必须绑定标准模板 ID/版本；标注 CRUD 与模板变更后的失效提示尚未实现。
 - BOM 解析与逐位号展开（已确认方向：`R1-R6` 展开为 6 条 Item）。
 - 标注 CRUD、发布接口、标注任务持久化与重启恢复。
 - `GET annotations` 的可选 `image_id` 过滤（已确认方向，需与前端同步）。
 - 自动标注任务在模型未就绪时的 job 状态（当前未创建 job）。
 - 任务取消、优先级、并发数配置；当前只有单工作线程和查询接口。
 - 相机参数锁定（曝光/白平衡/对焦）与设备友好名称。
-- 评估、报告。
+- 元件检测、逐项评估与计分规则。
 - 前端工程与构建产物托管。

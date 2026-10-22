@@ -5,13 +5,21 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import numpy as np
+
 from backend.config.settings import Settings
-from backend.core.errors import FILE_NOT_FOUND, AppError, StorageError
+from backend.core.errors import (
+    FILE_NOT_FOUND,
+    IMAGE_DECODE_FAILED,
+    AppError,
+    StorageError,
+)
 from backend.services.kit_service import KitService
 from backend.storage.file_registry import FileRegistry
 from backend.storage.kit_store import KitStore
 from backend.utils.images import inspect_image, safe_original_filename
 from backend.utils.time import now_iso
+from backend.vision.image_ops import load_bgr_image
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +126,30 @@ class ImageService:
             logger.warning("登记文件不存在 file_id=%s path=%s", file_id, relative_path)
             raise AppError(404, FILE_NOT_FOUND, "未找到该文件")
         return record, path
+
+    def load_image(self, file_id: str) -> np.ndarray:
+        _, path = self.resolve_file(file_id)
+        image = load_bgr_image(path)
+        if image is None:
+            logger.warning("图像解码失败 file_id=%s", file_id)
+            raise AppError(
+                422,
+                IMAGE_DECODE_FAILED,
+                "图片无法解码，可能已损坏",
+                details={"file_id": file_id},
+            )
+        return image
+
+    def get_image_asset(self, kit_id: str, image_id: str) -> dict[str, Any] | None:
+        canonical = self.kit_service.get(kit_id)["id"]
+        return next(
+            (
+                image
+                for image in self.store.list_images(canonical)
+                if image.get("id") == image_id
+            ),
+            None,
+        )
 
     def _rollback_upload(self, kit_id: str, file_id: str, path: Path) -> None:
         for description, action in (

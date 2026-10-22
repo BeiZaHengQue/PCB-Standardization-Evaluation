@@ -40,6 +40,8 @@ class Settings:
     camera_max_preview_width: int = 1920
     camera_read_failure_limit: int = 10
     job_worker_count: int = 1
+    # 标准板提取图与 SIFT 特征的内存缓存条目数；按套件+标准图 ID 分键。
+    reference_cache_size: int = 8
 
     @property
     def kits_dir(self) -> Path:
@@ -77,6 +79,7 @@ def load_settings(
     - PCB_CAMERA_WIDTH / PCB_CAMERA_HEIGHT：未指定分辨率时的请求值
     - PCB_CAMERA_FPS：请求的采集帧率
     - PCB_CAMERA_FOURCC：请求的像素格式（默认 MJPG；设为空字符串则不请求）
+    - PCB_REFERENCE_CACHE_SIZE：标准图结果的内存缓存条目数
     """
 
     resolved_data_dir = data_dir or Path(
@@ -93,6 +96,7 @@ def load_settings(
         camera_default_height=_env_int("PCB_CAMERA_HEIGHT", 720),
         camera_target_fps=_env_int("PCB_CAMERA_FPS", 30),
         camera_preferred_fourcc=os.environ.get("PCB_CAMERA_FOURCC", "MJPG"),
+        reference_cache_size=_env_int("PCB_REFERENCE_CACHE_SIZE", 8),
     )
 
 

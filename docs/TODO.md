@@ -51,6 +51,22 @@
 - [x] 修复 `backend/requirements.txt` 的 `pyqt5_sip==2.18.0` 版本号错误（应为 `12.18.0`）
 - [x] 能力测试 7 个用例
 
+## 已完成（2026-10-22，板面处理与全流程）
+
+- [x] `ArtifactService` 统一派生图/来源图/报告 JSON 的写盘、登记与回滚
+- [x] `StitchingService` 抽出采集帧校验、读取、拼接与结果保存
+- [x] `PreparationService`：单图或多帧输入 → 板面提取/旋转透视矫正 → `preparations.json`
+- [x] `POST/GET /kits/{id}/processing-jobs`、`GET /processing-jobs/{job_id}`
+- [x] `POST /kits/{id}/standard-template`：从处理结果冻结带版本标准模板
+- [x] `TemplateService`：模板读取、`(template_id, AlignOptions)` 特征缓存、旧标准图兼容
+- [x] `DetectionService` + `ProcessingPipeline`：先加载模板，再处理待测板并对齐
+- [x] 检测来源支持 `preparation_id` / `image_id` / `capture_ids` 三选一
+- [x] `ReportService`：输出模板版本、阶段质量、产物与 `evaluation=not_available`
+- [x] `GET /detection-jobs/{job_id}/report`
+- [x] 处理/模板/检测/报告测试；全量 132 passed
+- [x] `tools/detection_selftest.py` 改为“标准板处理 → 冻结模板 → 检测 → 报告”
+- [x] 删除已被新流水线取代的 `NormalizationService`；纯视觉 `vision/normalization.py` 保留
+
 ## P0 剩余（建议顺序）
 
 - [ ] BOM 上传/解析/读取：
@@ -71,7 +87,7 @@
 - [ ] 删除套件时检查运行中任务（`409 kit_has_running_jobs`）
 - [ ] 前端实际联调，确认 CORS、错误码、字段结构
 
-## P1（当前优先级：图像归一化与稳定性）
+## P1（当前优先级：图像处理全流程与稳定性）
 
 - [x] 相机设备枚举与采集会话（真实打开、关闭、错误上报）
 - [x] 实时预览接口 `GET /camera/sessions/{id}/preview`（JPEG 快照，需前端同步）
@@ -92,20 +108,27 @@
 - [x] 归一化流水线 `backend/vision/normalization.py`：标准图/待测图分别提取板面，
       待测板对齐到标准板坐标系；失败时给出阶段（`reference_board` / `moving_board` /
       `alignment`）与底层 `cause_code`，不返回半成品图像；12 个测试（全量 124 passed）
-- [ ] 把归一化接入检测任务：缓存标准板提取/特征结果，避免每张待测图重复计算
+- [x] 把归一化接入检测任务：`POST/GET /kits/{id}/detection-jobs`，标准板矫正图与 SIFT 特征
+      按 `(kit_id, 标准图 ID, NormalizeOptions)` 做进程内 LRU 缓存（`PCB_REFERENCE_CACHE_SIZE`，
+      默认 8），结果返回 `reference_cache_hit`；对齐图与叠加图单独登记，不进入套件图片列表；
+      检测任务测试 4 个用例（含导入副作用回归测试，全量 129 passed）
 - [ ] 用真实标准图/待测图验证“标准图必须带背景”的约束，并确认前端提示文案
 - [ ] 稳定性测试：固定条件下多次重复拍摄，人工审核拼接/提取/对齐结果并记录成功率
 - [ ] 用真实 PCB 多帧验证拼接与对齐阈值，复调 `AlignOptions`/`StitchOptions`
 - [ ] 自适应分辨率：试开候选模式并实测 FPS，优先原生宽高比，输出上限 1920×1080
 - [x] 无前端时的手动拼接自测脚本 `tools/stitching_selftest.py`（真实相机 720p 两张同画面跑通）
+- [x] 无前端时的手动检测自测脚本 `tools/detection_selftest.py`（不需要相机；覆盖处理 → 冻结模板 → 检测 → 报告，两张真实拼接图跑通，1525×1462）
+- [x] 修复仅导入 `backend.main` 就创建容器、改写真实 `logs/` 与 `data/` 的副作用：
+      模块级 `app` 改为 PEP 562 惰性创建；测试运行不再向 `logs/backend.log` 追加日志
 - [x] 拼接任务持久化、查询、进度、失败原因落到 API
 - [x] 把拼接图设为标准图 `POST /kits/{id}/standard-image/from-stitch`
 - [ ] 任务取消接口与并发/优先级配置（当前单工作线程，无取消）
 - [ ] 真实电子显微镜校准：分辨率、视野、重叠比例、曝光/对焦锁定能力
 - [ ] 前端拍摄引导：相邻拍摄方向、重叠提示、补拍循环
 - [ ] 检测器适配器、BOM 关联、候选框人工复核
-- [ ] 评估任务、配准、逐项结果
-- [ ] 报告 JSON/HTML，用户输入转义
+- [ ] 评估任务、逐项结果
+- [x] 报告 JSON（含溯源与阶段质量；元件评估待接入）
+- [x] 决定后端不生成 HTML 报告：只提供结构化 JSON，HTML 由前端渲染；数据与结论仍以后端为准（2026-10-22）
 - [ ] 前端与契约同步（明确放到最后，前端进度暂不同步）：预览接口、
       `camera_session_not_found`/`camera_session_closed`、`camera_capture`/`standard_stitched`
       kind、会话响应新增字段、拼接任务与 from-stitch 结构
@@ -116,7 +139,9 @@
 - [ ] 检测模型选型、权重来源、离线加载
 - [ ] BOM 与候选框关联方法及阈值
 - [ ] 相机分辨率、视野、重叠比例、拼接质量门槛（引擎阈值目前基于合成图，需真实帧复调）
-- [x] PCB 轮廓触边启发式已实现（`board.py` 的 `board_touches_edge`），归一化流水线已带阶段标记聚合，尚未接入 API/任务结果
+- [x] PCB 轮廓触边启发式已实现（`board.py` 的 `board_touches_edge`），归一化流水线已带阶段标记聚合，并随检测任务结果返回
+- [ ] 检测任务已输出板面处理/配准结果与报告，但尚未接入 `RegionEvaluator` 做逐项评估；
+      报告 `evaluation` 固定为 `not_available`，批量检测接口未实现
 - [ ] “拍全 PCB”仍不能仅凭拼接自动保证：当前用质量门槛 + 完整拼接预览 + 人工确认
 - [ ] 是否支持 XLSX（首版仍只做 CSV）
 - [ ] 评分规则（验证前只出状态统计，不出总分）

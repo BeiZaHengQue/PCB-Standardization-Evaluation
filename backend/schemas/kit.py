@@ -97,6 +97,7 @@ class KitSummary(BaseModel):
     description: str
     status: KitStatus
     standard_image: ImageAsset | None
+    standard_template: dict | None = None
     bom: BomSummary | None
     annotation_summary: AnnotationSummary
     created_at: str

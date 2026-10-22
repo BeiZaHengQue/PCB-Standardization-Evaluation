@@ -154,6 +154,14 @@ def make_image(
     return buffer.getvalue()
 
 
+def encode_image(image: np.ndarray, extension: str = ".png") -> bytes:
+    """把 numpy 图像编码成可直接上传的字节串。"""
+
+    ok, buffer = cv2.imencode(extension, image)
+    assert ok, "图像编码失败"
+    return buffer.tobytes()
+
+
 def create_kit(client: TestClient, name: str = "八路抢答器") -> dict:
     response = client.post("/api/v1/kits", json={"name": name, "description": ""})
     assert response.status_code == 201, response.text

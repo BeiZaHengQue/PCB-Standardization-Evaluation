@@ -51,12 +51,30 @@ def create_app(
     return application
 
 
-app = create_app()
+_app: FastAPI | None = None
+
+
+def _get_app() -> FastAPI:
+    global _app
+    if _app is None:
+        _app = create_app()
+    return _app
+
+
+def __getattr__(name: str) -> FastAPI:
+    # PEP 562：只在真正读取 app（uvicorn backend.main:app）时创建容器。
+    # 测试收集仅导入本模块，不应改写真实 logs/ 与 data/（重启恢复会标记任务/会话）。
+    if name == "app":
+        return _get_app()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def run() -> None:
-    settings: Settings = app.state.settings
-    uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")
+    application = _get_app()
+    settings: Settings = application.state.settings
+    uvicorn.run(
+        application, host=settings.host, port=settings.port, log_level="info"
+    )
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import cv2
 import numpy as np
 
@@ -31,3 +33,15 @@ def to_bgr(
     if array.shape[2] == 3:
         return array
     return None
+
+
+def load_bgr_image(path: Path) -> np.ndarray | None:
+    """读取磁盘图片为三通道 BGR；读失败、空文件或解码失败返回 ``None``。"""
+
+    try:
+        data = np.fromfile(path, dtype=np.uint8)
+    except OSError:
+        return None
+    if data.size == 0:
+        return None
+    return cv2.imdecode(data, cv2.IMREAD_COLOR)

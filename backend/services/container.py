@@ -3,11 +3,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from backend.config.settings import Settings
+from backend.services.artifact_service import ArtifactService
 from backend.services.camera_service import CameraService
 from backend.services.capabilities_service import CapabilitiesService
+from backend.services.detection_service import DetectionService
 from backend.services.image_service import ImageService
 from backend.services.job_service import JobService
 from backend.services.kit_service import KitService
+from backend.services.preparation_service import PreparationService
+from backend.services.processing_pipeline import ProcessingPipeline
+from backend.services.report_service import ReportService
+from backend.services.stitching_service import StitchingService
+from backend.services.template_service import TemplateService
 from backend.storage.camera_store import CameraStore
 from backend.storage.file_registry import FileRegistry
 from backend.storage.job_store import JobStore
@@ -22,6 +29,13 @@ class Container:
     kit_store: KitStore
     kit_service: KitService
     image_service: ImageService
+    artifact_service: ArtifactService
+    stitching_service: StitchingService
+    preparation_service: PreparationService
+    template_service: TemplateService
+    detection_service: DetectionService
+    processing_pipeline: ProcessingPipeline
+    report_service: ReportService
     camera_store: CameraStore
     camera_service: CameraService
     capabilities_service: CapabilitiesService
@@ -38,11 +52,43 @@ class Container:
         kit_store = KitStore(settings)
         kit_service = KitService(kit_store, registry)
         image_service = ImageService(settings, kit_store, kit_service, registry)
+        artifact_service = ArtifactService(settings, kit_store, registry)
+
         camera_store = CameraStore(settings)
         camera_service = CameraService(
             settings, registry, camera_store, backend=camera_backend
         )
         capabilities_service = CapabilitiesService(settings, camera_service)
+
+        stitching_service = StitchingService(
+            settings,
+            kit_store,
+            kit_service,
+            image_service,
+            camera_service,
+            artifact_service,
+        )
+        preparation_service = PreparationService(
+            kit_store, image_service, artifact_service
+        )
+        template_service = TemplateService(
+            kit_service,
+            image_service,
+            preparation_service,
+            cache_size=settings.reference_cache_size,
+        )
+        detection_service = DetectionService(
+            kit_service, template_service, preparation_service
+        )
+        processing_pipeline = ProcessingPipeline(
+            kit_service,
+            image_service,
+            stitching_service,
+            preparation_service,
+            detection_service,
+        )
+        report_service = ReportService(settings, artifact_service)
+
         job_store = JobStore(settings)
         job_service = JobService(
             settings,
@@ -50,8 +96,12 @@ class Container:
             kit_store,
             kit_service,
             image_service,
-            camera_service,
-            registry,
+            preparation_service,
+            stitching_service,
+            processing_pipeline,
+            template_service,
+            report_service,
+            artifact_service,
         )
         return cls(
             settings=settings,
@@ -59,6 +109,13 @@ class Container:
             kit_store=kit_store,
             kit_service=kit_service,
             image_service=image_service,
+            artifact_service=artifact_service,
+            stitching_service=stitching_service,
+            preparation_service=preparation_service,
+            template_service=template_service,
+            detection_service=detection_service,
+            processing_pipeline=processing_pipeline,
+            report_service=report_service,
             camera_store=camera_store,
             camera_service=camera_service,
             capabilities_service=capabilities_service,

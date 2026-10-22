@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+from pathlib import Path
 from uuid import UUID
 
 from fastapi.testclient import TestClient
@@ -68,7 +72,34 @@ def test_openapi_only_lists_implemented_endpoints(client: TestClient) -> None:
         "/api/v1/kits/{kit_id}/stitching-jobs",
         "/api/v1/stitching-jobs/{job_id}",
         "/api/v1/kits/{kit_id}/standard-image/from-stitch",
+        "/api/v1/kits/{kit_id}/processing-jobs",
+        "/api/v1/processing-jobs/{job_id}",
+        "/api/v1/kits/{kit_id}/standard-template",
+        "/api/v1/kits/{kit_id}/detection-jobs",
+        "/api/v1/detection-jobs/{job_id}",
+        "/api/v1/detection-jobs/{job_id}/report",
     }
+
+
+def test_importing_main_does_not_touch_runtime_directories(tmp_path) -> None:
+    # 模块级 app 必须惰性创建；仅导入不能被测试收集触发数据/日志目录初始化。
+    env = os.environ.copy()
+    env["PCB_DATA_DIR"] = str(tmp_path / "data")
+    env["PCB_LOGS_DIR"] = str(tmp_path / "logs")
+    project_root = Path(__file__).resolve().parents[2]
+
+    result = subprocess.run(
+        [sys.executable, "-c", "import backend.main"],
+        cwd=project_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "data").exists()
+    assert not (tmp_path / "logs").exists()
 
 
 def test_unexpected_error_hides_exception_details(

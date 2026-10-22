@@ -1,0 +1,316 @@
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator
+from uuid import UUID, uuid4
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.config.settings import Settings
+from backend.main import create_app
+from backend.tests.helpers import (
+    encode_image,
+    make_board_scene,
+    upload_standard_image,
+)
+from backend.tests.test_camera import FakeCameraBackend, make_frame, open_session
+
+
+@pytest.fixture()
+def processing_client(tmp_path) -> Iterator[TestClient]:
+    settings = Settings(
+        project_root=tmp_path,
+        data_dir=tmp_path / "data",
+        logs_dir=tmp_path / "logs",
+        max_upload_bytes=5_000_000,
+        max_image_pixels=2_000_000,
+    )
+    with TestClient(create_app(settings)) as client:
+        yield client
+
+
+def create_kit(client: TestClient, name: str = "全流程测试套件") -> dict:
+    response = client.post("/api/v1/kits", json={"name": name})
+    assert response.status_code == 201, response.text
+    return response.json()["data"]
+
+
+def upload_scene(
+    client: TestClient,
+    kit_id: str,
+    scene: np.ndarray,
+    filename: str,
+) -> dict:
+    return upload_standard_image(
+        client,
+        kit_id,
+        data=encode_image(scene),
+        filename=filename,
+        auto_annotate=False,
+    )
+
+
+def submit_processing_job(
+    client: TestClient, kit_id: str, payload: dict
+) -> dict:
+    response = client.post(
+        f"/api/v1/kits/{kit_id}/processing-jobs", json=payload
+    )
+    assert response.status_code == 202, response.text
+    return response.json()["data"]
+
+
+def wait_for_job(
+    client: TestClient,
+    path: str,
+    job_id: str,
+    timeout: float = 30.0,
+) -> dict:
+    deadline = time.monotonic() + timeout
+    last: dict | None = None
+    while time.monotonic() < deadline:
+        response = client.get(f"{path}/{job_id}")
+        assert response.status_code == 200, response.text
+        last = response.json()["data"]
+        if last["status"] in ("succeeded", "failed", "cancelled"):
+            return last
+        time.sleep(0.05)
+    raise AssertionError(f"等待任务超时: {last}")
+
+
+def freeze_template(
+    client: TestClient, kit_id: str, preparation_id: str
+) -> dict:
+    response = client.post(
+        f"/api/v1/kits/{kit_id}/standard-template",
+        json={"preparation_id": preparation_id},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["data"]
+
+
+def submit_detection_job(
+    client: TestClient, kit_id: str, payload: dict
+) -> dict:
+    response = client.post(
+        f"/api/v1/kits/{kit_id}/detection-jobs", json=payload
+    )
+    assert response.status_code == 202, response.text
+    return response.json()["data"]
+
+
+def test_image_processing_freezes_template_and_runs_detection_report(
+    processing_client: TestClient,
+) -> None:
+    client = processing_client
+    kit = create_kit(client)
+    standard = upload_scene(
+        client, kit["id"], make_board_scene()[0], "standard.png"
+    )
+
+    processing = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+
+    assert processing["type"] == "processing"
+    assert processing["status"] == "succeeded", processing
+    result = processing["result"]
+    assert result["source_image_id"] == standard["image"]["id"]
+    assert result["stitched_image_id"] is None
+    assert result["width"] > 600
+    assert result["height"] > 400
+    assert result["board"]["bbox"]
+    assert result["quality"]["passed"] is True
+    UUID(result["preparation_id"])
+    assert client.get(result["rectified_image_url"]).status_code == 200
+
+    # 派生图不进入套件图片列表。
+    listing = client.get(f"/api/v1/kits/{kit['id']}/images").json()["data"]
+    assert [image["id"] for image in listing] == [standard["image"]["id"]]
+
+    frozen = freeze_template(client, kit["id"], result["preparation_id"])
+    template = frozen["template"]
+    assert template["version"] == 1
+    assert template["preparation_id"] == result["preparation_id"]
+    assert template["source_image_id"] == standard["image"]["id"]
+    assert frozen["image"]["id"] == standard["image"]["id"]
+    assert frozen["warnings"] == []
+
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["status"] == "annotating"
+    assert detail["standard_image"]["id"] == standard["image"]["id"]
+    assert detail["standard_template"]["id"] == template["id"]
+
+    detection = wait_for_job(
+        client,
+        "/api/v1/detection-jobs",
+        submit_detection_job(
+            client,
+            kit["id"],
+            {"preparation_id": result["preparation_id"]},
+        )["job_id"],
+    )
+
+    assert detection["status"] == "succeeded", detection
+    detected = detection["result"]
+    assert detected["template_id"] == template["id"]
+    assert detected["preparation_id"] == result["preparation_id"]
+    assert detected["rectified_image_id"] == result["rectified_image_id"]
+    assert detected["report_file_id"]
+    assert detected["evaluation"]["status"] == "not_available"
+    assert detected["evaluation"]["items"] == []
+    assert detected["quality"]["passed"] is True
+    for warning in detected["quality"]["warnings"]:
+        assert set(warning) >= {"code", "message", "stage"}
+    assert client.get(detected["aligned_image_url"]).status_code == 200
+    assert client.get(detected["report_url"]).status_code == 200
+
+    report_response = client.get(
+        f"/api/v1/detection-jobs/{detection['id']}/report"
+    )
+    assert report_response.status_code == 200, report_response.text
+    report = report_response.json()["data"]["report"]
+    assert report["report_version"] == 1
+    assert report["standard_template"]["template_id"] == template["id"]
+    assert report["detection"]["job_id"] == detection["id"]
+    assert report["evaluation"]["reason"] == "component_inspection_unavailable"
+    assert report["artifacts"]["rectified_image_url"] == result["rectified_image_url"]
+
+    # 同一模板再次检测应复用标准板特征；这里用套件内的标准图作为第二张输入。
+    fresh = wait_for_job(
+        client,
+        "/api/v1/detection-jobs",
+        submit_detection_job(
+            client, kit["id"], {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+    assert fresh["status"] == "succeeded", fresh
+    assert fresh["result"]["reference_cache_hit"] is True
+    assert fresh["result"]["image_id"] == standard["image"]["id"]
+
+
+def test_processing_from_captures_stitches_before_extracting(
+    tmp_path,
+) -> None:
+    camera_backend = FakeCameraBackend(make_frame(width=500, height=400))
+    settings = Settings(
+        project_root=tmp_path,
+        data_dir=tmp_path / "data",
+        logs_dir=tmp_path / "logs",
+        max_upload_bytes=5_000_000,
+        max_image_pixels=2_000_000,
+    )
+    with TestClient(
+        create_app(settings, camera_backend=camera_backend)
+    ) as client:
+        kit = create_kit(client)
+        session_id = open_session(client)["session_id"]
+
+        scene, _ = make_board_scene(
+            board_width=800,
+            board_height=600,
+            canvas_width=1100,
+            canvas_height=900,
+        )
+        tiles = [
+            scene[y : y + 400, x : x + 500].copy()
+            for x, y in ((0, 0), (400, 0), (400, 300), (0, 300))
+        ]
+        capture_ids = []
+        for tile in tiles:
+            camera_backend.camera.set_frame(tile)
+            time.sleep(0.08)
+            response = client.post(
+                f"/api/v1/camera/sessions/{session_id}/captures", json={}
+            )
+            assert response.status_code == 201, response.text
+            capture_ids.append(response.json()["data"]["capture_id"])
+
+        processing = wait_for_job(
+            client,
+            "/api/v1/processing-jobs",
+            submit_processing_job(
+                client, kit["id"], {"capture_ids": capture_ids}
+            )["job_id"],
+        )
+
+        assert processing["status"] == "succeeded", processing
+        result = processing["result"]
+        assert result["stitched_image_id"]
+        assert result["stitched_image_url"]
+        assert client.get(result["stitched_image_url"]).status_code == 200
+
+        listing = client.get(f"/api/v1/kits/{kit['id']}/images").json()["data"]
+        assert [image["kind"] for image in listing] == ["standard_stitched"]
+        assert listing[0]["id"] == result["stitched_image_id"]
+
+        frozen = freeze_template(client, kit["id"], result["preparation_id"])
+        assert frozen["template"]["source_image_id"] == result["stitched_image_id"]
+        assert frozen["image"]["kind"] == "standard_stitched"
+
+
+def test_processing_and_detection_requests_are_validated(
+    processing_client: TestClient,
+) -> None:
+    client = processing_client
+    kit = create_kit(client)
+    standard = upload_scene(client, kit["id"], make_board_scene()[0], "standard.png")
+
+    both = client.post(
+        f"/api/v1/kits/{kit['id']}/processing-jobs",
+        json={
+            "image_id": standard["image"]["id"],
+            "capture_ids": [str(uuid4()), str(uuid4())],
+        },
+    )
+    assert both.status_code == 422
+    assert both.json()["error"]["code"] == "validation_error"
+
+    neither = client.post(
+        f"/api/v1/kits/{kit['id']}/processing-jobs", json={}
+    )
+    assert neither.status_code == 422
+    assert neither.json()["error"]["code"] == "validation_error"
+
+    malformed = client.post(
+        f"/api/v1/kits/{kit['id']}/processing-jobs",
+        json={"image_id": "not-a-uuid"},
+    )
+    assert malformed.status_code == 422
+    assert malformed.json()["error"]["code"] == "validation_error"
+
+    hidden = client.post(
+        f"/api/v1/kits/{kit['id']}/processing-jobs",
+        json={"image_id": str(uuid4())},
+    )
+    assert hidden.status_code == 404
+    assert hidden.json()["error"]["code"] == "file_not_found"
+
+    missing_preparation = client.post(
+        f"/api/v1/kits/{kit['id']}/standard-template",
+        json={"preparation_id": str(uuid4())},
+    )
+    assert missing_preparation.status_code == 404
+    assert missing_preparation.json()["error"]["code"] == "preparation_not_found"
+
+    no_source = client.post(
+        f"/api/v1/kits/{kit['id']}/detection-jobs", json={}
+    )
+    assert no_source.status_code == 422
+    assert no_source.json()["error"]["code"] == "validation_error"
+
+    missing_job = client.get(f"/api/v1/processing-jobs/{uuid4()}")
+    assert missing_job.status_code == 404
+    assert missing_job.json()["error"]["code"] == "job_not_found"
+
+    unknown_report = client.get(
+        f"/api/v1/detection-jobs/{uuid4()}/report"
+    )
+    assert unknown_report.status_code == 404
+    assert unknown_report.json()["error"]["code"] == "job_not_found"

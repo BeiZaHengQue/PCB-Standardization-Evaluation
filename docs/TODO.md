@@ -76,18 +76,26 @@
 - [x] 修复 640×480 采集导致的拼接纵向拉伸：未指定分辨率时默认请求 1280×720，会话记录 `requested_*`/`actual_*`，自测脚本默认 16:9
 - [x] 相机采集请求 MJPG + 30 FPS 并回读 `fps`/`fourcc`；会话返回实测 `read_fps`；自测预览页改为约 15 FPS（全量 78 passed）
 - [x] 真实显微镜（index 1）验证完成：预览流畅、拼接测试通过（2026-10-21）
+- [x] 特征对齐模块 `backend/vision/alignment.py`：测试图透视变换到标准图坐标系，
+      缩放坐标求解后换算回原图，输出质量指标与失败码（全量 89 passed）
+- [ ] PCB 板提取 `backend/vision/board.py`：背景分割、最大轮廓、最小外接矩形/四边形、
+      旋转与透视矫正；输出 mask + bbox/quad + angle，触边/占比/低对比度告警
+- [ ] 归一化流水线：拼接图 → 提取 PCB 板 → 对齐标准图 → 同尺寸图交给 `RegionEvaluator`
+- [ ] 稳定性测试：固定条件下多次重复拍摄，人工审核拼接/提取/对齐结果并记录成功率
+- [ ] 用真实 PCB 多帧验证拼接与对齐阈值，复调 `AlignOptions`/`StitchOptions`
 - [ ] 自适应分辨率：试开候选模式并实测 FPS，优先原生宽高比，输出上限 1920×1080
 - [x] 无前端时的手动拼接自测脚本 `tools/stitching_selftest.py`（真实相机 720p 两张同画面跑通）
 - [x] 拼接任务持久化、查询、进度、失败原因落到 API
 - [x] 把拼接图设为标准图 `POST /kits/{id}/standard-image/from-stitch`
-- [ ] 前端同步：预览接口、`camera_session_not_found`/`camera_session_closed`、`camera_capture`/`standard_stitched` kind、会话响应新增字段、拼接任务与 from-stitch 结构
 - [ ] 任务取消接口与并发/优先级配置（当前单工作线程，无取消）
 - [ ] 真实电子显微镜校准：分辨率、视野、重叠比例、曝光/对焦锁定能力
 - [ ] 前端拍摄引导：相邻拍摄方向、重叠提示、补拍循环
-- [ ] 用真实 PCB 多帧验证拼接成功率，复调阈值
 - [ ] 检测器适配器、BOM 关联、候选框人工复核
 - [ ] 评估任务、配准、逐项结果
 - [ ] 报告 JSON/HTML，用户输入转义
+- [ ] 前端与契约同步（明确放到最后，前端进度暂不同步）：预览接口、
+      `camera_session_not_found`/`camera_session_closed`、`camera_capture`/`standard_stitched`
+      kind、会话响应新增字段、拼接任务与 from-stitch 结构
 
 ## 待实测/决策
 

@@ -1,5 +1,58 @@
 # 开发记录
 
+## 2026-10-21：统一坐标系——测试图对齐到标准图
+
+### 背景与方案修正
+
+产品流程是：标准图建套件 → 选择套件 → 上传待测图 → 与标准图对比 → 输出结果。
+拼接只解决“相机拍不全一块板”的问题；拼出完整板图后，待测板由人工摆放，
+位置和角度都不固定，因此不能依赖固定坐标或母版标定。
+
+正确做法是每张图独立处理：拼接 → 提取 PCB 板并去除背景 → 旋转/透视矫正 →
+用特征匹配求单应矩阵，把待测图变换到标准图坐标系。这样后续
+`RegionEvaluator` 始终在同尺寸、同坐标系的图像上比较，标准图与待测图的
+坐标误差不会直接影响检测。旧代码 `backend/core/cv_align.py` 的
+`PCBAligner.align_image` 正是这一步，但它依赖 `PathManager` 读写路径、
+没有质量指标，且缩放后的待测图直接按标准图尺寸输出会损失细节。
+
+### 本次完成
+
+- 新增 `backend/vision/alignment.py`（纯算法、无 IO）：
+  - `align_to_reference(reference, moving, options)` → `AlignResult`
+  - 特征在缩放到 `max_working_dimension` 的副本上提取，单应矩阵换算回原图
+    分辨率后再 `warpPerspective`，输出与标准图同高宽且保留原图细节。
+  - CLAHE + 亮度归一化减轻两次拍摄的曝光差异；FLANN + Lowe ratio + RANSAC。
+  - 质量指标：`matches`、`inliers`、`inlier_ratio`、`reprojection_error`、
+    `overlap_ratio`；失败码 `align_invalid_image` / `align_insufficient_features` /
+    `align_too_few_matches` / `align_homography_failed` / `align_unstable_matches` /
+    `align_no_overlap`，失败时不返回半成品图。
+  - `build_overlay()` 生成蓝/绿双色叠加图，供人工核对对齐效果。
+  - 防御性校验：空图、非 uint8、通道数不支持、`knnMatch` 异常、单应矩阵非有限值。
+- `make_pcb_canvas` 上移到 `backend/tests/helpers.py`，拼接与对齐测试共用。
+- 新增 `backend/tests/test_alignment.py`（11 个用例）：旋转/缩放/平移后可对齐、
+  低分辨率特征求解仍输出原分辨率、平坦图特征不足、阈值不可达时匹配不足、
+  非法输入、灰度输入、叠加图通道与尺寸校验。
+
+### 实际执行的验证
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests/test_alignment.py -q
+```
+
+结果：`11 passed, 1 warning in 1.80s`。
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests -q
+```
+
+结果：`89 passed, 1 warning in 12.00s`。
+
+### 未执行/未验证
+
+- 尚未用真实 PCB 拼接图验证对齐成功率和阈值。
+- PCB 板轮廓提取/旋转矫正模块（`backend/vision/board.py`）尚未实现。
+- 尚未接入 API/任务流，暂不影响现有契约。
+
 ## 2026-10-21：提高相机预览帧率并暴露实测帧率
 
 ### 问题

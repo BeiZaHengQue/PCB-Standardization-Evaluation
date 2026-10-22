@@ -50,8 +50,8 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/storage/file_registry.py` | `file_id → 相对路径` 登记表 |
 | `backend/storage/json_store.py` | 进程内锁 + 临时文件 + `os.replace` 原子写 |
 | `backend/vision/image_ops.py` | 图像输入校验与统一 BGR 转换（严格 uint8 / 拼接可转换） |
-| `backend/vision/stitcher.py` | 相邻帧 SIFT/FLANN/RANSAC 配准、单应链、羽化融合、质量门槛与诊断 |
-| `backend/vision/board.py` | PCB 板面分割、最大轮廓、四边形/最小外接矩形、旋转与透视矫正、mask/quad/angle 与告警 |
+| `backend/vision/stitcher.py` | 相邻帧 SIFT/FLANN/RANSAC 配准、单应链、按帧选区合成、质量门槛与诊断 |
+| `backend/vision/board.py` | PCB 板面分割（饱和度/灰度/联合掩码）、最大轮廓、真实外轮廓与四边形矫正坐标系、按轮廓压暗板外像素、mask/contour/quad/angle 与告警 |
 | `backend/vision/alignment.py` | SIFT/FLANN/RANSAC 把待测图对齐到标准图坐标系、质量指标与双色叠加图 |
 | `backend/vision/normalization.py` | 标准图/待测图板提取 + 对齐的纯视觉流水线，按阶段输出失败原因与质量摘要；`prepare_reference` 支持复用旧标准图结果 |
 | `backend/vision/camera.py` | OpenCV 设备探测、MJPG/分辨率/帧率协商与回读、打开/读取/释放、JPEG 编码、预览缩放 |
@@ -80,18 +80,32 @@ vision/     纯图像算法（独立于 Web 与存储）
 ## 存储
 
 ```text
-data/kits/{kit_id}/kit.json         套件主记录
-data/kits/{kit_id}/images.json      图片资产列表（按上传顺序）
-data/kits/{kit_id}/annotations.json 后续标注切片使用
+data/kits/{kit_id}/kit.json          套件主记录
+data/kits/{kit_id}/images.json       图片资产列表（按上传顺序）
+data/kits/{kit_id}/annotations.json  后续标注切片使用
 data/kits/{kit_id}/preparations.json 板面处理记录（矫正图、板面几何、质量）
-data/kits/{kit_id}/images/*.png|jpg 原图 + 派生矫正/对齐/叠加图，文件名为后端生成的 file_id
-data/kits/{kit_id}/reports/*.json    检测报告
-data/file_registry.json             file_id → 相对路径/类型/套件
-data/camera/sessions/{session_id}/session.json   会话状态与帧元数据
-data/camera/sessions/{session_id}/captures/*.jpg 相机原始帧（逐帧独立保存）
-data/jobs/{job_id}.json                          任务状态、进度、结果/错误
+data/kits/{kit_id}/standard/uploads/ 上传的标准原图（upload_{时间}_{短ID}.png|jpg）
+data/kits/{kit_id}/standard/runs/{时间}_{任务短ID}/   标准侧任务产物
+    stitched/    拼接图、拼接质量 JSON、失败诊断图
+    processed/   矫正后的标准板面
+    run.json     该任务的输入、状态与结果摘要
+data/kits/{kit_id}/detection/runs/{时间}_{任务短ID}/  检测侧任务产物
+    stitched/    待测拼接图与拼接质量 JSON
+    processed/   待测矫正板、对齐图、叠加图
+    report/      检测报告 JSON
+    run.json     该任务的输入、状态与结果摘要
+data/kits/{kit_id}/images/           旧版平铺目录，仅历史数据仍在此
+data/file_registry.json              file_id → 相对路径/类型/套件
+data/camera/sessions/{时间}_{会话短ID}/session.json  会话状态与帧元数据
+data/camera/sessions/{时间}_{会话短ID}/frames/{序号}_{采集短ID}.jpg 相机原始帧（逐帧独立保存）
+data/jobs/{job_id}.json              任务状态、进度、结果/错误
 ```
 
+- 每次任务产出一个独立目录：`{标准|待测}/runs/{时间}_{任务短ID}/`，时间前缀保证按时间排序，
+  短 ID 对应 `data/jobs/{job_id}.json`，人工浏览时无需再对照 UUID。
+- 旧版目录（`kits/{kit}/images/*`、`camera/sessions/{session_id}/captures/*`）仍可读取；
+  文件实际位置以 `file_registry` 的 `relative_path` 为准，因此目录调整不影响既有数据。
+- `run.json` 只供人工排查，不登记 `file_registry`，也不通过 API 暴露；写失败只记日志，不影响任务结果。
 - `kit_id` 必须是 UUID，解析后再拼接路径，防止目录穿越。
 - `file_registry.json` 只保存相对 `data/` 的路径；访问时 `resolve()` 并校验仍在 `data/` 内。
 - JSON 写入使用同目录临时文件 + `os.replace`，避免读到半截文件。
@@ -119,7 +133,7 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
 1. 分块读取，超过 `Settings.max_upload_bytes`（默认 20 MB）立即返回 413。
 2. Pillow 打开并检查实际格式；只接受 JPEG/PNG，扩展名和声明的 Content-Type 不作为最终依据。
 3. 检查 `width * height <= Settings.max_image_pixels`（默认 8000 万），再完整 `load()` 一次以发现截断文件。
-4. 后端生成 `file_id`，以 `{file_id}.png|.jpg` 落盘。
+4. 后端生成 `file_id`，以 `standard/uploads/upload_{时间}_{file_id 前 8 位}.png|.jpg` 落盘。
 5. 写文件登记表、追加 `images.json`、更新套件 `standard_image`。
 6. `auto_annotate=true` 时当前只返回 `auto_annotation_unavailable` 警告；不创建假任务、不生成假框。
 
@@ -133,7 +147,7 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
 - 回读驱动报告的 `fps` 和 `fourcc` 写入会话元数据；抓帧线程累计读取帧数，会话查询时按启动以来的平均值计算 `read_fps`，用于区分相机采集瓶颈和预览页轮询瓶颈。
 - 设备枚举只探测设备能否出帧，不改动采集模式，避免干扰正在使用的设备。
 - 同设备只允许一个会话；被占用同样返回 `503 camera_unavailable`。
-- 拍摄：复制最新帧 → JPEG 编码 → 写 `captures/{capture_id}.jpg` → 登记 `file_registry` → 追加 `session.json`；任一步失败按逆序清理。
+- 拍摄：复制最新帧 → JPEG 编码 → 写 `frames/{序号:03d}_{采集短ID}.jpg` → 登记 `file_registry` → 追加 `session.json`；任一步失败按逆序清理。
 - 单帧删除：删除 `session.json` 中的元数据、`file_registry` 登记和 JPEG 文件；剩余帧 `sequence` 重排为连续编号。打开中或已关闭的会话都允许。
 - 拍摄、删除、关闭修改 `session.json` 时共用按会话 ID 哈希分片的记录锁，避免并发覆盖；分片锁数量固定，不随会话数增长。
 - 预览：原契约没有预览接口，当前补充 `GET .../preview`，返回原始 JPEG，前端轮询。
@@ -145,11 +159,17 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
 
 - 输入是按拍摄顺序排列的图像列表；仅配准相邻帧，因此调用方必须保证相邻拍摄在空间上连续且有重叠。
 - 每帧 SIFT 特征只提取一次并缓存，相邻帧复用；N 帧最多提取 N 次，而不是 2(N-1) 次。
-- 每对相邻帧：SIFT 特征 → FLANN + Lowe ratio → RANSAC 单应 → 内点/几何/重叠率/重投影校验。
+- 每对相邻帧：SIFT 特征 → FLANN + Lowe ratio → RANSAC 单应 → 内点/几何/重叠率/纹理相关性/重投影校验。
+- 稳定匹配下限与内点下限分开（`min_matches` / `min_inliers`）；低纹理板内点比例低但几何
+  与重叠区相关性成立时仍接受，避免重复纹理板被误杀。
 - 单应矩阵按特征缩放尺度换算回原始分辨率，再按 `C_i = C_{i-1} @ H_i` 累积到第一帧。
-- 曝光差异在实际重叠区域比较；避免把“两帧拍到不同内容”误判为曝光不一致。
+- 曝光差异和零均值归一化互相关在同一遍重叠区 warp 中计算；相关性用于识别错误配准，
+  曝光差用于提示固定曝光，避免把“两帧拍到不同内容”误判为曝光不一致。
 - 输出画布受 `max_output_dimension` 与 `max_output_pixels` 限制，超出时整体缩放并给出 warning。
-- 融合使用距离变换羽化权重，不生成假质量分；`score` 为 `null`。
+- 合成时每个像素只取距离自身画面边界最远的一帧（距离变换权重最大者），不做全重叠区
+  加权平均，避免单应残差把同一区域拍两次的内容叠成重影；仅在两帧权重相差不超过
+  `_SEAM_BLEND_BAND`（归一化权重 0.02，约数像素宽）的接缝带内做线性过渡，消除硬切口。
+  不生成假质量分；`score` 为 `null`。
 - 任一对相邻帧失败则整体失败，保留诊断图、匹配数、内点数、重叠率、重投影误差和明确失败原因。
 
 ## 拼接任务
@@ -159,7 +179,8 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
 - 执行时重新解析每个采集帧；若帧在任务排队后被删除，任务以 `stitching_failed`、`details.reason=capture_missing` 失败。
 - 任务状态：`queued` → `running` → `succeeded` / `failed`；`stage` 依次为 `queued`、`loading`、`matching`、`saving`、`completed`/`failed`。
 - 进度和阶段在任务线程内写回 JSON；同一任务的更新由服务级锁串行化，读取方轮询接口看到的是最近一次持久化状态。
-- 成功：写拼接 JPEG（质量 95）到套件图片目录、登记文件、追加 `images.json`（`kind=standard_stitched`），可选切换标准图；诊断图单独登记，不进入 `images.json`。
+- 成功：写拼接 JPEG（质量 95）到本次任务的 `standard/runs/{运行目录}/stitched/`、登记文件、追加 `images.json`（`kind=standard_stitched`），可选切换标准图；诊断图单独登记，不进入 `images.json`。
+- 每个任务目录同时写 `run.json`（输入、状态、结果摘要），任务结束或失败时更新；不进入文件登记表。
 - `set_as_standard=true` 时，若拼接成功但切换标准图失败，任务仍记为 `succeeded` 并在 `quality.warnings` 附加 `set_standard_failed`，避免丢失已生成的拼接图。
 - 失败：`error` 写入稳定错误码、中文消息、`details.reason`、完整质量指标和诊断图 URL；不生成拼接图资产。
 - `from-stitch` 会核对“该图片属于本套件且来自成功拼接任务”，通过后才切换标准图；任意其他图片返回 `422 image_quality_rejected`。
@@ -169,9 +190,11 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
 ## 板面处理流水线
 
 - 输入二选一：单张套件图片，或至少 2 帧采集帧；多帧先调用 `StitchingService` 拼接。
-- `PreparationService` 只接收图像，调用 `extract_board` 得到矫正板、四边形/外接框、
-  旋转角、单应矩阵和质量；失败时抛 `PreparationError`，由流水线映射阶段码。
-- 矫正图以 JPEG 95 写入套件 `images/` 并登记文件表，但不追加 `images.json`；
+- `PreparationService` 只接收图像，调用 `extract_board` 得到矫正板、真实外轮廓、
+  四边形/外接框、旋转角、单应矩阵和质量；失败时抛 `PreparationError`，由流水线映射阶段码。
+- 矫正图按真实外轮廓压暗板外像素（缺口、圆角、异形边都保留），`quad` 只用于
+  确定旋转/透视坐标系；`mask` 按外轮廓填充，`contour` 随 `preparations.json` 持久化。
+- 矫正图以 JPEG 95 写入本次任务的 `runs/{运行目录}/processed/` 并登记文件表，但不追加 `images.json`；
   处理记录写入 `preparations.json`，包含 `preparation_id`、来源、板面几何和选项。
 - 单张输入和多帧输入共用同一条准备路径；拼接产物本身仍会进入套件图片列表。
 - 标准板处理失败码为 `processing_board_failed`，阶段 `preparing`；
@@ -192,8 +215,8 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
   容量来自 `PCB_REFERENCE_CACHE_SIZE`（默认 8）；重新冻结模板会生成新键。
 - 旧套件没有 `standard_template` 时兼容“标准图 + 即时 `prepare_reference`”，
   返回 `legacy:<标准图ID>` 模板 ID 和 `legacy=true` 报告标记。
-- 成功时保存对齐图（JPEG 95）、叠加图（JPEG 90）与报告 JSON；
-  派生图/报告只登记文件表，不追加 `images.json`。
+- 成功时保存对齐图（JPEG 95）、叠加图（JPEG 90）到 `detection/runs/{运行目录}/processed/`，
+  报告 JSON 写入同一任务的 `report/`；派生图/报告只登记文件表，不追加 `images.json`。
 - `ReportService` 输出模板版本、阶段质量、产物 URL 和
   `evaluation.status=not_available`；在标注与元件模型接入前不生成任何元件结论。
 - 检测只做板面处理、配准与报告，不调用 `RegionEvaluator`；消息明确写“元件检查尚未接入”。

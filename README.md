@@ -15,7 +15,7 @@
 - 套件图片列表、已登记文件访问
 - 本地 JSON + 目录持久化，重启后数据仍在
 - 相机设备枚举、采集会话、JPEG 快照预览、逐帧保存、单帧删除与关闭释放
-- 离线图像拼接引擎（SIFT/FLANN/RANSAC、顺序单应链、羽化融合、质量门槛、失败诊断）
+- 离线图像拼接引擎（SIFT/FLANN/RANSAC、顺序单应链、按帧选区合成、质量门槛、失败诊断）
 - 异步拼接任务：持久化、进度查询、重启中断恢复、失败原因与诊断图
 - 把成功拼接结果设为套件标准图
 - 系统能力与依赖自检（真实探测 Python/PyTorch/CUDA、相机、SIFT、模型权重）
@@ -25,7 +25,7 @@
 - 标准模板冻结：从板面准备结果生成带版本的模板，检测只消费已冻结模板
 - 异步检测任务：加载标准模板 → 处理待测板 → 对齐，输出对齐图、叠加图与 JSON 报告
 - 检测报告：记录来源、模板版本、各阶段质量和产物；元件评估明确标记为未接入
-- pytest 自动化测试（132 个用例）
+- pytest 自动化测试（139 个用例）
 
 **未实现**：BOM 解析、标注 CRUD、发布接口、自动标注、元件检测与逐项评估。接口契约中的其余部分见 `docs/TODO.md`。
 
@@ -192,10 +192,13 @@ DELETE /api/v1/camera/sessions/{session_id}/captures/{capture_id}
 `backend/vision/stitcher.py` 是纯函数模块，不依赖 FastAPI 或存储：
 
 - 输入：按拍摄顺序排列的 BGR/灰度图，相邻帧需要有重叠。
-- 输出：拼接图、诊断图、每帧清晰度/亮度、每对匹配的内点数/重叠率/重投影误差。
-- 失败时返回明确原因：`blur`、`exposure_mismatch`、`feature_insufficient`、`overlap_insufficient`、`geometry_inconsistent`、`homography_failed`、`output_too_large`。
+- 输出：拼接图、诊断图、每帧清晰度/亮度、每对匹配的内点数/内点比例/重叠率/重叠区纹理相关性/重投影误差。
+- 匹配门槛：稳定匹配 ≥20、内点 ≥12 且内点比例 ≥20%；重叠率 ≥15%；重叠区纹理相关性 ≥0.30；重投影误差 ≤4px。
+  相关性用于低纹理板：重复焊盘会让内点比例天然偏低，只要配准后的重叠区域结构一致，就仍然接受。
+- 失败时返回明确原因：`blur`、`exposure_mismatch`、`feature_insufficient`、`overlap_insufficient`、`overlap_mismatch`、`geometry_inconsistent`、`homography_failed`、`output_too_large`。
 - 质量分 `score` 固定为 `null`：当前没有经过验证的客观评分方法，不编造分数。
-- 测试使用合成 PCB 重叠切片；真实 PCB 多帧仍待实测复调阈值。
+- 已用 2026-10-22 的 8 组真实采集会话复调：6 组通过；剩余 2 组为拍摄本身缺少重叠
+  （相邻帧重叠约 5%，或前后拍到板子不同面），不是阈值问题。
 
 ### 拼接任务接口
 
@@ -213,6 +216,12 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 - 轮询 `GET /api/v1/stitching-jobs/{job_id}`，状态为 `queued`、`running`、`succeeded`、`failed`、`cancelled`。当前没有取消接口，不会产生 `cancelled`。
 - 失败时 `error.code` 为 `stitching_failed`，`error.details.reason` 给出具体原因，`error.details.quality` 给出数值指标，失败诊断图 URL 在 `error.details.diagnostic_image_url`。
 - 成功时 `result` 包含 `image_id`、尺寸、`relative_url`、质量摘要和诊断图 URL；拼接图会追加到套件图片列表，`kind=standard_stitched`。
+- 无论成功还是失败，逐帧/逐对指标都会写成质量 JSON：
+  `data/kits/{kit_id}/standard/runs/{时间}_{任务短ID}/stitched/stitching_quality_*.json`，
+  接口通过 `result.quality_report_url`（成功）或 `error.details.quality_report_url`（失败）返回。
+  内容包括 `capture_ids`、本次生效的 `options`、每帧清晰度/亮度，以及每对的
+  `matches`、`inliers`、`inlier_ratio`、`overlap_ratio`、`overlap_correlation`、`reprojection_error`，
+  可直接用于记录成功率和复调阈值。该 JSON 不进入套件图片列表。
 - `from-stitch` 只接受“本套件中已成功的拼接任务产出的图片”；其他图片返回 `422 image_quality_rejected`，避免把任意图片冒充拼接结果。
 - 服务重启时，遗留的 `queued`/`running` 任务统一标记为 `failed`，错误码 `job_interrupted`；需重新提交。
 - 拼接质量门槛不能自动证明“PCB 已拍全”；前端仍需展示拼接结果供人工确认，必要时补拍重拼。
@@ -235,9 +244,9 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 
 1. 脚本打开相机会话，并用浏览器打开实时预览页；先固定曝光和对焦。
 2. 脚本打印驱动报告帧率、像素格式和实测读取帧率。预览页约 15 FPS；若实测读取明显更高而预览仍卡，瓶颈在预览页；若实测也低，瓶颈在相机模式或驱动。
-3. 按蛇形顺序移动 PCB，相邻两张保留约 30%–50% 重叠。
+3. 按蛇形顺序移动 PCB，相邻两张保留约 30%–50% 重叠；低于 15% 会直接以 `overlap_insufficient` 失败，移动幅度过大也会表现为 `geometry_inconsistent`，这是拍摄重叠问题，不应通过放宽门槛绕开。
 4. 每移动一次按 Enter 拍摄；拍错输入 `d` 删除上一张；输入 `q` 结束拍摄并自动创建套件、提交拼接任务。
-5. 成功后脚本把拼接图和诊断图下载到 `data/selftest/` 并打开；失败时打印 `reason`、每对相邻帧的匹配指标和诊断图。
+5. 成功后脚本把拼接图、诊断图和拼接质量 JSON（含逐帧/逐对指标）下载到 `data/selftest/` 并打开；失败时打印 `reason`、每对相邻帧的匹配指标，并下载诊断图与质量 JSON。
 6. 加 `--process` 时，拼接成功后会继续提交板面处理任务，下载矫正图并打印板面质量与告警，可直接验证“拼接 → 提取矫正”链路。
 7. 退出时关闭相机会话，采集帧保留。`--keep-session` 保留会话，`--no-browser` 不自动打开图片，`--help` 查看全部参数。
 
@@ -262,7 +271,9 @@ GET  /api/v1/jobs/{job_id}
 
 - `image_id` 必须是本套件图片列表中的图片；`capture_ids` 至少 2 帧，顺序即拍摄顺序。
 - 多帧输入先拼接，再对拼接图提取/矫正板面；单张输入直接提取/矫正。
-- 成功结果包含 `preparation_id`、`rectified_image_url`、来源图片/拼接图、板面质量与告警。
+- 成功结果包含 `preparation_id`、`rectified_image_url`、来源图片/拼接图、板面质量与告警；
+  输入为 `capture_ids` 时另有 `stitching_quality_report_url`，指向与拼接任务相同的质量 JSON。
+- 矫正图按板面真实外轮廓保留形状（圆角、缺口、圆形等），板外像素压成黑色；`board.quad` 只是矫正坐标系，`board.contour` 是真实轮廓。
 - 矫正图和拼接图、诊断图分别登记；矫正图不追加到套件图片列表。
 - 处理结果持久化在套件 `preparations.json`，可被标准模板冻结复用。
 
@@ -309,7 +320,7 @@ GET  /api/v1/jobs/{job_id}
 
 ### 检测报告
 
-- 报告保存为 `data/kits/{kit_id}/reports/{file_id}.json`，也通过 `report_url` 访问。
+- 报告保存为 `data/kits/{kit_id}/detection/runs/{时间}_{任务短ID}/report/detection_report_*.json`，也通过 `report_url` 访问。
 - 报告记录套件、模板版本、检测来源、各阶段质量、产物 URL 与告警。
 - `evaluation.status=not_available`、
   `evaluation.reason=component_inspection_unavailable`：标注与元件检测模型尚未接入，
@@ -382,16 +393,26 @@ data/
 │       ├── images.json
 │       ├── annotations.json     # 后续标注切片写入
 │       ├── preparations.json    # 板面处理结果（矫正图、板面几何、质量）
-│       ├── images/
-│       │   └── {file_id}.png|.jpg   # 原始图 + 派生矫正/对齐/叠加图
-│       └── reports/
-│           └── {file_id}.json       # 检测报告
+│       ├── standard/
+│       │   ├── uploads/         # 上传的标准原图 upload_{时间}_{短ID}.png|jpg
+│       │   └── runs/
+│       │       └── {时间}_{任务短ID}/
+│       │           ├── stitched/    # 拼接图、拼接质量 JSON、失败诊断图
+│       │           ├── processed/   # 矫正后的标准板面
+│       │           └── run.json     # 本次任务输入、状态、结果摘要
+│       └── detection/
+│           └── runs/
+│               └── {时间}_{任务短ID}/
+│                   ├── stitched/    # 待测拼接图与拼接质量 JSON
+│                   ├── processed/   # 待测矫正板、对齐图、叠加图
+│                   ├── report/      # 检测报告 JSON
+│                   └── run.json
 ├── camera/
 │   └── sessions/
-│       └── {session_id}/
+│       └── {时间}_{会话短ID}/
 │           ├── session.json          # 设备、实际分辨率、状态、帧元数据
-│           └── captures/
-│               └── {capture_id}.jpg  # 每帧独立保存，JPEG 质量 95
+│           └── frames/
+│               └── {序号}_{采集短ID}.jpg  # 每帧独立保存，JPEG 质量 95
 ├── jobs/
 │   └── {job_id}.json                 # 异步任务状态、进度、结果或失败原因
 └── file_registry.json
@@ -400,7 +421,10 @@ logs/
 ```
 
 - `data/`、`logs/` 不进 Git。
-- 存储文件名由后端生成 UUID，不使用用户上传的文件名作为路径。
+- 每次拼接/处理/检测任务写一个 `runs/{时间}_{任务短ID}/` 目录，按类别分子目录；
+  短 ID 即 `data/jobs/{job_id}.json` 的前 8 位，便于人工对照。
+- 旧版目录（`kits/{kit}/images/`、`camera/sessions/{session_id}/captures/`）仍可读取。
+- 存储文件名由后端生成 UUID 短号，不使用用户上传的文件名作为路径。
 - 前端只能通过 `/api/v1/files/{file_id}` 访问文件，不能传磁盘路径。
 
 ## 目录结构
@@ -437,7 +461,7 @@ tools/
 ## 已知限制
 
 - 自动标注未接入：上传标准图时返回 `annotation_job=null` 和 `auto_annotation_unavailable` 警告，不生成假框。
-- 拼接流程已在真实显微镜上跑通，但质量门槛仍主要基于合成图，尚未用真实 PCB 多帧系统复调。
+- 拼接质量门槛已用 8 组真实 PCB 采集会话复调，但样本仍只有两块板；换板、换镜头或改变拍摄距离后需重新验证。
 - 拼接任务只有单工作线程，没有取消、优先级或并发配置接口。
 - “拍全 PCB”不能仅凭拼接自动保证；当前依赖质量门槛、拼接结果预览和人工确认。
 - 相机采集只支持当前机器的普通 UVC 摄像头；不保证所有相机都支持分辨率、曝光/对焦锁定。
@@ -448,5 +472,6 @@ tools/
   没有 `score` 或逐项元件结论。
 - 标准图缓存是进程内内存，重启或超出容量后需重新预热；多进程部署时每个进程各有一份。
 - 板面提取要求图片保留板外背景；已是紧裁板面图会提取失败。当前需上传/拍摄带背景的图片，检测的坐标基准来自冻结的标准模板。
+- 板面分割依赖饱和度/亮度差异；背景与板面颜色相近、或少见的多材质反光仍可能让轮廓局部内缩，需结合 `board.contour` 与告警人工确认。
 - 未安装 PyTorch，未验证 CUDA/模型；`capabilities` 会如实返回 torch/CUDA 状态。
 - 旧 PyQt 代码保留用于参考，不得被新 API 导入。

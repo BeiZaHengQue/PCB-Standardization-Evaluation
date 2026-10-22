@@ -1,5 +1,68 @@
 # 开发记录
 
+## 2026-10-21：系统能力自检与依赖可见性
+
+### 背景
+
+同事拿到代码后无法判断“依赖是否真的装对了”：服务能启动不代表版本与
+`backend/requirements.txt` 一致，缺包或版本漂移往往要等到某个接口调用才暴露。
+项目根目录还出现过一份未跟踪的 `requirements.txt`，容易与仓库内的清单混淆。
+
+### 本次完成
+
+- 新增 `GET /api/v1/system/capabilities`，全部按当前进程探测：
+  - `runtime`：Python 版本；`importlib.util.find_spec("torch")` 判断是否安装，
+    可导入时读取 `torch.cuda.is_available()`、`torch.version.cuda`、GPU 名称；
+    探测结果进程内缓存，避免重复导入。
+  - `dependencies`：解析 `backend/requirements.txt` 的 `package==version`，
+    用 `importlib.metadata.version()` 对照实际版本，输出
+    `missing` / `version_mismatch` 明细；清单不可读或无固定条目时
+    `status=unavailable`。只暴露清单名，不返回绝对路径。
+  - `camera`：调用 `CameraService.list_devices()`；无设备为 `not_ready`，
+    探测异常为 `failed`，异常细节只写日志。
+  - `stitching`：实际调用 `cv2.SIFT_create()`。
+  - `detector`：扫描 `models/` 下 `.pt/.pth/.onnx/.engine/.ckpt`；有权重也只报
+    `detector_not_implemented`，不假装检测器可用。四类评估器统一 `not_ready`。
+- 服务启动时执行同一份依赖检查，缺失/版本不一致写 `WARNING` 日志。
+- 新增 `backend/services/capabilities_service.py`、`backend/schemas/system.py`、
+  `backend/api/v1/system.py`；`Container` 注入服务，路由挂到 `/api/v1`。
+- 同步 README、API 口径、主契约、架构与 TODO。
+
+### 实际执行的验证
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests/test_capabilities.py backend/tests/test_health.py -q
+```
+
+结果：`13 passed, 1 warning in 0.39s`。
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests -q
+```
+
+结果：`96 passed, 1 warning in 11.29s`。
+
+依赖自检第一次运行就发现 `backend/requirements.txt` 里 `pyqt5_sip==2.18.0`
+写错（PyPI 只有 `12.x`），而实际安装的是 `12.18.0`，这正是新环境安装会失败、
+但已有环境不容易察觉的问题。已修正为 `pyqt5_sip==12.18.0`。
+
+修正后：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install --dry-run -r backend\requirements.txt
+```
+
+可以完整解析且全部 satisfied；自检返回 `dependencies.status=ok`，
+`checked=11`。mismatch 路径由临时 requirements 用例覆盖。
+
+### 未执行/未验证
+
+- 未在真实相机上调用能力接口，避免占用硬件；相机分支由 FakeCameraBackend 覆盖。
+- 当前 `.venv` 未安装 torch，`runtime` 实际返回 `torch_available=false`；
+  CUDA/GPU 分支需在装有 PyTorch 的环境验证。
+- 根目录未跟踪的 `requirements.txt` 与仓库清单版本不同，未纳入版本控制，也未删除；
+  安装仍以 `backend/requirements.txt` 为准。
+
 ## 2026-10-21：统一坐标系——测试图对齐到标准图
 
 ### 背景与方案修正

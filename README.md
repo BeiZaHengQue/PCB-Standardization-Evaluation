@@ -76,6 +76,7 @@ Invoke-RestMethod http://127.0.0.1:8765/api/v1/health
 | 方法 | 路径 |
 |---|---|
 | GET | `/api/v1/health` |
+| GET | `/api/v1/system/capabilities` |
 | GET | `/api/v1/kits` |
 | POST | `/api/v1/kits` |
 | GET | `/api/v1/kits/{kit_id}` |
@@ -98,6 +99,23 @@ Invoke-RestMethod http://127.0.0.1:8765/api/v1/health
 | POST | `/api/v1/kits/{kit_id}/standard-image/from-stitch` |
 
 响应包裹、字段结构和实现口径见 `docs/API_CONTRACT.md`。
+
+### 环境与依赖自检
+
+`GET /api/v1/system/capabilities` 按**当前运行的后端进程**探测环境，不返回预置状态：
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8765/api/v1/system/capabilities | ConvertTo-Json -Depth 8
+```
+
+- `runtime`：Python 版本、PyTorch 是否可导入、CUDA 是否可用、GPU 名称。
+- `dependencies`：把已安装包版本与 `backend/requirements.txt` 的 `==` 固定版本逐项对照，
+  返回 `missing` / `version_mismatch` 明细；`status` 为 `ok`、`mismatch` 或 `unavailable`。
+- `detector`、`camera`、`stitching`、`checks`：分别探测模型权重、相机设备、SIFT 和评估器；
+  未实现或缺少硬件时明确返回 `not_ready` / `failed`，不会假装可用。
+
+服务启动时也会执行同一份依赖检查，不一致时直接写警告日志。安装依赖只以
+`backend/requirements.txt` 为准。
 
 ### 相机预览（契约补充）
 

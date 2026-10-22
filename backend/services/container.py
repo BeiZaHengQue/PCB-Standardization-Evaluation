@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from backend.config.settings import Settings
 from backend.services.camera_service import CameraService
+from backend.services.capabilities_service import CapabilitiesService
 from backend.services.image_service import ImageService
 from backend.services.job_service import JobService
 from backend.services.kit_service import KitService
@@ -23,6 +24,7 @@ class Container:
     image_service: ImageService
     camera_store: CameraStore
     camera_service: CameraService
+    capabilities_service: CapabilitiesService
     job_store: JobStore
     job_service: JobService
 
@@ -40,6 +42,7 @@ class Container:
         camera_service = CameraService(
             settings, registry, camera_store, backend=camera_backend
         )
+        capabilities_service = CapabilitiesService(settings, camera_service)
         job_store = JobStore(settings)
         job_service = JobService(
             settings,
@@ -58,6 +61,7 @@ class Container:
             image_service=image_service,
             camera_store=camera_store,
             camera_service=camera_service,
+            capabilities_service=capabilities_service,
             job_store=job_store,
             job_service=job_service,
         )

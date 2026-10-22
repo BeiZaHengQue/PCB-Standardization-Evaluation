@@ -32,9 +32,11 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/main.py` | `create_app()` 工厂；唯一 Web 启动入口 |
 | `backend/api/middleware.py` | CORS、每请求 UUID、`X-Request-ID`、日志上下文 |
 | `backend/api/errors.py` | `AppError`、校验错误、HTTP 错误、未预期异常的统一定制 |
+| `backend/api/v1/system.py` | 能力自检（Python/torch/CUDA、依赖、相机、拼接、检测器） |
 | `backend/api/v1/kits.py` | 套件 CRUD |
 | `backend/api/v1/images.py` | 标准图上传、图片列表、上传限流读取 |
 | `backend/api/v1/files.py` | 按 `file_id` 返回已登记文件 |
+| `backend/services/capabilities_service.py` | 真实环境探测、requirements 版本对照、启动依赖告警 |
 | `backend/services/kit_service.py` | 套件状态、视图组装、发布前检查（只读计算） |
 | `backend/services/image_service.py` | 图片校验、落盘、登记、回滚 |
 | `backend/storage/kit_store.py` | 套件目录与 JSON 文件唯一入口 |
@@ -58,7 +60,7 @@ vision/     纯图像算法（独立于 Web 与存储）
 4. 成功响应显式构造 `SingleResponse` / `ListResponse`，包含 `data`、可选 `meta`、`request_id`。
 5. 业务错误抛 `AppError(status, code, message, details)`；异常处理器输出契约错误结构。
 6. 未预期异常写日志（含堆栈），对外只返回 `internal_error`，不暴露绝对路径或环境变量。
-7. FastAPI lifespan 在进程退出时先关闭任务执行器，再调用 `camera_service.close_all()` 释放所有相机句柄。
+7. FastAPI lifespan 启动时执行依赖版本自检并记录警告；退出时先关闭任务执行器，再调用 `camera_service.close_all()` 释放所有相机句柄。
 8. 拼接任务由进程内 `ThreadPoolExecutor` 串行执行；HTTP 请求只创建/查询任务，不阻塞等待算法完成。
 
 ## 存储
@@ -153,6 +155,14 @@ data/jobs/{job_id}.json                          任务状态、进度、结果/
 - 新 API 只导入 `backend/core/errors.py` 和 `backend/core/logging.py`。
 - 旧模块使用 `from utils.path_manager import ...` 的相对运行方式，与新的 `backend.*` 包导入并存，互不影响。
 - 不删除旧代码；需要迁移的纯逻辑（BOM 位号展开、SIFT 对齐）在后续切片中抽取并重写测试。
+
+## 能力自检
+
+- `GET /api/v1/system/capabilities` 不返回静态配置：Python/torch/CUDA 由当前进程探测，
+  相机调用 `CameraService.list_devices()`，拼接检查 `cv2.SIFT_create()`，模型权重扫描 `models/`。
+- 依赖对照读取 `backend/requirements.txt` 的 `package==version`，与
+  `importlib.metadata.version()` 比较；缺失和版本不一致都进入 `issues`。
+- 启动时执行同一份依赖检查并写警告日志；接口探测失败只影响对应字段，不抛 500。
 
 ## 尚未决策/未实现
 

@@ -43,9 +43,16 @@
 - [x] `POST /kits/{kit_id}/standard-image/from-stitch`，只接受本套件成功拼接图
 - [x] 拼接任务与 from-stitch 测试 7 个用例，全量 66 passed
 
+## 已完成（2026-10-21，系统能力自检）
+
+- [x] `GET /api/v1/system/capabilities`：真实探测 Python、torch、CUDA、摄像头、拼接与检测器状态，不硬编码
+- [x] `dependencies`：逐项对照 `backend/requirements.txt` 与实际安装版本，返回缺失/版本不一致明细
+- [x] 启动时执行依赖自检并写警告日志，避免环境问题只在请求时才暴露
+- [x] 修复 `backend/requirements.txt` 的 `pyqt5_sip==2.18.0` 版本号错误（应为 `12.18.0`）
+- [x] 能力测试 7 个用例，全量 96 passed
+
 ## P0 剩余（建议顺序）
 
-- [ ] `GET /api/v1/system/capabilities`：真实探测 Python、torch、CUDA、摄像头、各检查模块状态，不硬编码
 - [ ] BOM 上传/解析/读取：
   - [ ] CSV，编码 `utf-8-sig`/`gb18030` 回退，逗号/制表符分隔
   - [ ] 列识别失败返回 `422 bom_columns_unrecognized`

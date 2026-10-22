@@ -26,6 +26,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        container.capabilities_service.log_startup_warnings()
         try:
             yield
         finally:

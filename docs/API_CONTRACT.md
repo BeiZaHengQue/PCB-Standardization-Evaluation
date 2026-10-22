@@ -57,6 +57,7 @@
 | 方法 | 路径 | 状态码 | 说明 |
 |---|---|---|---|
 | GET | `/api/v1/health` | 200 | 进程存活 |
+| GET | `/api/v1/system/capabilities` | 200 | 真实环境与依赖自检 |
 | GET | `/api/v1/kits` | 200 | 列表/分页/筛选/搜索 |
 | POST | `/api/v1/kits` | 201 | 创建套件 |
 | GET | `/api/v1/kits/{kit_id}` | 200 | 详情 |
@@ -77,6 +78,48 @@
 | POST | `/api/v1/kits/{kit_id}/stitching-jobs` | 202 | 创建异步拼接任务 |
 | GET | `/api/v1/stitching-jobs/{job_id}` | 200 | 查询拼接任务 |
 | POST | `/api/v1/kits/{kit_id}/standard-image/from-stitch` | 201 | 把成功拼接图设为标准图 |
+
+### 系统能力自检
+
+`GET /api/v1/system/capabilities` 按当前进程真实探测，示例：
+
+```json
+{
+  "data": {
+    "offline_mode": true,
+    "detector": {"status": "not_ready", "reason_code": "weights_missing", "message": "未找到本地模型权重"},
+    "camera": {"status": "available", "reason_code": null, "message": "检测到 1 个摄像头设备", "device_count": 1},
+    "stitching": {"status": "available", "reason_code": null, "message": "拼接模块可用"},
+    "checks": {
+      "assembly": "not_ready",
+      "orientation": "not_ready",
+      "solder": "not_ready",
+      "cleanliness": "not_ready"
+    },
+    "runtime": {
+      "python_version": "3.11.9",
+      "torch_available": false,
+      "torch_cuda_available": false,
+      "cuda_runtime": null,
+      "gpu_name": null
+    },
+    "dependencies": {
+      "requirements_file": "backend/requirements.txt",
+      "status": "ok",
+      "checked": 11,
+      "issues": [],
+      "message": null
+    }
+  },
+  "request_id": "uuid"
+}
+```
+
+- 状态值：`available`、`not_ready`、`failed`、`disabled`。
+- `dependencies` 是主契约之外的新增字段：逐项比较 `backend/requirements.txt` 中的
+  `package==version` 与 `importlib.metadata` 报告的实际版本；问题项 `code` 为
+  `missing` 或 `version_mismatch`。清单不可读或无固定版本条目时 `status=unavailable`。
+- 探测失败只影响对应字段的 `status`，接口本身仍返回 `200`；异常细节只写日志。
 
 ## 3. 具体模型
 
@@ -527,7 +570,6 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 
 ## 10. 尚未实现（不要据此联调）
 
-- `GET /api/v1/system/capabilities`
 - BOM 上传/读取/修改
 - 自动标注、标注 CRUD、批量复核
 - 发布接口

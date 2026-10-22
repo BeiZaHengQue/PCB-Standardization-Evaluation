@@ -52,6 +52,7 @@ def test_openapi_only_lists_implemented_endpoints(client: TestClient) -> None:
 
     assert paths == {
         "/api/v1/health",
+        "/api/v1/system/capabilities",
         "/api/v1/kits",
         "/api/v1/kits/{kit_id}",
         "/api/v1/kits/{kit_id}/images",

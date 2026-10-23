@@ -536,8 +536,12 @@ GET /api/v1/jobs/{job_id}
   逐对 `matches`/`inliers`/`inlier_ratio`/`overlap_ratio`/`overlap_correlation`/`reprojection_error`
   和失败原因，便于人工记录与复调阈值。写盘失败时该字段为 `null`，不影响拼接结果。
   另外包含帧对图 `pair_graph`（`edges`：`a`/`b`/`adjacent`/`ok`/`matches`/`inliers`/`inlier_ratio`/
-  `overlap_ratio`/`weight`/`tree`/`reason_code`/`predicted_overlap_ratio`，以及 `tree_edges`）
+  `overlap_ratio`/`weight`/`tree`/`mutual_ratio`/`ambiguity_ratio`/`cycle_residual_px`/
+  `cycle_count`/`reason_code`/`predicted_overlap_ratio`，以及 `tree_edges`）
   和非树边闭环残差 `chain_residuals`（`a`/`b`/`residual_px`/`inliers`，按残差降序）。
+  `mutual_ratio` 是内点抽样对完整特征集做反向匹配的互查率；`ambiguity_ratio` 是
+  第二候选距离小于最佳 1.6 倍的内点比例；`cycle_residual_px`/`cycle_count` 是该边
+  所在三角形环的最大闭合残差与环数。这些指标目前只记录、不改变拼接选路。
 - `quality.score` 固定为 `null`，当前没有经验证的质量评分方法；`warnings` 目前可能包含 `duplicate_capture`、`exposure_difference`、`weak_pair`、`chain_drift`、`low_coverage`、`downscaled_output`、`set_standard_failed`。
   `weak_pair` 表示某个相邻帧对（或参与定位的树边）内点少于 40，拍摄重叠偏弱，
   该处接缝可能错位；它只是告警，不改变拼接是否成功。

@@ -15,6 +15,8 @@ from backend.vision.stitcher import (
     _maximum_spanning_tree,
     _PreparedFrame,
     _transforms_from_tree,
+    _triangle_residuals,
+    _verify_pair_matches,
     _weak_pair_warnings,
     stitch_frames,
 )
@@ -227,9 +229,19 @@ def test_pair_graph_is_serializable_in_quality_payload() -> None:
 
     assert payload["pair_graph"]["tree_edges"]
     graph_edges = payload["pair_graph"]["edges"]
-    assert {"a", "b", "adjacent", "ok", "inliers", "weight", "tree"} <= set(
-        graph_edges[0]
-    )
+    assert {
+        "a",
+        "b",
+        "adjacent",
+        "ok",
+        "inliers",
+        "weight",
+        "tree",
+        "mutual_ratio",
+        "ambiguity_ratio",
+        "cycle_residual_px",
+        "cycle_count",
+    } <= set(graph_edges[0])
     assert payload["chain_residuals"] is not None
     # 成功与失败的帧对共用同一套字段，便于直接当表格阅读。
     assert len({tuple(sorted(edge)) for edge in graph_edges}) == 1
@@ -314,6 +326,80 @@ def test_chain_residuals_measure_corner_displacement_of_nontree_edges() -> None:
         [make_prepared_frame(), make_prepared_frame()],
         {(0, 1)},
     ) == []
+
+
+def test_triangle_residuals_detect_inconsistent_loop_closure() -> None:
+    prepared = [make_prepared_frame() for _ in range(3)]
+
+    consistent = [
+        make_translation_edge(0, 1, 5, 0, 10),
+        make_translation_edge(1, 2, 5, 0, 10),
+        make_translation_edge(0, 2, 10, 0, 10),
+    ]
+    stats = _triangle_residuals(consistent, prepared)
+    # 三条边闭合一致时，任何路径都应得到同一变换。
+    assert all(residual == pytest.approx(0.0) for residual, _ in stats.values())
+    assert {pair: count for pair, (_, count) in stats.items()} == {
+        (0, 1): 1,
+        (0, 2): 1,
+        (1, 2): 1,
+    }
+
+    inconsistent = [
+        make_translation_edge(0, 1, 5, 0, 10),
+        make_translation_edge(1, 2, 5, 0, 10),
+        make_translation_edge(0, 2, 20, 0, 10),
+    ]
+    stats = _triangle_residuals(inconsistent, prepared)
+    # 直接边多平移 10px，三角形环把偏差记到三条边上。
+    assert all(residual == pytest.approx(10.0) for residual, _ in stats.values())
+
+
+def test_verify_pair_matches_reports_mutual_ratio_for_unique_features() -> None:
+    descriptors = np.array(
+        [[0, 0, 1], [0, 1, 0], [1, 0, 0], [1, 1, 1]], dtype=np.float32
+    )
+    matches = [cv2.DMatch(index, index, 0.0) for index in range(4)]
+
+    mutual, ambiguous = _verify_pair_matches(
+        descriptors, descriptors, matches, np.ones(4, dtype=bool), [2.0] * 4
+    )
+
+    assert mutual == pytest.approx(1.0)
+    assert ambiguous == pytest.approx(0.0)
+
+
+def test_verify_pair_matches_flags_ambiguous_repetitive_features() -> None:
+    # 两个完全相同的描述子会让反向匹配无法区分；第二候选与最佳同分时算歧义。
+    descriptors = np.array(
+        [[0, 0, 0], [0, 0, 0], [1, 1, 1]], dtype=np.float32
+    )
+    matches = [cv2.DMatch(index, index, 0.0) for index in range(3)]
+
+    mutual, ambiguous = _verify_pair_matches(
+        descriptors,
+        descriptors,
+        matches,
+        np.ones(3, dtype=bool),
+        [0.0, 0.0, 2.0],
+    )
+
+    assert mutual == pytest.approx(2 / 3)
+    assert ambiguous == pytest.approx(2 / 3)
+
+
+def test_pair_graph_records_edge_verification_metrics() -> None:
+    result = stitch_frames(make_two_row_tiles(make_pcb_canvas(width=1300, height=800)))
+
+    graph_edges = result.quality.pair_graph["edges"]
+    ok_edges = [edge for edge in graph_edges if edge["ok"]]
+    assert ok_edges
+    for edge in ok_edges:
+        assert 0.0 <= edge["mutual_ratio"] <= 1.0
+        assert 0.0 <= edge["ambiguity_ratio"] <= 1.0
+        assert edge["cycle_count"] >= 0
+    # 至少有一条边参与三角形环（相邻链 + 额外边）。
+    assert any(edge["cycle_count"] > 0 for edge in ok_edges)
 
 
 def test_insufficient_images_fails_with_stable_code() -> None:

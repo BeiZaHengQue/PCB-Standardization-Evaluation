@@ -23,6 +23,10 @@ _SEAM_BLEND_BAND = 0.02
 _AUTO_MATCH_WORKERS = 8
 # 弱连接告警最多逐条列出几对，避免长会话的告警列表过长。
 _MAX_WEAK_PAIR_WARNINGS = 5
+# 边验证：互查只抽内点中的一部分做反向匹配，歧义度直接复用主匹配的第二候选。
+_MUTUAL_SAMPLE_LIMIT = 64
+# 第二候选距离小于最佳距离的该倍数时视为歧义；Lowe ratio 0.7 已保证该比值 >1.43。
+_AMBIGUITY_SECOND_RATIO = 1.6
 
 _T = TypeVar("_T")
 _R = TypeVar("_R")
@@ -80,6 +84,9 @@ class PairQuality:
     ok: bool
     exposure_delta: float = 0.0
     overlap_correlation: float = 0.0
+    # 边验证指标：只对通过门槛的帧对计算，失败帧对保持 None。
+    mutual_ratio: float | None = None
+    ambiguity_ratio: float | None = None
     reason_code: str | None = None
     reason_message: str | None = None
 
@@ -182,6 +189,8 @@ class _GraphEdge:
     inlier_ratio: float
     overlap_ratio: float
     adjacent: bool
+    mutual_ratio: float | None = None
+    ambiguity_ratio: float | None = None
 
     @property
     def weight(self) -> float:
@@ -445,6 +454,8 @@ def stitch_frames(
                     inlier_ratio=pair.inlier_ratio,
                     overlap_ratio=pair.overlap_ratio,
                     adjacent=True,
+                    mutual_ratio=pair.mutual_ratio,
+                    ambiguity_ratio=pair.ambiguity_ratio,
                 )
             )
 
@@ -485,7 +496,9 @@ def stitch_frames(
                 }
             )
 
-    pair_graph = _pair_graph_record(edges, graph_records, tree_edges)
+    pair_graph = _pair_graph_record(
+        edges, graph_records, tree_edges, _triangle_residuals(edges, prepared)
+    )
 
     corners: list[np.ndarray] = []
     for frame, transform in zip(prepared, transforms):
@@ -751,6 +764,16 @@ def _match_extra_pairs(
                 "overlap_ratio": round(pair.overlap_ratio, 4),
                 "weight": round(weight, 2),
                 "tree": False,
+                "mutual_ratio": (
+                    None if pair.mutual_ratio is None else round(pair.mutual_ratio, 4)
+                ),
+                "ambiguity_ratio": (
+                    None
+                    if pair.ambiguity_ratio is None
+                    else round(pair.ambiguity_ratio, 4)
+                ),
+                "cycle_residual_px": None,
+                "cycle_count": 0,
                 "reason_code": pair.reason_code,
                 "predicted_overlap_ratio": round(predicted, 4),
             }
@@ -777,6 +800,8 @@ def _match_extra_pairs(
                 inlier_ratio=pair.inlier_ratio,
                 overlap_ratio=pair.overlap_ratio,
                 adjacent=False,
+                mutual_ratio=pair.mutual_ratio,
+                ambiguity_ratio=pair.ambiguity_ratio,
             )
         )
     return records, edges
@@ -901,6 +926,52 @@ def _transforms_from_tree(
     return normalized
 
 
+def _triangle_residuals(
+    edges: Sequence[_GraphEdge],
+    prepared: Sequence[_PreparedFrame],
+) -> dict[tuple[int, int], tuple[float, int]]:
+    """对图中每个三角形环做闭合校验，返回每条边的最差环残差与参与次数。
+
+    非树边闭环残差只对照生成树路径；三角形环还能暴露树边本身的问题——
+    重复纹理造成的错边通常会和多个相邻环同时冲突。残差是把第 ``c`` 帧角点
+    经「a→b→c」两条路径映射到 a 坐标系后的平均角点偏差（原始像素）。
+    """
+
+    by_pair = {(edge.a, edge.b): edge for edge in edges}
+    neighbours: dict[int, set[int]] = {}
+    for edge in edges:
+        neighbours.setdefault(edge.a, set()).add(edge.b)
+        neighbours.setdefault(edge.b, set()).add(edge.a)
+
+    stats: dict[tuple[int, int], list[float | int]] = {}
+    for a, b in by_pair:
+        shared = neighbours.get(a, set()) & neighbours.get(b, set())
+        for c in shared:
+            if c <= b:
+                continue
+            edge_ac = by_pair[(a, c)]
+            edge_bc = by_pair[(b, c)]
+            height, width = prepared[c].bgr.shape[:2]
+            corners = np.float32(
+                [[0, 0], [width, 0], [width, height], [0, height]]
+            ).reshape(-1, 1, 2)
+            direct = cv2.perspectiveTransform(
+                corners, edge_ac.homography
+            ).reshape(-1, 2)
+            via_b = cv2.perspectiveTransform(
+                corners, by_pair[(a, b)].homography @ edge_bc.homography
+            ).reshape(-1, 2)
+            if not np.all(np.isfinite(direct)) or not np.all(np.isfinite(via_b)):
+                continue
+            residual = float(np.linalg.norm(direct - via_b, axis=1).mean())
+            for key in ((a, b), (a, c), (b, c)):
+                entry = stats.setdefault(key, [0.0, 0])
+                entry[0] = max(float(entry[0]), residual)
+                entry[1] = int(entry[1]) + 1
+
+    return {key: (float(value[0]), int(value[1])) for key, value in stats.items()}
+
+
 def _chain_residuals(
     edges: Sequence[_GraphEdge],
     transforms: Sequence[np.ndarray],
@@ -940,14 +1011,19 @@ def _pair_graph_record(
     edges: Sequence[_GraphEdge],
     extra_records: Sequence[dict[str, Any]],
     tree_edges: Sequence[tuple[int, int]],
+    cycle_stats: dict[tuple[int, int], tuple[float, int]] | None = None,
 ) -> dict[str, Any]:
     """把帧对图整理成可落盘的摘要，供人工排查与后续全局平差使用。"""
 
     tree_pairs = set(tree_edges)
+    cycle_stats = cycle_stats or {}
     extra_by_pair = {(record["a"], record["b"]): record for record in extra_records}
     records = []
     for edge in edges:
         extra = extra_by_pair.pop((edge.a, edge.b), None)
+        cycle_residual, cycle_count = cycle_stats.get(
+            (edge.a, edge.b), (None, 0)
+        )
         records.append(
             {
                 "a": edge.a,
@@ -960,6 +1036,20 @@ def _pair_graph_record(
                 "overlap_ratio": round(edge.overlap_ratio, 4),
                 "weight": round(edge.weight, 2),
                 "tree": (edge.a, edge.b) in tree_pairs,
+                "mutual_ratio": (
+                    None
+                    if edge.mutual_ratio is None
+                    else round(edge.mutual_ratio, 4)
+                ),
+                "ambiguity_ratio": (
+                    None
+                    if edge.ambiguity_ratio is None
+                    else round(edge.ambiguity_ratio, 4)
+                ),
+                "cycle_residual_px": (
+                    None if cycle_residual is None else round(cycle_residual, 2)
+                ),
+                "cycle_count": cycle_count,
                 "reason_code": None,
                 "predicted_overlap_ratio": (
                     extra["predicted_overlap_ratio"] if extra is not None else None
@@ -1025,11 +1115,18 @@ def _match_pair(
         {"algorithm": 1, "trees": 5}, {"checks": 50}
     )
     knn = matcher.knnMatch(descriptors_b, descriptors_a, k=2)
-    good = [
-        pair[0]
-        for pair in knn
-        if len(pair) == 2 and pair[0].distance < opts.lowe_ratio * pair[1].distance
-    ]
+    good: list[cv2.DMatch] = []
+    second_ratios: list[float] = []
+    for candidates in knn:
+        if (
+            len(candidates) != 2
+            or candidates[0].distance >= opts.lowe_ratio * candidates[1].distance
+        ):
+            continue
+        good.append(candidates[0])
+        second_ratios.append(
+            candidates[1].distance / max(candidates[0].distance, 1e-6)
+        )
     if len(good) < opts.min_matches:
         return (
             PairQuality(
@@ -1225,6 +1322,9 @@ def _match_pair(
             visual(True),
         )
 
+    mutual_ratio, ambiguity_ratio = _verify_pair_matches(
+        descriptors_a, descriptors_b, good, inlier_mask, second_ratios
+    )
     return (
         PairQuality(
             index=index,
@@ -1236,10 +1336,58 @@ def _match_pair(
             ok=True,
             exposure_delta=stats.exposure_delta,
             overlap_correlation=stats.correlation,
+            mutual_ratio=mutual_ratio,
+            ambiguity_ratio=ambiguity_ratio,
         ),
         homography,
         visual(False),
     )
+
+
+def _verify_pair_matches(
+    descriptors_a: np.ndarray,
+    descriptors_b: np.ndarray,
+    matches: Sequence[cv2.DMatch],
+    inlier_mask: np.ndarray,
+    second_ratios: Sequence[float],
+) -> tuple[float, float]:
+    """统计内点的互查一致率和第二候选歧义度。
+
+    - ``mutual_ratio``：从内点里抽样（最多 ``_MUTUAL_SAMPLE_LIMIT`` 个），
+      用反向 BF 匹配在对方**完整特征集**里找最佳匹配；仍指回同一特征的比例。
+      完整候选集很关键——只在已匹配子集里查会把重复图案的其他实例排除掉。
+    - ``ambiguity_ratio``：主匹配时第二候选距离小于最佳距离 1.6 倍的内点比例。
+      焊盘阵列、丝印这类重复图案会让多个候选几乎同分，坏边通常偏高。
+
+    两个指标只记录、不改变配准结果，供边验证和全局平差决定是否信任该边。
+    """
+
+    positions = np.flatnonzero(inlier_mask)
+    if len(positions) == 0:
+        return 0.0, 0.0
+
+    ambiguity = sum(
+        1
+        for position in positions
+        if second_ratios[position] < _AMBIGUITY_SECOND_RATIO
+    ) / len(positions)
+
+    sample = positions
+    if len(sample) > _MUTUAL_SAMPLE_LIMIT:
+        sample = np.linspace(
+            0, len(sample) - 1, _MUTUAL_SAMPLE_LIMIT
+        ).astype(np.int64)
+    expected = np.array([int(matches[position].queryIdx) for position in sample])
+    from_a = descriptors_a[
+        [int(matches[position].trainIdx) for position in sample]
+    ]
+    reverse = cv2.BFMatcher(cv2.NORM_L2).match(from_a, descriptors_b)
+    mutual = sum(
+        1
+        for own_index, candidate in zip(expected, reverse)
+        if int(candidate.trainIdx) == own_index
+    )
+    return mutual / len(sample), ambiguity
 
 
 def _feature_homography_to_full(

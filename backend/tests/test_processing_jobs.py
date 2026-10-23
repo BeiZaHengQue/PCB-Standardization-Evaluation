@@ -187,6 +187,7 @@ def test_image_processing_freezes_template_and_runs_detection_report(
     assert report["detection"]["job_id"] == detection["id"]
     assert report["evaluation"]["reason"] == "component_inspection_unavailable"
     assert report["review_required"] is False
+    assert report["warnings"] == detected["quality"]["warnings"]
     assert report["artifacts"]["rectified_image_url"] == result["rectified_image_url"]
 
     # 同一模板再次检测应复用标准板特征；这里用套件内的标准图作为第二张输入。

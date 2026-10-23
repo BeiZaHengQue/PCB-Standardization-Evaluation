@@ -871,6 +871,9 @@ GET /api/v1/detection-jobs/{job_id}/report
 - 报告也保存为任务目录下的 `report/detection_report_*.json`，`report_url` 可直接下载。
 - 报告版本当前为 `1`；字段扩展必须保持向后兼容。
 - 报告顶层 `review_required` 取检测质量里的复核标记，便于验收脚本只看报告。
+- 报告顶层 `warnings` 按阶段汇总：输入为 `capture_ids` 时先列拼接告警
+  （`stage=stitching`），再列检测告警（`stage=reference_board`/`moving_board`）；
+  板面告警不会重复出现。
 
 ### 质量状态与复核标记（新增）
 

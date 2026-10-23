@@ -94,7 +94,8 @@
       均带标记，规则由 `PCB_REVIEW_WARNING_CODES` 配置（默认不含 `chain_drift`）
 - [x] 告警统一带 `stage`：拼接 `stitching`、设标准图失败 `saving`、板面处理
       `preparation`、检测 `reference_board`/`moving_board`；抽出 `with_stage`
-- [x] 测试：上传成功/校验/回滚、待测图可检测但不能冻结模板、复核规则、告警阶段（全量 158 passed）
+- [x] 报告顶层 `warnings` 按阶段汇总拼接与检测告警，板面告警不重复
+- [x] 测试：上传成功/校验/回滚、待测图可检测但不能冻结模板、复核规则、告警阶段与报告聚合（全量 160 passed）
 
 ## P0 剩余（建议顺序）
 

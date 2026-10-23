@@ -7,10 +7,32 @@ from backend.config.settings import Settings
 from backend.services.artifact_service import ArtifactService, SavedArtifact
 from backend.services.processing_pipeline import DetectionFlowOutcome
 from backend.services.run_workspace import RunWorkspace
+from backend.services.warning_tags import with_stage
 from backend.utils.time import now_iso
 
 EVALUATION_NOT_AVAILABLE = "not_available"
 EVALUATION_COMPONENT_MODEL_UNAVAILABLE = "component_inspection_unavailable"
+
+
+def aggregate_report_warnings(
+    stitching_quality: dict[str, Any] | None,
+    detection_warnings: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """报告顶层按阶段汇总告警：先拼接，再标准板/待测板/对齐。
+
+    板面告警已在检测质量里按 ``reference_board`` / ``moving_board`` 标记，
+    这里只补充检测质量没有覆盖的拼接阶段，避免重复。
+    """
+
+    warnings: list[dict[str, Any]] = []
+    if stitching_quality:
+        warnings.extend(
+            with_stage(
+                list(stitching_quality.get("warnings") or []), "stitching"
+            )
+        )
+    warnings.extend(detection_warnings or [])
+    return warnings
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +125,10 @@ class ReportService:
             "review_required": bool(
                 detection.quality.get("review_required", False)
             ),
-            "warnings": list(detection.quality.get("warnings", [])),
+            "warnings": aggregate_report_warnings(
+                outcome.stitched.quality if outcome.stitched is not None else None,
+                detection.quality.get("warnings"),
+            ),
         }
 
     def save_detection_report(

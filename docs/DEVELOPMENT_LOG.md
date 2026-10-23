@@ -3,6 +3,35 @@
 > 本文件按时间倒序记录。每条记录反映当时状态；当前测试数字、已实现模块和未实现清单
 > 以顶部最新记录、README、TODO 和 API_CONTRACT 为准。
 
+## 2026-10-22（晚）：待测图上传、复核标记与告警阶段
+
+### 本次完成
+
+- 新增 `POST /api/v1/kits/{kit_id}/images`（`detection_uploaded`）：上传逻辑与标准图
+  共用 `_store_uploaded_image`，落 `detection/uploads/`，不改写标准图/模板，失败回滚。
+- 冻结标准模板拒绝待测上传图来源，返回 `422 standard_source_invalid`；标准图、
+  拼接图、相机采集图仍可冻结。
+- 拼接、板面处理、检测结果与报告增加 `quality.review_required`；
+  `passed=false` 恒为 `true`，通过时由 `PCB_REVIEW_WARNING_CODES` 的告警码触发。
+- 告警统一带 `stage`：拼接 `stitching`、设标准图失败 `saving`、板面处理
+  `preparation`、检测 `reference_board`/`moving_board`；抽出 `with_stage` 替换
+  检测/模板服务里的两份重复实现。
+- 报告顶层 `warnings` 按阶段汇总拼接与检测告警，板面告警不重复。
+- 自测脚本 `tools/detection_selftest.py` 的待测图改走正式上传接口。
+
+### 验证
+
+- 全量测试：160 passed。
+- 18 个真实采集会话按默认复核规则统计：15 个通过中只有 2 个命中复核
+  （`40d777e3`、`ab71723d`，都是 `duplicate_capture`）；`chain_drift` 出现 40 次、
+  涉及 10 个通过会话，因此默认不纳入复核触发码。
+
+### 已知限制
+
+- `chain_drift` 的复核档位仍未定，需要按残差分布和板面尺寸确定阈值后再启用。
+- 报告顶层告警目前只有拼接与检测阶段；板面告警随检测质量的
+  `reference_board`/`moving_board` 提供，不额外平铺。
+
 ## 2026-10-22：拼接从顺序链改为帧对图
 
 落实同日确认的方向（见下一条记录），不改变对外接口。

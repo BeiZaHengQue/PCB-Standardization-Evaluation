@@ -18,12 +18,15 @@ from backend.services.kit_service import KitService
 from backend.storage.file_registry import FileRegistry
 from backend.storage.kit_store import KitStore
 from backend.utils.images import inspect_image, safe_original_filename
-from backend.utils.time import now_iso
+from backend.utils.time import now_iso, timestamp_slug
 from backend.vision.image_ops import load_bgr_image
 
 logger = logging.getLogger(__name__)
 
 AUTO_ANNOTATION_UNAVAILABLE = "auto_annotation_unavailable"
+
+# 上传的标准图直接落在套件的 ``standard/uploads/``，与任务产物放在同一层。
+_UPLOAD_SUBDIR = "standard/uploads"
 
 
 class ImageService:
@@ -52,12 +55,16 @@ class ImageService:
         decoded = inspect_image(data, self.settings.max_image_pixels)
 
         file_id = str(uuid4())
-        stored_name = f"{file_id}{decoded.extension}"
-        relative_path = f"kits/{canonical}/images/{stored_name}"
-        absolute_path = self.settings.data_dir / relative_path
         timestamp = now_iso()
+        stored_name = (
+            f"upload_{timestamp_slug(timestamp)}_{file_id[:8]}{decoded.extension}"
+        )
+        relative_path = f"kits/{canonical}/{_UPLOAD_SUBDIR}/{stored_name}"
+        absolute_path = self.settings.data_dir / relative_path
 
-        self.store.write_image_bytes(canonical, stored_name, data)
+        self.store.write_image_bytes(
+            canonical, stored_name, data, subdir=_UPLOAD_SUBDIR
+        )
 
         asset = {
             "id": file_id,

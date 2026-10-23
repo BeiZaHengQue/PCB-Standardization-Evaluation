@@ -18,8 +18,13 @@ class KitStore:
         data/kits/{kit_id}/images.json
         data/kits/{kit_id}/annotations.json
         data/kits/{kit_id}/preparations.json
-        data/kits/{kit_id}/images/{file_id}.jpg|.png
-        data/kits/{kit_id}/reports/{file_id}.json
+        data/kits/{kit_id}/standard/uploads/{文件名}
+        data/kits/{kit_id}/standard/runs/{时间}_{任务短ID}/{类别}/
+        data/kits/{kit_id}/detection/runs/{时间}_{任务短ID}/{类别}/
+        data/kits/{kit_id}/images/{文件名}（旧版平铺目录，仅历史数据）
+
+    ``images.json`` 仍记录所有输入资产（上传图、拼接图），实际位置由
+    ``file_registry`` 的 ``relative_path`` 决定，因此目录调整不影响读取。
     """
 
     def __init__(self, settings: Settings) -> None:
@@ -139,8 +144,10 @@ class KitStore:
         records.append(record)
         self._preparations_file(kit_id).write(records)
 
-    def write_image_bytes(self, kit_id: str, filename: str, data: bytes) -> Path:
-        return self._write_bytes(kit_id, "images", filename, data)
+    def write_image_bytes(
+        self, kit_id: str, filename: str, data: bytes, *, subdir: str = "images"
+    ) -> Path:
+        return self._write_bytes(kit_id, subdir, filename, data)
 
     def write_artifact_bytes(
         self, kit_id: str, subdir: str, filename: str, data: bytes

@@ -6,6 +6,7 @@ from typing import Any
 from backend.config.settings import Settings
 from backend.services.artifact_service import ArtifactService, SavedArtifact
 from backend.services.processing_pipeline import DetectionFlowOutcome
+from backend.services.run_workspace import RunWorkspace
 from backend.utils.time import now_iso
 
 EVALUATION_NOT_AVAILABLE = "not_available"
@@ -103,11 +104,16 @@ class ReportService:
         }
 
     def save_detection_report(
-        self, kit_id: str, job_id: str, report: dict[str, Any]
+        self,
+        kit_id: str,
+        job_id: str,
+        report: dict[str, Any],
+        *,
+        run: RunWorkspace | None = None,
     ) -> SavedArtifact:
         return self.artifact_service.write_json(
             kit_id,
             report,
             filename_prefix=f"detection_report_{job_id[:8]}",
-            subdir="reports",
+            subdir=run.category("report") if run is not None else "reports",
         )

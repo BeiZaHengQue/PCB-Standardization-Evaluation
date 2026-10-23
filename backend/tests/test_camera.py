@@ -417,6 +417,26 @@ def test_captures_are_saved_in_sequence_and_served_as_files(
     assert session["capture_count"] == 2
 
 
+def test_session_and_frames_use_readable_directory_layout(
+    camera_client: TestClient, settings: Settings
+) -> None:
+    session_id = open_session(camera_client)["session_id"]
+    response = camera_client.post(
+        f"/api/v1/camera/sessions/{session_id}/captures", json={}
+    )
+    assert response.status_code == 201
+    capture_id = response.json()["data"]["capture_id"]
+
+    # 目录名带时间前缀，帧文件带序号，人工浏览时无需对照 UUID。
+    session_dirs = [path for path in settings.camera_sessions_dir.iterdir() if path.is_dir()]
+    assert len(session_dirs) == 1
+    session_dir = session_dirs[0]
+    assert session_dir.name.endswith(session_id[:8])
+    assert (session_dir / "session.json").is_file()
+    frames = [path.name for path in (session_dir / "frames").iterdir()]
+    assert frames == [f"001_{capture_id[:8]}.jpg"]
+
+
 def test_close_releases_and_blocks_capture_and_preview(
     camera_client: TestClient,
 ) -> None:

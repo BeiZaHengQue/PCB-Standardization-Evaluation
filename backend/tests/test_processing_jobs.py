@@ -126,6 +126,7 @@ def test_image_processing_freezes_template_and_runs_detection_report(
     assert result["width"] > 600
     assert result["height"] > 400
     assert result["board"]["bbox"]
+    assert len(result["board"]["contour"]) >= 4
     assert result["quality"]["passed"] is True
     UUID(result["preparation_id"])
     assert client.get(result["rectified_image_url"]).status_code == 200
@@ -245,6 +246,12 @@ def test_processing_from_captures_stitches_before_extracting(
         assert result["stitched_image_id"]
         assert result["stitched_image_url"]
         assert client.get(result["stitched_image_url"]).status_code == 200
+        assert result["stitching_quality_report_url"]
+        quality_report = client.get(
+            result["stitching_quality_report_url"]
+        ).json()
+        assert quality_report["capture_ids"] == capture_ids
+        assert len(quality_report["pairs"]) == 3
 
         listing = client.get(f"/api/v1/kits/{kit['id']}/images").json()["data"]
         assert [image["kind"] for image in listing] == ["standard_stitched"]

@@ -27,6 +27,7 @@ from backend.services.preparation_service import (
     PreparationArtifact,
     PreparationService,
 )
+from backend.services.run_workspace import RunWorkspace
 from backend.services.stitching_service import StitchArtifact, StitchingService
 from backend.services.template_service import PreparedTemplate
 
@@ -100,6 +101,7 @@ class ProcessingPipeline:
         kit_id: str,
         source: ProcessingSource,
         *,
+        run: RunWorkspace | None = None,
         progress: ProgressCallback | None = None,
     ) -> StandardProcessingOutcome:
         kit = self.kit_service.get(kit_id)
@@ -111,7 +113,11 @@ class ProcessingPipeline:
             )
 
         source_image, image, stitched = self._load_source(
-            kit["id"], source, progress=progress, stitch_fraction=0.55
+            kit["id"],
+            source,
+            run=run,
+            progress=progress,
+            stitch_fraction=0.55,
         )
         self._report(progress, 0.60, "preparing", "提取并矫正 PCB 板面")
         preparation = self._prepare(
@@ -122,6 +128,7 @@ class ProcessingPipeline:
             failure_code=PROCESSING_BOARD_FAILED,
             failure_message="标准图板面提取失败",
             stitched=stitched,
+            run=run,
         )
         self._report(progress, 0.95, "saving", "保存板面处理结果")
         return StandardProcessingOutcome(
@@ -136,6 +143,7 @@ class ProcessingPipeline:
         kit_id: str,
         source: ProcessingSource,
         *,
+        run: RunWorkspace | None = None,
         progress: ProgressCallback | None = None,
     ) -> DetectionFlowOutcome:
         kit = self.kit_service.get(kit_id)
@@ -154,7 +162,11 @@ class ProcessingPipeline:
             self._report(progress, 0.35, "aligning", "配准到标准模板")
         else:
             source_image, image, stitched = self._load_source(
-                kit["id"], source, progress=progress, stitch_fraction=0.40
+                kit["id"],
+                source,
+                run=run,
+                progress=progress,
+                stitch_fraction=0.40,
             )
             self._report(progress, 0.45, "preparing", "提取并矫正待测板面")
             preparation = self._prepare(
@@ -165,6 +177,7 @@ class ProcessingPipeline:
                 failure_code=CODE_MOVING_BOARD_FAILED,
                 failure_message="待测图板面提取失败",
                 stitched=stitched,
+                run=run,
                 reference_board=template.board.get("quality"),
             )
             self._report(progress, 0.75, "aligning", "配准到标准模板")
@@ -195,6 +208,7 @@ class ProcessingPipeline:
         kit_id: str,
         source: ProcessingSource,
         *,
+        run: RunWorkspace | None,
         progress: ProgressCallback | None,
         stitch_fraction: float,
     ) -> tuple[dict[str, Any], np.ndarray, StitchArtifact | None]:
@@ -202,6 +216,7 @@ class ProcessingPipeline:
             stitched = self.stitching_service.stitch(
                 kit_id,
                 list(source.capture_ids),
+                run=run,
                 progress=_scaled_progress(progress, stitch_fraction),
             )
             return stitched.asset, stitched.image, stitched
@@ -234,6 +249,7 @@ class ProcessingPipeline:
         failure_code: str,
         failure_message: str,
         stitched: StitchArtifact | None,
+        run: RunWorkspace | None = None,
         reference_board: dict[str, Any] | None = None,
     ) -> PreparationArtifact:
         try:
@@ -242,6 +258,7 @@ class ProcessingPipeline:
                 image,
                 source_image_id=source_image_id,
                 source_kind=source_kind,
+                run=run,
             )
         except PreparationError as exc:
             quality = _preparation_quality(

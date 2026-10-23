@@ -272,7 +272,9 @@ class CameraService:
                 "label": label,
                 "captured_at": timestamp,
             }
-            relative_path = self.store.relative_capture_path(canonical, capture_id)
+            relative_path = self.store.relative_capture_path(
+                canonical, sequence, capture_id
+            )
             record = {
                 "file_id": capture_id,
                 "kit_id": None,
@@ -283,7 +285,7 @@ class CameraService:
                 "created_at": timestamp,
             }
 
-            self.store.write_capture(canonical, capture_id, data)
+            self.store.write_capture(canonical, sequence, capture_id, data)
             try:
                 self.registry.register(record)
                 captures.append(capture_data)

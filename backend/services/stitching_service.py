@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 import numpy as np
@@ -20,14 +20,16 @@ from backend.services.camera_service import CameraService
 from backend.services.image_service import ImageService
 from backend.services.kit_service import KitService
 from backend.services.pipeline_errors import PipelineError
+from backend.services.run_workspace import RunWorkspace
 from backend.storage.kit_store import KitStore
 from backend.vision.image_ops import load_bgr_image
-from backend.vision.stitcher import StitchResult, stitch_frames
+from backend.vision.stitcher import StitchOptions, StitchResult, stitch_frames
 
 logger = logging.getLogger(__name__)
 
 _STITCHED_JPEG_QUALITY = 95
 _DIAGNOSTIC_JPEG_QUALITY = 90
+_STITCH_OPTIONS = StitchOptions()
 
 ProgressCallback = Callable[[float, str, str], None]
 
@@ -38,6 +40,7 @@ class StitchArtifact:
     image: np.ndarray
     quality: dict[str, Any]
     diagnostic_url: str | None
+    quality_report_url: str | None
     warnings: list[dict[str, Any]]
 
     @property
@@ -98,22 +101,28 @@ class StitchingService:
         kit_id: str,
         capture_ids: list[str],
         *,
+        run: RunWorkspace | None = None,
         progress: ProgressCallback | None = None,
     ) -> StitchArtifact:
         self._report(progress, 0.05, "loading", "加载采集帧")
         frames = self._load_frames(capture_ids)
 
         self._report(progress, 0.20, "matching", "正在配准相邻帧")
-        result = stitch_frames(frames)
+        result = stitch_frames(frames, _STITCH_OPTIONS)
+        quality_report_url = self._save_quality_report(
+            kit_id, capture_ids, result, run
+        )
 
         if not result.quality.passed:
-            diagnostic_url = self._save_diagnostic(kit_id, result)
+            diagnostic_url = self._save_diagnostic(kit_id, result, run)
             details: dict[str, Any] = {
                 "reason": result.quality.failure_reason,
                 "quality": result.quality.to_dict(include_internal=True),
             }
             if diagnostic_url:
                 details["diagnostic_image_url"] = diagnostic_url
+            if quality_report_url:
+                details["quality_report_url"] = quality_report_url
             raise PipelineError(
                 result.quality.failure_code or STITCHING_FAILED,
                 result.quality.failure_message or "拼接失败",
@@ -122,8 +131,8 @@ class StitchingService:
             )
 
         self._report(progress, 0.90, "saving", "保存拼接结果")
-        asset = self._save_stitched(kit_id, result)
-        diagnostic_url = self._save_diagnostic(kit_id, result)
+        asset = self._save_stitched(kit_id, result, run)
+        diagnostic_url = self._save_diagnostic(kit_id, result, run)
         quality = result.quality.to_dict()
         warnings = list(quality.get("warnings", []))
         return StitchArtifact(
@@ -131,6 +140,7 @@ class StitchingService:
             image=result.image,
             quality=quality,
             diagnostic_url=diagnostic_url,
+            quality_report_url=quality_report_url,
             warnings=warnings,
         )
 
@@ -158,7 +168,10 @@ class StitchingService:
         return frames
 
     def _save_stitched(
-        self, kit_id: str, result: StitchResult
+        self,
+        kit_id: str,
+        result: StitchResult,
+        run: RunWorkspace | None,
     ) -> dict[str, Any]:
         assert result.image is not None
         try:
@@ -168,6 +181,7 @@ class StitchingService:
                 kind="standard_stitched",
                 filename_prefix="stitched",
                 quality=_STITCHED_JPEG_QUALITY,
+                subdir=_category(run, "stitched", fallback="images"),
             )
         except ArtifactWriteError as exc:
             raise PipelineError(
@@ -177,8 +191,35 @@ class StitchingService:
                 details={"reason": "stitched_save_failed"},
             ) from exc
 
+    def _save_quality_report(
+        self,
+        kit_id: str,
+        capture_ids: list[str],
+        result: StitchResult,
+        run: RunWorkspace | None,
+    ) -> str | None:
+        """把逐帧/逐对匹配指标落盘，便于人工记录与复调阈值。"""
+
+        payload = result.quality.to_dict(include_internal=True)
+        payload["capture_ids"] = list(capture_ids)
+        payload["options"] = asdict(_STITCH_OPTIONS)
+        try:
+            saved = self.artifact_service.write_json(
+                kit_id,
+                payload,
+                filename_prefix="stitching_quality",
+                subdir=_category(run, "stitched", fallback="quality"),
+            )
+            return saved.relative_url
+        except ArtifactWriteError:
+            logger.exception("保存拼接质量指标失败 kit_id=%s", kit_id)
+            return None
+
     def _save_diagnostic(
-        self, kit_id: str, result: StitchResult
+        self,
+        kit_id: str,
+        result: StitchResult,
+        run: RunWorkspace | None,
     ) -> str | None:
         if result.diagnostic_image is None:
             return None
@@ -188,6 +229,7 @@ class StitchingService:
                 result.diagnostic_image,
                 filename_prefix="stitching_diagnostic",
                 quality=_DIAGNOSTIC_JPEG_QUALITY,
+                subdir=_category(run, "stitched", fallback="images"),
             )
             return saved.relative_url
         except ArtifactWriteError:
@@ -203,3 +245,9 @@ class StitchingService:
     ) -> None:
         if progress is not None:
             progress(value, stage, message)
+
+
+def _category(run: RunWorkspace | None, name: str, *, fallback: str) -> str:
+    """有任务工作区时按类别归档，没有时退回旧的平铺目录。"""
+
+    return run.category(name) if run is not None else fallback

@@ -47,13 +47,8 @@ def test_upload_png_saves_file_and_updates_kit(
     detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
     assert detail["standard_image"] == image
 
-    stored = (
-        settings.data_dir
-        / "kits"
-        / kit["id"]
-        / "images"
-        / f"{image['id']}.png"
-    )
+    upload_dir = settings.data_dir / "kits" / kit["id"] / "standard" / "uploads"
+    stored = next(upload_dir.glob(f"upload_*_{image['id'][:8]}.png"))
     assert stored.is_file()
 
     listed = client.get(f"/api/v1/kits/{kit['id']}/images").json()
@@ -177,10 +172,11 @@ def test_original_filename_is_sanitized(client: TestClient, settings: Settings) 
     )
 
     assert data["image"]["original_filename"] == "pcb.png"
-    images_dir = settings.data_dir / "kits" / kit["id"] / "images"
-    assert [path.name for path in images_dir.iterdir()] == [
-        f"{data['image']['id']}.png"
-    ]
+    upload_dir = settings.data_dir / "kits" / kit["id"] / "standard" / "uploads"
+    names = [path.name for path in upload_dir.iterdir()]
+    assert len(names) == 1
+    assert names[0].startswith("upload_")
+    assert names[0].endswith(f"_{data['image']['id'][:8]}.png")
 
 
 def test_reupload_keeps_old_image_and_switches_standard(client: TestClient) -> None:
@@ -208,7 +204,8 @@ def test_reupload_keeps_old_image_and_switches_standard(client: TestClient) -> N
 def test_delete_kit_removes_images_and_registry(client: TestClient, settings: Settings) -> None:
     kit = create_kit(client)
     image = upload_standard_image(client, kit["id"])["image"]
-    stored = settings.data_dir / "kits" / kit["id"] / "images" / f"{image['id']}.png"
+    upload_dir = settings.data_dir / "kits" / kit["id"] / "standard" / "uploads"
+    stored = next(upload_dir.glob(f"upload_*_{image['id'][:8]}.png"))
     assert stored.is_file()
 
     assert client.delete(f"/api/v1/kits/{kit['id']}").status_code == 200

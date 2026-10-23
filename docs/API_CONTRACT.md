@@ -423,7 +423,8 @@ POST /api/v1/kits/{kit_id}/stitching-jobs
 {"capture_ids": ["uuid", "uuid"], "set_as_standard": false}
 ```
 
-- `capture_ids` 顺序即拍摄顺序；引擎只配准相邻帧，因此相邻拍摄必须在空间上连续且有重叠。
+- `capture_ids` 顺序即拍摄顺序；相邻拍摄必须在空间上连续且有重叠。引擎会额外补配预测重叠
+  ≥15% 的非相邻帧对，额外帧对失败只丢弃该边，不影响相邻帧的门槛。
 - 至少 2 张、最多 200 张；少于 2 张返回 `422 stitching_insufficient_images`，`details` 为 `{"provided": 1, "minimum": 2}`。
 - 重复的 `capture_id` 返回 `422 validation_error`，`details.duplicates` 列出重复值。
 - 非 UUID 或不属于任何采集会话的 `capture_id` 返回 `422 validation_error`。
@@ -487,7 +488,8 @@ GET /api/v1/jobs/{job_id}
       "score": null,
       "warnings": []
     },
-    "diagnostic_image_url": "/api/v1/files/uuid"
+    "diagnostic_image_url": "/api/v1/files/uuid",
+    "quality_report_url": "/api/v1/files/uuid"
   },
   "error": null
 }
@@ -495,7 +497,16 @@ GET /api/v1/jobs/{job_id}
 
 - 拼接图追加到套件图片列表，`ImageAsset.kind=standard_stitched`。
 - 诊断图是可访问的登记文件，但不加入 `images.json`，因此不会出现在套件图片列表中。
-- `quality.score` 固定为 `null`，当前没有经验证的质量评分方法；`warnings` 目前可能包含 `duplicate_capture`、`low_coverage`、`downscaled_output`、`set_standard_failed`。
+- `quality_report_url` 是落盘的拼接质量 JSON（任务目录下的 `stitched/stitching_quality_*.json`），不进入套件图片列表；
+  无论成功或失败都会写出，内容包含 `capture_ids`、本次生效的 `options`、逐帧清晰度/亮度、
+  逐对 `matches`/`inliers`/`inlier_ratio`/`overlap_ratio`/`overlap_correlation`/`reprojection_error`
+  和失败原因，便于人工记录与复调阈值。写盘失败时该字段为 `null`，不影响拼接结果。
+  另外包含帧对图 `pair_graph`（`edges`：`a`/`b`/`adjacent`/`ok`/`matches`/`inliers`/`inlier_ratio`/
+  `overlap_ratio`/`weight`/`tree`/`reason_code`/`predicted_overlap_ratio`，以及 `tree_edges`）
+  和非树边闭环残差 `chain_residuals`（`a`/`b`/`residual_px`/`inliers`，按残差降序）。
+- `quality.score` 固定为 `null`，当前没有经验证的质量评分方法；`warnings` 目前可能包含 `duplicate_capture`、`exposure_difference`、`chain_drift`、`low_coverage`、`downscaled_output`、`set_standard_failed`。
+  `chain_drift` 表示某个非树边的帧对变换与生成树预测相差超过 `max_loop_residual`（默认 8px），
+  拼接结果可能错位；它只是告警，不改变拼接是否成功。
 - `set_as_standard=true` 但切换标准图失败时，任务仍为 `succeeded`，`warnings` 增加 `set_standard_failed`，可改用 `from-stitch` 重试。
 
 失败时：
@@ -523,14 +534,15 @@ GET /api/v1/jobs/{job_id}
         "frames": [],
         "pairs": []
       },
-      "diagnostic_image_url": "/api/v1/files/uuid"
+      "diagnostic_image_url": "/api/v1/files/uuid",
+      "quality_report_url": "/api/v1/files/uuid"
     }
   }
 }
 ```
 
-- `details.reason` 取值：`blur`、`exposure_mismatch`、`feature_insufficient`、`overlap_insufficient`、`geometry_inconsistent`、`homography_failed`、`output_too_large`、`invalid_frame`、`capture_decode_failed`、`capture_missing`、`kit_deleted`。
-- `details.quality` 含每帧清晰度/亮度、每对匹配数/内点数/重叠率/重投影误差，供前端提示补拍。
+- `details.reason` 取值：`blur`、`exposure_mismatch`、`feature_insufficient`、`overlap_insufficient`、`overlap_mismatch`、`geometry_inconsistent`、`homography_failed`、`output_too_large`、`invalid_frame`、`capture_decode_failed`、`capture_missing`、`kit_deleted`。
+- `details.quality` 含每帧清晰度/亮度、每对匹配数/内点数/内点比例/重叠率/重叠区纹理相关性（`overlap_correlation`）/重投影误差，供前端提示补拍。
 - 失败任务不会产生 `result`，也不会生成拼接图资产；诊断图仍可访问。
 - `error.code` 直接返回 HTTP 的只有创建请求的 `stitching_insufficient_images`。`stitching_failed`、`job_interrupted` 是任务状态里的错误码，不是 HTTP 响应错误。
 
@@ -600,9 +612,17 @@ GET /api/v1/jobs/{job_id}
   "stitched_image_id": null,
   "stitched_image_url": null,
   "diagnostic_image_url": null,
+  "stitching_quality_report_url": null,
   "width": 718,
   "height": 519,
-  "board": {"quad": [], "bbox": [], "angle": 0.0, "homography": [], "quality": {}},
+  "board": {
+    "quad": [],
+    "contour": [],
+    "bbox": [],
+    "angle": 0.0,
+    "homography": [],
+    "quality": {}
+  },
   "quality": {
     "passed": true,
     "warnings": [],
@@ -613,6 +633,8 @@ GET /api/v1/jobs/{job_id}
 ```
 
 - 矫正图、拼接图、诊断图均单独登记；矫正图不追加到 `images.json`。
+- 输入为 `capture_ids` 时，`stitching_quality_report_url` 指向本次拼接落盘的质量 JSON，
+  结构与拼接任务的 `quality_report_url` 相同；输入为 `image_id` 时为 `null`。
 - 处理记录追加到 `preparations.json`，可通过 `preparation_id` 冻结模板或直接检测。
 - 标准板处理无需事先有标准图；`preparation_id` 不能作为处理任务输入。
 - 失败码：标准板提取失败为 `processing_board_failed`，阶段 `preparing`；
@@ -705,6 +727,7 @@ GET /api/v1/detection-jobs/{job_id}/report
   "rectified_image_id": "uuid",
   "rectified_image_url": "/api/v1/files/uuid",
   "stitched_image_url": null,
+  "stitching_quality_report_url": null,
   "aligned_image_id": "uuid",
   "aligned_image_url": "/api/v1/files/uuid",
   "overlay_image_url": "/api/v1/files/uuid",
@@ -802,7 +825,7 @@ GET /api/v1/detection-jobs/{job_id}/report
 }
 ```
 
-- 报告也保存为 `data/kits/{kit_id}/reports/{file_id}.json`，`report_url` 可直接下载。
+- 报告也保存为任务目录下的 `report/detection_report_*.json`，`report_url` 可直接下载。
 - 报告版本当前为 `1`；字段扩展必须保持向后兼容。
 
 ### 标准模板缓存

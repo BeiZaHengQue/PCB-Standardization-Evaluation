@@ -43,8 +43,45 @@ def make_pcb_canvas(width: int = 900, height: int = 700, seed: int = 7) -> np.nd
     return np.clip(image.astype(np.float32) + texture, 0, 255).astype(np.uint8)
 
 
-def rotate_with_alpha(image: np.ndarray, angle: float) -> tuple[np.ndarray, np.ndarray]:
-    """旋转图像并返回有效区域掩码，用于把 PCB 放到背景上。"""
+def make_repetitive_pcb_canvas(
+    width: int = 900,
+    height: int = 700,
+    seed: int = 3,
+    spacing: int = 52,
+    labels: int = 12,
+) -> np.ndarray:
+    """重复焊盘阵列的低纹理板，用于验证低内点比例下的拼接稳定性。"""
+
+    rng = np.random.default_rng(seed)
+    image = np.full((height, width, 3), (30, 55, 38), dtype=np.uint8)
+    for y in range(30, height - 30, spacing):
+        for x in range(30, width - 30, spacing):
+            cv2.rectangle(image, (x - 7, y - 4), (x + 7, y + 4), (90, 90, 95), -1)
+            cv2.rectangle(image, (x - 5, y - 2), (x + 5, y + 2), (30, 25, 170), -1)
+    for index in range(labels):
+        x = int(rng.integers(20, width - 90))
+        y = int(rng.integers(30, height - 20))
+        cv2.putText(
+            image,
+            f"R{index + 1}",
+            (x, y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (230, 230, 230),
+            1,
+            cv2.LINE_AA,
+        )
+    texture = rng.normal(0, 3.0, image.shape).astype(np.float32)
+    return np.clip(image.astype(np.float32) + texture, 0, 255).astype(np.uint8)
+
+
+def rotate_with_alpha(
+    image: np.ndarray, angle: float, alpha: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """旋转图像并返回有效区域掩码，用于把 PCB 放到背景上。
+
+    ``alpha`` 可选，用来保留异形板自身的轮廓；默认旋转整幅图。
+    """
 
     height, width = image.shape[:2]
     center = (width / 2.0 - 0.5, height / 2.0 - 0.5)
@@ -58,8 +95,11 @@ def rotate_with_alpha(image: np.ndarray, angle: float) -> tuple[np.ndarray, np.n
     rotated = cv2.warpAffine(
         image, matrix, (new_width, new_height), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0)
     )
+    source_alpha = (
+        np.full((height, width), 255, dtype=np.uint8) if alpha is None else alpha
+    )
     mask = cv2.warpAffine(
-        np.full((height, width), 255, dtype=np.uint8),
+        source_alpha,
         matrix,
         (new_width, new_height),
         flags=cv2.INTER_NEAREST,
@@ -86,6 +126,64 @@ def make_board_scene(
         board, board_mask = rotate_with_alpha(board, angle)
     else:
         board_mask = np.full(board.shape[:2], 255, dtype=np.uint8)
+
+    return _place_on_canvas(
+        board,
+        board_mask,
+        canvas_width,
+        canvas_height,
+        background,
+        offset=offset,
+    )
+
+
+def make_irregular_board_scene(
+    *,
+    board_width: int = 720,
+    board_height: int = 520,
+    canvas_width: int = 1100,
+    canvas_height: int = 900,
+    background: tuple[int, int, int] = (15, 15, 15),
+    angle: float = 0.0,
+    seed: int = 7,
+) -> tuple[np.ndarray, np.ndarray]:
+    """把带缺口的 L 形 PCB 放到背景上，返回 (场景图, 板面真值掩码)。"""
+
+    board = make_pcb_canvas(board_width, board_height, seed=seed)
+    cut_width = max(1, board_width // 3)
+    cut_height = max(1, board_height // 3)
+    polygon = np.array(
+        [
+            [0, 0],
+            [board_width - 1, 0],
+            [board_width - 1, board_height - cut_height],
+            [board_width - cut_width, board_height - cut_height],
+            [board_width - cut_width, board_height - 1],
+            [0, board_height - 1],
+        ],
+        dtype=np.int32,
+    )
+    board_mask = np.zeros(board.shape[:2], dtype=np.uint8)
+    cv2.fillPoly(board_mask, [polygon], 255)
+    board = cv2.bitwise_and(board, board, mask=board_mask)
+    if angle:
+        board, board_mask = rotate_with_alpha(board, angle, board_mask)
+
+    return _place_on_canvas(
+        board, board_mask, canvas_width, canvas_height, background
+    )
+
+
+def _place_on_canvas(
+    board: np.ndarray,
+    board_mask: np.ndarray,
+    canvas_width: int,
+    canvas_height: int,
+    background: tuple[int, int, int],
+    *,
+    offset: tuple[int, int] = (0, 0),
+) -> tuple[np.ndarray, np.ndarray]:
+    """把板图和板面掩码贴到背景中央，返回 (场景图, 真值掩码)。"""
 
     canvas = np.full((canvas_height, canvas_width, 3), background, dtype=np.uint8)
     truth = np.zeros((canvas_height, canvas_width), dtype=np.uint8)

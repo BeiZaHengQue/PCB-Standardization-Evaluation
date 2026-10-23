@@ -12,6 +12,10 @@ from backend.vision.image_ops import to_bgr
 
 logger = logging.getLogger(__name__)
 
+# 归一化距离权重是 0..1，相差不超过该值的两帧视为处在同一条接缝上。
+# 对应的实际宽度与画面尺寸相关（720p 约数像素），只用于柔化接缝、不参与配准。
+_SEAM_BLEND_BAND = 0.02
+
 
 @dataclass(frozen=True, slots=True)
 class StitchOptions:
@@ -21,15 +25,23 @@ class StitchOptions:
     max_output_pixels: int = 24_000_000
     max_output_dimension: int = 12_000
     min_images: int = 2
-    min_matches: int = 30
-    min_inlier_ratio: float = 0.30
+    sift_features: int = 8000
+    sift_contrast_threshold: float = 0.01
+    min_matches: int = 20
+    min_inliers: int = 12
+    min_inlier_ratio: float = 0.20
     min_overlap_ratio: float = 0.15
+    min_overlap_correlation: float = 0.30
     min_blur_variance: float = 20.0
     max_exposure_delta: float = 40.0
     max_reprojection_error: float = 4.0
     ransac_threshold: float = 5.0
     lowe_ratio: float = 0.7
     correct_exposure: bool = False
+    # 帧对图：相邻帧之外，按预测重叠率补充若干帧对，用强连接分摊长链误差。
+    max_extra_edges_per_frame: int = 3
+    # 非树边的闭环残差超过该值（原始像素）时告警，提示拼接可能存在错位。
+    max_loop_residual: float = 8.0
 
 
 @dataclass(slots=True)
@@ -51,6 +63,7 @@ class PairQuality:
     reprojection_error: float
     ok: bool
     exposure_delta: float = 0.0
+    overlap_correlation: float = 0.0
     reason_code: str | None = None
     reason_message: str | None = None
 
@@ -66,6 +79,8 @@ class StitchQuality:
     coverage_ratio: float | None
     frames: list[FrameQuality]
     pairs: list[PairQuality]
+    pair_graph: dict[str, Any] | None = None
+    chain_residuals: list[dict[str, Any]] | None = None
 
     def to_dict(self, *, include_internal: bool = False) -> dict[str, Any]:
         quality = {
@@ -82,6 +97,8 @@ class StitchQuality:
                     "failure_message": self.failure_message,
                     "frames": [asdict(frame) for frame in self.frames],
                     "pairs": [asdict(pair) for pair in self.pairs],
+                    "pair_graph": self.pair_graph,
+                    "chain_residuals": _serialized_residuals(self.chain_residuals),
                 }
             )
         return quality
@@ -93,6 +110,19 @@ class StitchResult:
     diagnostic_image: np.ndarray | None
     quality: StitchQuality
     scale: float
+
+
+def _serialized_residuals(
+    residuals: Sequence[dict[str, Any]] | None,
+) -> list[dict[str, Any]] | None:
+    """闭环残差在内存里保留原始精度，落盘时统一保留两位小数。"""
+
+    if residuals is None:
+        return None
+    return [
+        {**item, "residual_px": round(float(item["residual_px"]), 2)}
+        for item in residuals
+    ]
 
 
 @dataclass(slots=True)
@@ -109,14 +139,41 @@ class _FrameFeatures:
     descriptors: np.ndarray | None
 
 
+@dataclass(frozen=True, slots=True)
+class _OverlapStats:
+    exposure_delta: float
+    correlation: float
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _GraphEdge:
+    """帧对图中的一条边；``homography`` 把 ``b`` 的坐标变换到 ``a``。"""
+
+    a: int
+    b: int
+    homography: np.ndarray
+    matches: int
+    inliers: int
+    inlier_ratio: float
+    overlap_ratio: float
+    adjacent: bool
+
+    @property
+    def weight(self) -> float:
+        """内点数与内点比例都高的连接更可信，应优先承担误差传播。"""
+
+        return float(self.inliers) * float(self.inlier_ratio)
+
+
 def stitch_frames(
     frames: Sequence[np.ndarray],
     options: StitchOptions | None = None,
 ) -> StitchResult:
     """按拍摄顺序拼接图像。
 
-    只处理相邻帧，调用方需保证 capture sequence 是空间上连续的拍摄顺序。
-    任何一对相邻帧失败都会整体失败，并保留诊断图和数值指标。
+    先配准相邻帧，再用顺序链预测的非相邻帧对补成帧对图；只要相邻帧配准
+    成功，图就必然连通。任何一对相邻帧失败都会整体失败，并保留诊断图和
+    数值指标。
     """
 
     opts = options or StitchOptions()
@@ -191,12 +248,15 @@ def stitch_frames(
             warnings.append(
                 {
                     "code": "exposure_difference",
-                    "message": f"第 {index - 1} 张与第 {index} 张整体亮度差异较大，请留意接缝",
+                    "message": (
+                        f"第 {index - 1} 张与第 {index} 张整体亮度差异较大，请留意接缝"
+                    ),
                 }
             )
 
     pairs: list[PairQuality] = []
     homographies: list[np.ndarray] = []
+    edges: list[_GraphEdge] = []
     diagnostic: np.ndarray | None = None
     # 每帧特征只提取一次；相邻帧复用，避免长链重复做 SIFT。
     feature_cache: list[_FrameFeatures | None] = [None] * len(prepared)
@@ -207,8 +267,8 @@ def stitch_frames(
         pair, homography_feature, visual = _match_pair(
             previous.feature_gray,
             current.feature_gray,
-            _cached_features(feature_cache, prepared, index - 1),
-            _cached_features(feature_cache, prepared, index),
+            _cached_features(feature_cache, prepared, index - 1, opts),
+            _cached_features(feature_cache, prepared, index, opts),
             opts,
             index,
         )
@@ -226,7 +286,8 @@ def stitch_frames(
             return _failure(
                 code="stitching_failed",
                 reason=pair.reason_code or "pair_failed",
-                message=pair.reason_message or f"第 {index - 1} 张与第 {index} 张无法配准",
+                message=pair.reason_message
+                or f"第 {index - 1} 张与第 {index} 张无法配准",
                 frame_quality=frame_quality,
                 pairs=pairs,
                 diagnostic=visual,
@@ -236,13 +297,26 @@ def stitch_frames(
             warnings.append(
                 {
                     "code": "duplicate_capture",
-                    "message": f"第 {index - 1} 张与第 {index} 张几乎完全重叠，可能重复拍摄",
+                    "message": (
+                        f"第 {index - 1} 张与第 {index} 张几乎完全重叠，可能重复拍摄"
+                    ),
                 }
             )
 
-        homographies.append(
-            _feature_homography_to_full(
-                homography_feature, previous, current
+        homography = _feature_homography_to_full(
+            homography_feature, previous, current
+        )
+        homographies.append(homography)
+        edges.append(
+            _GraphEdge(
+                a=index - 1,
+                b=index,
+                homography=homography,
+                matches=pair.matches,
+                inliers=pair.inliers,
+                inlier_ratio=pair.inlier_ratio,
+                overlap_ratio=pair.overlap_ratio,
+                adjacent=True,
             )
         )
 
@@ -250,8 +324,41 @@ def stitch_frames(
     for homography in homographies:
         cumulative.append(cumulative[-1] @ homography)
 
+    # 相邻链只能把误差逐级传下去；用链结果预测哪些非相邻帧对仍有足够重叠，
+    # 再对它们复核配准门槛，补成一张帧对图。
+    graph_records, extra_edges = _match_extra_pairs(
+        prepared, feature_cache, cumulative, opts
+    )
+    edges.extend(extra_edges)
+
+    tree = _maximum_spanning_tree(edges, len(prepared))
+    transforms = _transforms_from_tree(tree, len(prepared))
+    tree_edges = [(edge.a, edge.b) for edge in tree]
+    if transforms is None:
+        # 相邻对全部成功时图必然连通；这里只是防御性回退。
+        logger.warning("帧对图无法构建一致变换，回退到顺序单应链")
+        transforms = cumulative
+        tree_edges = []
+
+    residuals = _chain_residuals(
+        edges, transforms, prepared, {(a, b) for a, b in tree_edges}
+    )
+    for item in residuals:
+        if item["residual_px"] > opts.max_loop_residual:
+            warnings.append(
+                {
+                    "code": "chain_drift",
+                    "message": (
+                        f"第 {item['a']} 张与第 {item['b']} 张闭环残差 "
+                        f"{item['residual_px']:.1f}px，拼接结果可能存在错位"
+                    ),
+                }
+            )
+
+    pair_graph = _pair_graph_record(edges, graph_records, tree_edges)
+
     corners: list[np.ndarray] = []
-    for frame, transform in zip(prepared, cumulative):
+    for frame, transform in zip(prepared, transforms):
         height, width = frame.bgr.shape[:2]
         rect = np.float32([[0, 0], [width, 0], [width, height], [0, height]])
         corners.append(cv2.perspectiveTransform(rect.reshape(-1, 1, 2), transform).reshape(-1, 2))
@@ -264,6 +371,9 @@ def stitch_frames(
             frame_quality=frame_quality,
             pairs=pairs,
             diagnostic=diagnostic,
+            warnings=warnings,
+            pair_graph=pair_graph,
+            chain_residuals=residuals,
         )
 
     min_x, min_y = all_corners.min(axis=0)
@@ -278,6 +388,9 @@ def stitch_frames(
             frame_quality=frame_quality,
             pairs=pairs,
             diagnostic=diagnostic,
+            warnings=warnings,
+            pair_graph=pair_graph,
+            chain_residuals=residuals,
         )
 
     scale = 1.0
@@ -293,6 +406,9 @@ def stitch_frames(
             frame_quality=frame_quality,
             pairs=pairs,
             diagnostic=diagnostic,
+            warnings=warnings,
+            pair_graph=pair_graph,
+            chain_residuals=residuals,
         )
     if scale < 0.99:
         warnings.append(
@@ -312,11 +428,11 @@ def stitch_frames(
         ],
         dtype=np.float64,
     )
-    output_transforms = [translate @ transform for transform in cumulative]
+    output_transforms = [translate @ transform for transform in transforms]
 
     reference_brightness = frame_quality[0].mean_brightness
-    accumulator = np.zeros((canvas_height, canvas_width, 3), dtype=np.float32)
-    weight_sum = np.zeros((canvas_height, canvas_width), dtype=np.float32)
+    mosaic = np.zeros((canvas_height, canvas_width, 3), dtype=np.uint8)
+    best_weight = np.zeros((canvas_height, canvas_width), dtype=np.float32)
 
     for index, (frame, transform) in enumerate(zip(prepared, output_transforms)):
         source = frame.bgr
@@ -348,6 +464,9 @@ def stitch_frames(
                 frame_quality=frame_quality,
                 pairs=pairs,
                 diagnostic=diagnostic,
+                warnings=warnings,
+                pair_graph=pair_graph,
+                chain_residuals=residuals,
             )
 
         distance = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
@@ -355,14 +474,32 @@ def stitch_frames(
         weight = np.zeros_like(distance, dtype=np.float32)
         if peak > 0:
             weight[inside] = distance[inside] / peak
-        weight[inside] += 0.05
+        weight[inside] = np.maximum(weight[inside], 1e-3)
 
-        accumulator += warped.astype(np.float32) * weight[..., None]
-        weight_sum += weight
+        # 每个像素以“离自己画面边界最远”的一帧为准，而不是把重叠帧加权平均：
+        # 累计单应存在像素级残差，平均会把这些错位叠成重影。
+        delta = weight - best_weight
+        replace = (best_weight <= 0) | (delta > _SEAM_BLEND_BAND)
+        mosaic[replace] = warped[replace]
+        best_weight[replace] = weight[replace]
 
-    blended = accumulator / np.maximum(weight_sum[..., None], 1e-6)
-    image = np.clip(blended, 0, 255).astype(np.uint8)
-    coverage_ratio = float((weight_sum > 0).mean())
+        # 只在两帧权重几乎相同的位置（自然接缝的数像素内）做线性过渡，
+        # 既不会把大片重叠区平均成重影，又不会留下硬切口。
+        blend = inside & (~replace) & (np.abs(delta) <= _SEAM_BLEND_BAND)
+        if np.any(blend):
+            new_weight = weight[blend][:, None]
+            old_weight = best_weight[blend][:, None]
+            mosaic[blend] = np.rint(
+                (
+                    warped[blend].astype(np.float32) * new_weight
+                    + mosaic[blend].astype(np.float32) * old_weight
+                )
+                / np.maximum(new_weight + old_weight, 1e-6)
+            ).astype(np.uint8)
+            best_weight[blend] = np.maximum(best_weight[blend], weight[blend])
+
+    image = mosaic
+    coverage_ratio = float((best_weight > 0).mean())
 
     if coverage_ratio < 0.35:
         warnings.append(
@@ -373,9 +510,12 @@ def stitch_frames(
         )
 
     logger.info(
-        "拼接完成 frames=%s pairs=%s canvas=%sx%s scale=%.3f coverage=%.3f",
+        "拼接完成 frames=%s pairs=%s graph_edges=%s tree_edges=%s canvas=%sx%s "
+        "scale=%.3f coverage=%.3f",
         len(prepared),
         len(pairs),
+        len(edges),
+        len(tree_edges),
         canvas_width,
         canvas_height,
         scale,
@@ -394,13 +534,20 @@ def stitch_frames(
             coverage_ratio=coverage_ratio,
             frames=frame_quality,
             pairs=pairs,
+            pair_graph=pair_graph,
+            chain_residuals=residuals,
         ),
         scale=scale,
     )
 
 
-def _extract_features(gray: np.ndarray) -> _FrameFeatures:
-    sift = cv2.SIFT_create(nfeatures=5000, contrastThreshold=0.03)
+def _extract_features(
+    gray: np.ndarray, opts: StitchOptions
+) -> _FrameFeatures:
+    sift = cv2.SIFT_create(
+        nfeatures=opts.sift_features,
+        contrastThreshold=opts.sift_contrast_threshold,
+    )
     keypoints, descriptors = sift.detectAndCompute(gray, None)
     return _FrameFeatures(
         keypoints=keypoints if keypoints is not None else (),
@@ -412,12 +559,276 @@ def _cached_features(
     cache: list[_FrameFeatures | None],
     prepared: Sequence[_PreparedFrame],
     index: int,
+    opts: StitchOptions,
 ) -> _FrameFeatures:
     features = cache[index]
     if features is None:
-        features = _extract_features(prepared[index].feature_gray)
+        features = _extract_features(prepared[index].feature_gray, opts)
         cache[index] = features
     return features
+
+
+def _match_extra_pairs(
+    prepared: Sequence[_PreparedFrame],
+    feature_cache: list[_FrameFeatures | None],
+    cumulative: Sequence[np.ndarray],
+    opts: StitchOptions,
+) -> tuple[list[dict[str, Any]], list[_GraphEdge]]:
+    """配准非相邻的候选帧对。
+
+    候选帧对由顺序链的累计变换预测重叠率得到；配准仍走与相邻帧相同的
+    门槛，失败的帧对只记录并丢弃，不会让整个拼接失败。
+    """
+
+    records: list[dict[str, Any]] = []
+    edges: list[_GraphEdge] = []
+    for predicted, a, b in _extra_candidates(prepared, cumulative, opts):
+        pair, homography_feature, _visual = _match_pair(
+            prepared[a].feature_gray,
+            prepared[b].feature_gray,
+            _cached_features(feature_cache, prepared, a, opts),
+            _cached_features(feature_cache, prepared, b, opts),
+            opts,
+            b,
+            label=f"第 {a} 张与第 {b} 张",
+            draw_visual=False,
+        )
+        ok = pair.ok and homography_feature is not None
+        weight = float(pair.inliers) * pair.inlier_ratio if ok else 0.0
+        records.append(
+            {
+                "a": a,
+                "b": b,
+                "adjacent": False,
+                "ok": ok,
+                "matches": pair.matches,
+                "inliers": pair.inliers,
+                "inlier_ratio": round(pair.inlier_ratio, 4),
+                "overlap_ratio": round(pair.overlap_ratio, 4),
+                "weight": round(weight, 2),
+                "tree": False,
+                "reason_code": pair.reason_code,
+                "predicted_overlap_ratio": round(predicted, 4),
+            }
+        )
+        if not ok or homography_feature is None:
+            logger.info(
+                "额外帧对未通过 a=%s b=%s reason=%s inliers=%s predicted_overlap=%.3f",
+                a,
+                b,
+                pair.reason_code,
+                pair.inliers,
+                predicted,
+            )
+            continue
+        edges.append(
+            _GraphEdge(
+                a=a,
+                b=b,
+                homography=_feature_homography_to_full(
+                    homography_feature, prepared[a], prepared[b]
+                ),
+                matches=pair.matches,
+                inliers=pair.inliers,
+                inlier_ratio=pair.inlier_ratio,
+                overlap_ratio=pair.overlap_ratio,
+                adjacent=False,
+            )
+        )
+    return records, edges
+
+
+def _extra_candidates(
+    prepared: Sequence[_PreparedFrame],
+    cumulative: Sequence[np.ndarray],
+    opts: StitchOptions,
+) -> list[tuple[float, int, int]]:
+    """按顺序链预测的重叠率挑选额外帧对，并限制每帧的额外连边数。"""
+
+    candidates: list[tuple[float, int, int]] = []
+    for a in range(len(prepared)):
+        for b in range(a + 2, len(prepared)):
+            relative = _relative_homography(cumulative[a], cumulative[b])
+            if relative is None:
+                continue
+            height_a, width_a = prepared[a].bgr.shape[:2]
+            height_b, width_b = prepared[b].bgr.shape[:2]
+            predicted = _overlap_ratio(
+                relative, (width_b, height_b), (width_a, height_a)
+            )
+            if predicted >= opts.min_overlap_ratio:
+                candidates.append((predicted, a, b))
+
+    # 预测重叠越大越可能配准成功；同分时优先靠近的帧对。
+    candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+    selected: list[tuple[float, int, int]] = []
+    per_frame = [0] * len(prepared)
+    for predicted, a, b in candidates:
+        if (
+            per_frame[a] >= opts.max_extra_edges_per_frame
+            or per_frame[b] >= opts.max_extra_edges_per_frame
+        ):
+            continue
+        selected.append((predicted, a, b))
+        per_frame[a] += 1
+        per_frame[b] += 1
+    return selected
+
+
+def _relative_homography(
+    transform_a: np.ndarray, transform_b: np.ndarray
+) -> np.ndarray | None:
+    """返回把 ``b`` 的坐标变换到 ``a`` 的单应矩阵（两者都是到同一坐标系的变换）。"""
+
+    try:
+        relative = np.linalg.inv(transform_a) @ transform_b
+    except np.linalg.LinAlgError:
+        return None
+    if not np.all(np.isfinite(relative)) or abs(float(relative[2, 2])) < 1e-9:
+        return None
+    return relative / relative[2, 2]
+
+
+def _maximum_spanning_tree(
+    edges: Sequence[_GraphEdge], node_count: int
+) -> list[_GraphEdge]:
+    """按内点数×内点比取最大生成树，让强连接承担误差传播。"""
+
+    parent = list(range(node_count))
+
+    def find(node: int) -> int:
+        while parent[node] != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    tree: list[_GraphEdge] = []
+    for edge in sorted(edges, key=lambda item: (-item.weight, item.a, item.b)):
+        root_a, root_b = find(edge.a), find(edge.b)
+        if root_a == root_b:
+            continue
+        parent[root_a] = root_b
+        tree.append(edge)
+        if len(tree) == node_count - 1:
+            break
+    return tree
+
+
+def _transforms_from_tree(
+    tree: Sequence[_GraphEdge], node_count: int
+) -> list[np.ndarray] | None:
+    """沿生成树把各帧变换到第 0 帧坐标系；图不连通时返回 ``None``。"""
+
+    if len(tree) != node_count - 1:
+        return None
+
+    adjacency: list[list[tuple[int, np.ndarray]]] = [[] for _ in range(node_count)]
+    for edge in tree:
+        try:
+            inverse = np.linalg.inv(edge.homography)
+        except np.linalg.LinAlgError:
+            return None
+        if not np.all(np.isfinite(inverse)) or abs(float(inverse[2, 2])) < 1e-9:
+            return None
+        inverse = inverse / inverse[2, 2]
+        adjacency[edge.a].append((edge.b, edge.homography))
+        adjacency[edge.b].append((edge.a, inverse))
+
+    transforms: list[np.ndarray | None] = [None] * node_count
+    transforms[0] = np.eye(3, dtype=np.float64)
+    stack = [0]
+    while stack:
+        node = stack.pop()
+        assert transforms[node] is not None
+        for neighbor, neighbor_to_node in adjacency[node]:
+            if transforms[neighbor] is not None:
+                continue
+            transforms[neighbor] = transforms[node] @ neighbor_to_node
+            stack.append(neighbor)
+
+    if any(transform is None for transform in transforms):
+        return None
+    normalized: list[np.ndarray] = []
+    for transform in transforms:
+        assert transform is not None
+        if abs(float(transform[2, 2])) < 1e-9 or not np.all(np.isfinite(transform)):
+            return None
+        normalized.append(transform / transform[2, 2])
+    return normalized
+
+
+def _chain_residuals(
+    edges: Sequence[_GraphEdge],
+    transforms: Sequence[np.ndarray],
+    prepared: Sequence[_PreparedFrame],
+    tree_pairs: set[tuple[int, int]],
+) -> list[dict[str, Any]]:
+    """非树边的闭环残差：实际帧对变换与树上路径预测的角点平均偏差。"""
+
+    residuals: list[dict[str, Any]] = []
+    for edge in edges:
+        if (edge.a, edge.b) in tree_pairs:
+            continue
+        relative = _relative_homography(transforms[edge.a], transforms[edge.b])
+        if relative is None:
+            continue
+        height, width = prepared[edge.b].bgr.shape[:2]
+        corners = np.float32(
+            [[0, 0], [width, 0], [width, height], [0, height]]
+        ).reshape(-1, 1, 2)
+        actual = cv2.perspectiveTransform(corners, edge.homography).reshape(-1, 2)
+        expected = cv2.perspectiveTransform(corners, relative).reshape(-1, 2)
+        residual = float(np.linalg.norm(actual - expected, axis=1).mean())
+        residuals.append(
+            {
+                "a": edge.a,
+                "b": edge.b,
+                # 保留原始精度，告警门槛按真实残差比较；落盘时再四舍五入。
+                "residual_px": residual,
+                "inliers": edge.inliers,
+            }
+        )
+    residuals.sort(key=lambda item: (-item["residual_px"], item["a"], item["b"]))
+    return residuals
+
+
+def _pair_graph_record(
+    edges: Sequence[_GraphEdge],
+    extra_records: Sequence[dict[str, Any]],
+    tree_edges: Sequence[tuple[int, int]],
+) -> dict[str, Any]:
+    """把帧对图整理成可落盘的摘要，供人工排查与后续全局平差使用。"""
+
+    tree_pairs = set(tree_edges)
+    extra_by_pair = {(record["a"], record["b"]): record for record in extra_records}
+    records = []
+    for edge in edges:
+        extra = extra_by_pair.pop((edge.a, edge.b), None)
+        records.append(
+            {
+                "a": edge.a,
+                "b": edge.b,
+                "adjacent": edge.adjacent,
+                "ok": True,
+                "matches": edge.matches,
+                "inliers": edge.inliers,
+                "inlier_ratio": round(edge.inlier_ratio, 4),
+                "overlap_ratio": round(edge.overlap_ratio, 4),
+                "weight": round(edge.weight, 2),
+                "tree": (edge.a, edge.b) in tree_pairs,
+                "reason_code": None,
+                "predicted_overlap_ratio": (
+                    extra["predicted_overlap_ratio"] if extra is not None else None
+                ),
+            }
+        )
+    # 剩下的是未通过门槛的额外帧对：保留原因，便于人工排查。
+    records.extend(extra_by_pair.values())
+    records.sort(key=lambda item: (item["a"], item["b"], item["adjacent"]))
+    return {
+        "edges": records,
+        "tree_edges": [[a, b] for a, b in tree_edges],
+    }
 
 
 def _match_pair(
@@ -427,8 +838,16 @@ def _match_pair(
     features_b: _FrameFeatures,
     opts: StitchOptions,
     index: int,
+    label: str | None = None,
+    draw_visual: bool = True,
 ) -> tuple[PairQuality, np.ndarray | None, np.ndarray | None]:
-    """估计 current(b) 到 previous(a) 的单应矩阵。"""
+    """估计 current(b) 到 previous(a) 的单应矩阵。
+
+    ``draw_visual=False`` 用于额外帧对：这些帧对不会成为最终诊断图，
+    渲染匹配图只会白白耗时。
+    """
+
+    pair_name = label or f"第 {index - 1} 张与第 {index} 张"
 
     keypoints_a = features_a.keypoints
     keypoints_b = features_b.keypoints
@@ -451,7 +870,7 @@ def _match_pair(
                 reprojection_error=0.0,
                 ok=False,
                 reason_code="feature_insufficient",
-                reason_message=f"第 {index - 1} 张与第 {index} 张可用于匹配的特征不足",
+                reason_message=f"{pair_name}可用于匹配的特征不足",
             ),
             None,
             None,
@@ -478,7 +897,7 @@ def _match_pair(
                 ok=False,
                 reason_code="feature_insufficient",
                 reason_message=(
-                    f"第 {index - 1} 张与第 {index} 张稳定匹配点只有 {len(good)} 个，"
+                    f"{pair_name}稳定匹配点只有 {len(good)} 个，"
                     "请增加重叠区域"
                 ),
             ),
@@ -503,20 +922,26 @@ def _match_pair(
                 reprojection_error=0.0,
                 ok=False,
                 reason_code="homography_failed",
-                reason_message=f"第 {index - 1} 张与第 {index} 张无法计算稳定的透视变换",
+                reason_message=f"{pair_name}无法计算稳定的透视变换",
             ),
             None,
-            _draw_pair_visual(gray_a, keypoints_a, gray_b, keypoints_b, good, None),
+            (
+                _draw_pair_visual(gray_a, keypoints_a, gray_b, keypoints_b, good, None)
+                if draw_visual
+                else None
+            ),
         )
 
     inlier_mask = mask.ravel().astype(bool)
     inliers = int(inlier_mask.sum())
     inlier_ratio = inliers / len(good) if good else 0.0
-    visual = _draw_pair_visual(
-        gray_a, keypoints_a, gray_b, keypoints_b, good, inlier_mask
+    visual = (
+        _draw_pair_visual(gray_a, keypoints_a, gray_b, keypoints_b, good, inlier_mask)
+        if draw_visual
+        else None
     )
 
-    if inliers < opts.min_matches or inlier_ratio < opts.min_inlier_ratio:
+    if inliers < opts.min_inliers or inlier_ratio < opts.min_inlier_ratio:
         return (
             PairQuality(
                 index=index,
@@ -528,8 +953,10 @@ def _match_pair(
                 ok=False,
                 reason_code="geometry_inconsistent",
                 reason_message=(
-                    f"第 {index - 1} 张与第 {index} 张内点比例仅 {inlier_ratio:.0%}，"
-                    "可能是重复纹理或重叠不足"
+                    f"{pair_name}内点 {inliers} 个"
+                    f"（{inlier_ratio:.0%}），未达到内点 ≥{opts.min_inliers} 个"
+                    f"且比例 ≥{opts.min_inlier_ratio:.0%} 的要求；"
+                    "可能是重复纹理、跳拍或翻面，请确认相邻两张拍到同一区域"
                 ),
             ),
             None,
@@ -550,7 +977,7 @@ def _match_pair(
                 reprojection_error=0.0,
                 ok=False,
                 reason_code="geometry_inconsistent",
-                reason_message=f"第 {index - 1} 张与第 {index} 张几何关系异常: {geometry_reason}",
+                reason_message=f"{pair_name}几何关系异常: {geometry_reason}",
             ),
             None,
             visual,
@@ -573,7 +1000,7 @@ def _match_pair(
                 ok=False,
                 reason_code="overlap_insufficient",
                 reason_message=(
-                    f"第 {index - 1} 张与第 {index} 张重叠约 {overlap:.0%}，"
+                    f"{pair_name}重叠约 {overlap:.0%}，"
                     f"低于 {opts.min_overlap_ratio:.0%}"
                 ),
             ),
@@ -581,8 +1008,8 @@ def _match_pair(
             visual,
         )
 
-    exposure_delta = _overlap_exposure_delta(gray_a, gray_b, homography)
-    if exposure_delta > opts.max_exposure_delta:
+    stats = _overlap_stats(gray_a, gray_b, homography)
+    if stats.exposure_delta > opts.max_exposure_delta:
         return (
             PairQuality(
                 index=index,
@@ -592,11 +1019,36 @@ def _match_pair(
                 overlap_ratio=overlap,
                 reprojection_error=error,
                 ok=False,
-                exposure_delta=exposure_delta,
+                exposure_delta=stats.exposure_delta,
+                overlap_correlation=stats.correlation,
                 reason_code="exposure_mismatch",
                 reason_message=(
-                    f"第 {index - 1} 张与第 {index} 张重叠区域亮度差 {exposure_delta:.1f} 过大，"
-                    "请固定曝光后重新拍摄"
+                    f"{pair_name}重叠区域亮度差 "
+                    f"{stats.exposure_delta:.1f} 过大，请固定曝光后重新拍摄"
+                ),
+            ),
+            None,
+            visual,
+        )
+
+    # 低纹理板的内点比例天然偏低；用重叠区域的相关性补一道独立校验，
+    # 避免放宽内点门槛后接受错误的重复纹理配准。
+    if stats.correlation < opts.min_overlap_correlation:
+        return (
+            PairQuality(
+                index=index,
+                matches=len(good),
+                inliers=inliers,
+                inlier_ratio=inlier_ratio,
+                overlap_ratio=overlap,
+                reprojection_error=error,
+                ok=False,
+                exposure_delta=stats.exposure_delta,
+                overlap_correlation=stats.correlation,
+                reason_code="overlap_mismatch",
+                reason_message=(
+                    f"{pair_name}重叠区域纹理相关性仅 "
+                    f"{stats.correlation:.2f}，配准结果不可信，请确认重叠区域是否拍全"
                 ),
             ),
             None,
@@ -613,10 +1065,11 @@ def _match_pair(
                 overlap_ratio=overlap,
                 reprojection_error=error,
                 ok=False,
-                exposure_delta=exposure_delta,
+                exposure_delta=stats.exposure_delta,
+                overlap_correlation=stats.correlation,
                 reason_code="geometry_inconsistent",
                 reason_message=(
-                    f"第 {index - 1} 张与第 {index} 张重投影误差 {error:.2f}px 过大"
+                    f"{pair_name}重投影误差 {error:.2f}px 过大"
                 ),
             ),
             None,
@@ -632,7 +1085,8 @@ def _match_pair(
             overlap_ratio=overlap,
             reprojection_error=error,
             ok=True,
-            exposure_delta=exposure_delta,
+            exposure_delta=stats.exposure_delta,
+            overlap_correlation=stats.correlation,
         ),
         homography,
         visual,
@@ -740,9 +1194,15 @@ def _reprojection_error(
     return float(np.linalg.norm(projected - target.reshape(-1, 2), axis=1).mean())
 
 
-def _overlap_exposure_delta(
+def _overlap_stats(
     gray_a: np.ndarray, gray_b: np.ndarray, homography: np.ndarray
-) -> float:
+) -> _OverlapStats:
+    """统计重叠区域的亮度差与纹理相关性。
+
+    相关性是零均值归一化互相关，对曝光差异不敏感，只反映结构是否对齐；
+    低纹理板特征点少、内点比例低，但正确配准的重叠区域仍有明显相关性。
+    """
+
     height, width = gray_a.shape[:2]
     warped_b = cv2.warpPerspective(
         gray_b,
@@ -763,8 +1223,26 @@ def _overlap_exposure_delta(
         eroded = mask
     valid = eroded > 0
     if not np.any(valid):
+        return _OverlapStats(exposure_delta=0.0, correlation=0.0)
+
+    samples_a = gray_a[valid].astype(np.float32)
+    samples_b = warped_b[valid].astype(np.float32)
+    exposure_delta = abs(float(samples_a.mean()) - float(samples_b.mean()))
+    return _OverlapStats(
+        exposure_delta=exposure_delta,
+        correlation=_correlation(samples_a, samples_b),
+    )
+
+
+def _correlation(samples_a: np.ndarray, samples_b: np.ndarray) -> float:
+    if samples_a.size < 100:
         return 0.0
-    return abs(float(gray_a[valid].mean()) - float(warped_b[valid].mean()))
+    centered_a = samples_a - samples_a.mean()
+    centered_b = samples_b - samples_b.mean()
+    denominator = float(np.linalg.norm(centered_a) * np.linalg.norm(centered_b))
+    if denominator <= 1e-6:
+        return 0.0
+    return float(np.clip(np.dot(centered_a, centered_b) / denominator, -1.0, 1.0))
 
 
 def _draw_pair_visual(
@@ -836,6 +1314,9 @@ def _failure(
     frame_quality: list[FrameQuality],
     pairs: list[PairQuality],
     diagnostic: np.ndarray | None = None,
+    warnings: list[dict[str, str]] | None = None,
+    pair_graph: dict[str, Any] | None = None,
+    chain_residuals: list[dict[str, Any]] | None = None,
 ) -> StitchResult:
     return StitchResult(
         image=None,
@@ -843,13 +1324,15 @@ def _failure(
         quality=StitchQuality(
             passed=False,
             score=None,
-            warnings=[],
+            warnings=list(warnings or []),
             failure_code=code,
             failure_reason=reason,
             failure_message=message,
             coverage_ratio=None,
             frames=frame_quality,
             pairs=pairs,
+            pair_graph=pair_graph,
+            chain_residuals=chain_residuals,
         ),
         scale=1.0,
     )

@@ -19,6 +19,7 @@ class KitStore:
         data/kits/{kit_id}/annotations.json
         data/kits/{kit_id}/preparations.json
         data/kits/{kit_id}/standard/uploads/{文件名}
+        data/kits/{kit_id}/detection/uploads/{文件名}
         data/kits/{kit_id}/standard/runs/{时间}_{任务短ID}/{类别}/
         data/kits/{kit_id}/detection/runs/{时间}_{任务短ID}/{类别}/
         data/kits/{kit_id}/images/{文件名}（旧版平铺目录，仅历史数据）

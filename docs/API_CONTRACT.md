@@ -64,6 +64,7 @@
 | PATCH | `/api/v1/kits/{kit_id}` | 200 | 修改名称/描述/检查项 |
 | DELETE | `/api/v1/kits/{kit_id}` | 200 | 删除套件及其数据 |
 | POST | `/api/v1/kits/{kit_id}/standard-image` | 201 | 上传标准图 |
+| POST | `/api/v1/kits/{kit_id}/images` | 201 | 上传待测图（新增） |
 | GET | `/api/v1/kits/{kit_id}/images` | 200 | 图片列表 |
 | GET | `/api/v1/files/{file_id}` | 200 | 访问登记文件 |
 | GET | `/api/v1/camera/devices` | 200 | 枚举可用相机 |
@@ -303,6 +304,34 @@ Query：`limit`、`offset`、`status`、`q`。
   `standard_template` 清空，状态变为 `annotating`。旧标注仍绑定旧 `image_id`/旧模板，需重新标注。
 - 主契约的 `GET annotations` 没有 `image_id` 过滤；后续实现标注接口时计划增加可选 `image_id` 参数（向后兼容扩展），前端需同步。
 
+### 待测图上传（新增）
+
+`POST /api/v1/kits/{kit_id}/images`，multipart 字段 `file`，返回 `201`：
+
+```json
+{
+  "data": {
+    "image": {
+      "id": "uuid",
+      "kind": "detection_uploaded",
+      "original_filename": "board.png",
+      "content_type": "image/png",
+      "width": 1280,
+      "height": 720,
+      "relative_url": "/api/v1/files/uuid",
+      "created_at": "..."
+    }
+  },
+  "request_id": "uuid"
+}
+```
+
+- 校验与标准图上传一致：真实解码 JPEG/PNG，受 `max_upload_bytes` / `max_image_pixels` 限制。
+- 文件落在 `kits/{kit_id}/detection/uploads/`，登记后追加到 `images.json`。
+- **不修改** `kit.standard_image` 与 `kit.standard_template`；登记失败时回滚文件、文件登记与图片记录。
+- 返回的 `image_id` 可直接用于 `processing-jobs` 与 `detection-jobs` 的 `image_id` 入参。
+- 待测上传图不能作为标准模板来源（见标准模板小节）。
+
 ## 6. 图片列表与文件访问
 
 `GET /api/v1/kits/{kit_id}/images?limit=&offset=` 按上传顺序返回 `ImageAsset`。
@@ -485,6 +514,7 @@ GET /api/v1/jobs/{job_id}
     "relative_url": "/api/v1/files/uuid",
     "quality": {
       "passed": true,
+      "review_required": false,
       "score": null,
       "warnings": []
     },
@@ -625,12 +655,16 @@ GET /api/v1/jobs/{job_id}
   },
   "quality": {
     "passed": true,
+    "review_required": false,
     "warnings": [],
     "board": {},
     "stitching": null
   }
 }
 ```
+
+`quality.stitching`（输入为 `capture_ids` 时非空）与拼接任务结果同结构，
+同样带 `review_required`；任一需要复核时，板面处理结果的 `review_required` 也为 `true`。
 
 - 矫正图、拼接图、诊断图均单独登记；矫正图不追加到 `images.json`。
 - 输入为 `capture_ids` 时，`stitching_quality_report_url` 指向本次拼接落盘的质量 JSON，
@@ -675,6 +709,8 @@ POST /api/v1/kits/{kit_id}/standard-template
 - 冻结后 `KitSummary.standard_template` 更新，套件状态变为 `annotating`，
   标准图指向模板来源图；版本号递增。
 - 来源图已不在套件图片列表时 `image=null`，并返回 `standard_source_image_missing` 告警。
+- 来源图的 `kind` 为 `detection_uploaded` 时拒绝冻结，返回 `422 standard_source_invalid`；
+  标准图、拼接图和相机采集图仍可作为标准模板来源。
 - 重新上传/更换标准图会清空 `standard_template`；旧模板不再参与检测。
 - 标注（尚未实现）必须绑定模板 ID/版本，不能只绑定标准图。
 
@@ -744,6 +780,7 @@ GET /api/v1/detection-jobs/{job_id}/report
   },
   "quality": {
     "passed": true,
+    "review_required": false,
     "warnings": [],
     "reference_board": {},
     "moving_board": {},
@@ -769,6 +806,7 @@ GET /api/v1/detection-jobs/{job_id}/report
     "cause_code": "board_not_found",
     "quality": {
       "passed": false,
+      "review_required": true,
       "stage": "moving_board",
       "reference_board": {"passed": true},
       "moving_board": {"passed": false},
@@ -821,12 +859,26 @@ GET /api/v1/detection-jobs/{job_id}/report
     "overlay_image_url": "/api/v1/files/uuid"
   },
   "evaluation": {"status": "not_available", "reason": "component_inspection_unavailable", "items": []},
+  "review_required": false,
   "warnings": []
 }
 ```
 
 - 报告也保存为任务目录下的 `report/detection_report_*.json`，`report_url` 可直接下载。
 - 报告版本当前为 `1`；字段扩展必须保持向后兼容。
+- 报告顶层 `review_required` 取检测质量里的复核标记，便于验收脚本只看报告。
+
+### 质量状态与复核标记（新增）
+
+- `job.status`：任务是否成功执行；算法质量合格与否不再用它表达。
+- `quality.passed`：原有算法质量门槛是否通过，保留兼容。
+- `quality.review_required`：结果是否仍需人工确认。`passed=false` 时恒为 `true`；
+  质量通过时，由 `PCB_REVIEW_WARNING_CODES` 配置的告警码触发。
+- 默认触发复核的告警码：`low_coverage`、`duplicate_capture`、`board_touches_edge`、
+  `board_small_in_frame`、`board_low_contrast`、`board_irregular_shape`。
+  默认**不含** `chain_drift`：当前 8px 阈值下多数成功拼接都会触发，需先用真实数据定档。
+- 环境变量 `PCB_REVIEW_WARNING_CODES` 用逗号分隔覆盖上面的列表；设为空字符串表示
+  只有 `passed=false` 才需要复核。原始 `warnings` 始终完整返回，不受复核规则影响。
 
 ### 标准模板缓存
 
@@ -857,6 +909,7 @@ GET /api/v1/detection-jobs/{job_id}/report
 | `stitching_failed` | 任务状态 | 拼接运行失败，出现在 `job.error.code` |
 | `kit_not_ready` | 409 | 检测任务缺少标准模板/标准图（主契约中该码也用于未发布套件） |
 | `preparation_not_found` | 404 | 板面处理结果不存在或不属于该套件 |
+| `standard_source_invalid` | 422 | 待测上传图不能作为标准模板来源 |
 | `processing_board_failed` | 任务状态 | 标准板板面提取失败 |
 | `processing_failed` | 任务状态 | 板面处理运行异常 |
 | `report_not_found` | 409/404 | 任务未成功完成，或该任务没有报告 |

@@ -327,6 +327,7 @@ def _preparation_quality(
 ) -> dict[str, Any]:
     return {
         "passed": False,
+        "review_required": True,
         "warnings": [
             {**warning, "stage": str(warning.get("stage") or stage)}
             for warning in board_quality.get("warnings", [])

@@ -34,7 +34,7 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/api/errors.py` | `AppError`、校验错误、HTTP 错误、未预期异常的统一定制 |
 | `backend/api/v1/system.py` | 能力自检（Python/torch/CUDA、依赖、相机、拼接、检测器） |
 | `backend/api/v1/kits.py` | 套件 CRUD |
-| `backend/api/v1/images.py` | 标准图上传、图片列表、上传限流读取 |
+| `backend/api/v1/images.py` | 标准图/待测图上传、图片列表、上传限流读取 |
 | `backend/api/v1/files.py` | 按 `file_id` 返回已登记文件 |
 | `backend/services/capabilities_service.py` | 真实环境探测、requirements 版本对照、启动依赖告警 |
 | `backend/services/kit_service.py` | 套件状态、视图组装、标准图/标准模板切换、发布前检查（只读计算） |
@@ -45,6 +45,7 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/services/template_service.py` | 冻结/读取标准模板，按模板 ID 缓存标准板特征，兼容旧标准图 |
 | `backend/services/detection_service.py` | 已准备待测板对齐到标准模板，输出对齐图/叠加图/质量 |
 | `backend/services/processing_pipeline.py` | 顺序编排拼接、板面准备、检测对齐；只负责进度与失败阶段映射 |
+| `backend/services/quality_review.py` | `review_required` 判定：质量未通过，或命中配置的风险告警码 |
 | `backend/services/report_service.py` | 生成并保存带溯源信息的检测报告 JSON |
 | `backend/storage/kit_store.py` | 套件目录与 JSON 文件唯一入口 |
 | `backend/storage/file_registry.py` | `file_id → 相对路径` 登记表 |
@@ -85,6 +86,7 @@ data/kits/{kit_id}/images.json       图片资产列表（按上传顺序）
 data/kits/{kit_id}/annotations.json  后续标注切片使用
 data/kits/{kit_id}/preparations.json 板面处理记录（矫正图、板面几何、质量）
 data/kits/{kit_id}/standard/uploads/ 上传的标准原图（upload_{时间}_{短ID}.png|jpg）
+data/kits/{kit_id}/detection/uploads/ 上传的待测原图（不改写标准图引用）
 data/kits/{kit_id}/standard/runs/{时间}_{任务短ID}/   标准侧任务产物
     stitched/    拼接图、拼接质量 JSON、失败诊断图
     processed/   矫正后的标准板面

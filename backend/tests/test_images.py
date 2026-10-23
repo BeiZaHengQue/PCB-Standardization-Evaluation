@@ -5,7 +5,14 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from backend.config.settings import Settings
-from backend.tests.helpers import create_kit, make_image, upload_standard_image
+from backend.main import create_app
+from backend.storage.kit_store import KitStore
+from backend.tests.helpers import (
+    create_kit,
+    make_image,
+    upload_detection_image,
+    upload_standard_image,
+)
 
 
 def test_upload_png_saves_file_and_updates_kit(
@@ -235,6 +242,90 @@ def test_list_images_paginates(client: TestClient) -> None:
 
     assert page["meta"] == {"total": 3, "limit": 2, "offset": 1}
     assert len(page["data"]) == 2
+
+
+def test_upload_detection_image_keeps_standard_references(
+    client: TestClient, settings: Settings
+) -> None:
+    kit = create_kit(client)
+    standard = upload_standard_image(client, kit["id"])["image"]
+    board_bytes = make_image(size=(90, 70), color=(0, 180, 0))
+    detection = upload_detection_image(
+        client, kit["id"], data=board_bytes, filename="board.png"
+    )["image"]
+
+    assert detection["kind"] == "detection_uploaded"
+    assert detection["original_filename"] == "board.png"
+    assert detection["content_type"] == "image/png"
+    assert (detection["width"], detection["height"]) == (90, 70)
+    assert client.get(detection["relative_url"]).content == board_bytes
+
+    # 待测图单独落在 detection/uploads，不动标准图目录与套件引用。
+    upload_dir = settings.data_dir / "kits" / kit["id"] / "detection" / "uploads"
+    stored = next(upload_dir.glob(f"upload_*_{detection['id'][:8]}.png"))
+    assert stored.is_file()
+
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["standard_image"]["id"] == standard["id"]
+    assert detail.get("standard_template") is None
+
+    listed = client.get(f"/api/v1/kits/{kit['id']}/images").json()
+    assert listed["meta"]["total"] == 2
+    assert {image["id"] for image in listed["data"]} == {
+        standard["id"],
+        detection["id"],
+    }
+
+
+def test_upload_detection_image_validates_input(client: TestClient) -> None:
+    kit = create_kit(client)
+
+    corrupt = client.post(
+        f"/api/v1/kits/{kit['id']}/images",
+        files={"file": ("board.png", b"not an image", "image/png")},
+    )
+    assert corrupt.status_code == 422
+    assert corrupt.json()["error"]["code"] == "image_decode_failed"
+
+    missing_kit = client.post(
+        f"/api/v1/kits/{uuid4()}/images",
+        files={"file": ("board.png", make_image(), "image/png")},
+    )
+    assert missing_kit.status_code == 404
+    assert missing_kit.json()["error"]["code"] == "kit_not_found"
+
+    assert client.get(f"/api/v1/kits/{kit['id']}/images").json()["data"] == []
+
+
+def test_detection_upload_rolls_back_when_registration_fails(
+    settings: Settings, monkeypatch
+) -> None:
+    def fail_add_image(*args, **kwargs) -> None:
+        raise OSError("磁盘写入失败")
+
+    with TestClient(
+        create_app(settings), raise_server_exceptions=False
+    ) as failing_client:
+        kit = create_kit(failing_client)
+        monkeypatch.setattr(KitStore, "add_image", fail_add_image)
+
+        response = failing_client.post(
+            f"/api/v1/kits/{kit['id']}/images",
+            files={"file": ("board.png", make_image(), "image/png")},
+        )
+
+        assert response.status_code == 500
+        assert response.json()["error"]["code"] == "internal_error"
+        upload_dir = (
+            settings.data_dir / "kits" / kit["id"] / "detection" / "uploads"
+        )
+        assert not upload_dir.exists() or not any(upload_dir.iterdir())
+        assert (
+            failing_client.get(
+                f"/api/v1/kits/{kit['id']}/images"
+            ).json()["data"]
+            == []
+        )
 
 
 def test_declared_png_with_truncated_data_is_rejected(client: TestClient) -> None:

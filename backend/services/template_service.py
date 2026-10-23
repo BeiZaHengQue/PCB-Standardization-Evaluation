@@ -9,8 +9,8 @@ from uuid import uuid4
 
 import numpy as np
 
-from backend.core.errors import KIT_NOT_READY
-from backend.services.image_service import ImageService
+from backend.core.errors import KIT_NOT_READY, STANDARD_SOURCE_INVALID, AppError
+from backend.services.image_service import DETECTION_IMAGE_KIND, ImageService
 from backend.services.kit_service import KitService
 from backend.services.pipeline_errors import TemplateError
 from backend.services.preparation_service import PreparationService, board_to_dict
@@ -81,6 +81,7 @@ class TemplateService:
     def freeze(self, kit_id: str, preparation_id: str) -> dict[str, Any]:
         kit = self.kit_service.get(kit_id)
         preparation = self.preparation_service.get_record(kit["id"], preparation_id)
+        source_asset = self._standard_source_asset(kit["id"], preparation)
         previous = kit.get("standard_template") or {}
         template = {
             "id": str(uuid4()),
@@ -94,12 +95,6 @@ class TemplateService:
             "options": preparation.get("options") or {},
             "created_at": now_iso(),
         }
-        source_asset = None
-        source_image_id = preparation.get("source_image_id")
-        if source_image_id:
-            source_asset = self.image_service.get_image_asset(
-                kit["id"], str(source_image_id)
-            )
         self.kit_service.set_standard_template(kit, template, source_asset)
         logger.info(
             "标准模板已冻结 kit_id=%s template_id=%s preparation_id=%s version=%s",
@@ -109,6 +104,24 @@ class TemplateService:
             template["version"],
         )
         return template
+
+    def _standard_source_asset(
+        self, kit_id: str, preparation: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """标准模板只能来自标准图、拼接图或相机采集图，不能来自待测上传图。"""
+
+        source_image_id = preparation.get("source_image_id")
+        if not source_image_id:
+            return None
+        asset = self.image_service.get_image_asset(kit_id, str(source_image_id))
+        if asset is not None and asset.get("kind") == DETECTION_IMAGE_KIND:
+            raise AppError(
+                422,
+                STANDARD_SOURCE_INVALID,
+                "待测板图片不能作为标准模板来源，请改用标准图或相机采集图",
+                details={"image_id": source_image_id},
+            )
+        return asset
 
     def get(self, kit_id: str) -> dict[str, Any] | None:
         kit = self.kit_service.get(kit_id)

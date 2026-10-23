@@ -9,7 +9,11 @@ from backend.api.deps import ContainerDep, RequestIdDep
 from backend.api.responses import IMAGE_ERROR_RESPONSES, KIT_ERROR_RESPONSES
 from backend.core.errors import FILE_TOO_LARGE, AppError
 from backend.schemas.common import ListResponse, ResponseMeta, SingleResponse
-from backend.schemas.image import ImageAsset, StandardImageUploadData
+from backend.schemas.image import (
+    DetectionImageUploadData,
+    ImageAsset,
+    StandardImageUploadData,
+)
 
 router = APIRouter(prefix="/kits", tags=["images"])
 
@@ -55,6 +59,29 @@ async def upload_standard_image(
     )
     return SingleResponse[StandardImageUploadData](
         data=StandardImageUploadData(**result), request_id=request_id
+    )
+
+
+@router.post(
+    "/{kit_id}/images",
+    response_model=SingleResponse[DetectionImageUploadData],
+    status_code=201,
+    responses=IMAGE_ERROR_RESPONSES,
+)
+async def upload_detection_image(
+    kit_id: UUID,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+    file: Annotated[UploadFile, File(...)],
+) -> SingleResponse[DetectionImageUploadData]:
+    """上传待测板图片；不会修改套件的标准图或标准模板引用。"""
+
+    data = await read_upload_limited(file, container.settings.max_upload_bytes)
+    result = container.image_service.upload_detection_image(
+        str(kit_id), filename=file.filename, data=data
+    )
+    return SingleResponse[DetectionImageUploadData](
+        data=DetectionImageUploadData(**result), request_id=request_id
     )
 
 

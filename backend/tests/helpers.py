@@ -282,3 +282,19 @@ def upload_standard_image(
     )
     assert response.status_code == 201, response.text
     return response.json()["data"]
+
+
+def upload_detection_image(
+    client: TestClient,
+    kit_id: str,
+    *,
+    data: bytes | None = None,
+    filename: str = "board.png",
+    content_type: str = "image/png",
+) -> dict:
+    response = client.post(
+        f"/api/v1/kits/{kit_id}/images",
+        files={"file": (filename, data if data is not None else make_image(), content_type)},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["data"]

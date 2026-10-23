@@ -25,7 +25,7 @@
 - 标准模板冻结：从板面准备结果生成带版本的模板，检测只消费已冻结模板
 - 异步检测任务：加载标准模板 → 处理待测板 → 对齐，输出对齐图、叠加图与 JSON 报告
 - 检测报告：记录来源、模板版本、各阶段质量和产物；元件评估明确标记为未接入
-- pytest 自动化测试（146 个用例）
+- pytest 自动化测试（155 个用例）
 
 **未实现**：BOM 解析、标注 CRUD、发布接口、自动标注、元件检测与逐项评估。接口契约中的其余部分见 `docs/TODO.md`。
 
@@ -358,7 +358,8 @@ GET  /api/v1/jobs/{job_id}
   --moving data\selftest\stitched_d3a0c176.jpg
 ```
 
-1. 脚本创建临时套件，先上传待测图、再上传标准图（上传接口会把最后一张设为标准图）。
+1. 脚本创建临时套件，待测图走 `POST /kits/{id}/images`（`detection_uploaded`），
+   标准图走 `POST /kits/{id}/standard-image`；两者互不改写套件引用。
 2. 提交标准图板面处理任务，轮询 `loading → preparing → saving → completed`。
 3. 用 `preparation_id` 冻结标准模板，打印模板 ID 与版本，下载矫正图。
 4. 提交检测任务并轮询，打印尺寸、`reference_cache_hit`、

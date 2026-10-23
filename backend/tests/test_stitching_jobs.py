@@ -118,6 +118,7 @@ def test_stitching_job_succeeds_and_result_can_become_standard_image(
     assert result["width"] >= 850
     assert result["height"] >= 650
     assert result["quality"]["passed"] is True
+    assert result["quality"]["review_required"] is False
     assert result["quality"]["score"] is None
     assert "warnings" in result["quality"]
     assert result["diagnostic_image_url"] is not None

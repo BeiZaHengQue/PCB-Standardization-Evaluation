@@ -78,6 +78,7 @@ class JobErrorData(BaseModel):
 
 class StitchingQualityData(BaseModel):
     passed: bool
+    review_required: bool = False
     score: float | None
     warnings: list[Issue]
 
@@ -100,6 +101,7 @@ class DetectionWarning(Issue):
 
 class DetectionQualityData(BaseModel):
     passed: bool
+    review_required: bool = False
     warnings: list[DetectionWarning]
     alignment: dict[str, Any] | None = None
     reference_board: dict[str, Any] | None = None
@@ -112,6 +114,7 @@ class DetectionQualityData(BaseModel):
 
 class ProcessingQualityData(BaseModel):
     passed: bool
+    review_required: bool = False
     warnings: list[Issue]
     board: dict[str, Any]
     stitching: dict[str, Any] | None = None

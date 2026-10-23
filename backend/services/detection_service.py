@@ -173,6 +173,7 @@ class DetectionService:
     ) -> dict[str, Any]:
         return {
             "passed": False,
+            "review_required": True,
             "warnings": warnings,
             "reference_board": template.board.get("quality"),
             "moving_board": moving.board.get("quality"),

@@ -25,8 +25,11 @@ logger = logging.getLogger(__name__)
 
 AUTO_ANNOTATION_UNAVAILABLE = "auto_annotation_unavailable"
 
-# 上传的标准图直接落在套件的 ``standard/uploads/``，与任务产物放在同一层。
-_UPLOAD_SUBDIR = "standard/uploads"
+# 上传图按用途分目录：标准图与待测图互不干扰，也不改对方的套件引用。
+_STANDARD_UPLOAD_SUBDIR = "standard/uploads"
+_DETECTION_UPLOAD_SUBDIR = "detection/uploads"
+STANDARD_IMAGE_KIND = "standard_uploaded"
+DETECTION_IMAGE_KIND = "detection_uploaded"
 
 
 class ImageService:
@@ -51,46 +54,18 @@ class ImageService:
         auto_annotate: bool,
     ) -> dict[str, Any]:
         kit = self.kit_service.get(kit_id)
-        canonical = kit["id"]
-        decoded = inspect_image(data, self.settings.max_image_pixels)
-
-        file_id = str(uuid4())
-        timestamp = now_iso()
-        stored_name = (
-            f"upload_{timestamp_slug(timestamp)}_{file_id[:8]}{decoded.extension}"
+        asset, absolute_path = self._store_uploaded_image(
+            kit["id"],
+            filename=filename,
+            data=data,
+            kind=STANDARD_IMAGE_KIND,
+            subdir=_STANDARD_UPLOAD_SUBDIR,
         )
-        relative_path = f"kits/{canonical}/{_UPLOAD_SUBDIR}/{stored_name}"
-        absolute_path = self.settings.data_dir / relative_path
-
-        self.store.write_image_bytes(
-            canonical, stored_name, data, subdir=_UPLOAD_SUBDIR
-        )
-
-        asset = {
-            "id": file_id,
-            "kind": "standard_uploaded",
-            "original_filename": safe_original_filename(filename),
-            "content_type": decoded.content_type,
-            "width": decoded.width,
-            "height": decoded.height,
-            "relative_url": f"/api/v1/files/{file_id}",
-            "created_at": timestamp,
-        }
-        record = {
-            "file_id": file_id,
-            "kit_id": canonical,
-            "relative_path": relative_path,
-            "content_type": decoded.content_type,
-            "original_filename": asset["original_filename"],
-            "created_at": timestamp,
-        }
 
         try:
-            self.registry.register(record)
-            self.store.add_image(canonical, asset)
             self.kit_service.set_standard_image(kit, asset)
         except Exception:
-            self._rollback_upload(canonical, file_id, absolute_path)
+            self._rollback_upload(kit["id"], asset["id"], absolute_path)
             raise
 
         warnings = []
@@ -104,12 +79,89 @@ class ImageService:
 
         logger.info(
             "上传标准图 kit_id=%s file_id=%s size=%sx%s",
-            canonical,
-            file_id,
-            decoded.width,
-            decoded.height,
+            kit["id"],
+            asset["id"],
+            asset["width"],
+            asset["height"],
         )
         return {"image": asset, "annotation_job": None, "warnings": warnings}
+
+    def upload_detection_image(
+        self,
+        kit_id: str,
+        *,
+        filename: str | None,
+        data: bytes,
+    ) -> dict[str, Any]:
+        """待测板上传：只登记套件图片，不触碰 ``standard_image`` / ``standard_template``。"""
+
+        kit = self.kit_service.get(kit_id)
+        asset, _ = self._store_uploaded_image(
+            kit["id"],
+            filename=filename,
+            data=data,
+            kind=DETECTION_IMAGE_KIND,
+            subdir=_DETECTION_UPLOAD_SUBDIR,
+        )
+        logger.info(
+            "上传待测图 kit_id=%s file_id=%s size=%sx%s",
+            kit["id"],
+            asset["id"],
+            asset["width"],
+            asset["height"],
+        )
+        return {"image": asset}
+
+    def _store_uploaded_image(
+        self,
+        kit_id: str,
+        *,
+        filename: str | None,
+        data: bytes,
+        kind: str,
+        subdir: str,
+    ) -> tuple[dict[str, Any], Path]:
+        """校验、落盘并登记一张上传图，失败时回滚已写入的部分。"""
+
+        decoded = inspect_image(data, self.settings.max_image_pixels)
+
+        file_id = str(uuid4())
+        timestamp = now_iso()
+        stored_name = (
+            f"upload_{timestamp_slug(timestamp)}_{file_id[:8]}{decoded.extension}"
+        )
+        relative_path = f"kits/{kit_id}/{subdir}/{stored_name}"
+        absolute_path = self.settings.data_dir / relative_path
+
+        self.store.write_image_bytes(kit_id, stored_name, data, subdir=subdir)
+
+        asset = {
+            "id": file_id,
+            "kind": kind,
+            "original_filename": safe_original_filename(filename),
+            "content_type": decoded.content_type,
+            "width": decoded.width,
+            "height": decoded.height,
+            "relative_url": f"/api/v1/files/{file_id}",
+            "created_at": timestamp,
+        }
+        record = {
+            "file_id": file_id,
+            "kit_id": kit_id,
+            "relative_path": relative_path,
+            "content_type": decoded.content_type,
+            "original_filename": asset["original_filename"],
+            "created_at": timestamp,
+        }
+
+        try:
+            self.registry.register(record)
+            self.store.add_image(kit_id, asset)
+        except Exception:
+            self._rollback_upload(kit_id, file_id, absolute_path)
+            raise
+
+        return asset, absolute_path
 
     def list_images(
         self, kit_id: str, *, limit: int, offset: int

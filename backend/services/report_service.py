@@ -100,6 +100,9 @@ class ReportService:
                 "overlay_image_url": artifacts.overlay_image_url,
             },
             "evaluation": evaluation,
+            "review_required": bool(
+                detection.quality.get("review_required", False)
+            ),
             "warnings": list(detection.quality.get("warnings", [])),
         }
 

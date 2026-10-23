@@ -6,7 +6,12 @@ from pydantic import BaseModel
 
 from backend.schemas.common import Issue
 
-ImageKind = Literal["standard_uploaded", "standard_stitched", "camera_capture"]
+ImageKind = Literal[
+    "standard_uploaded",
+    "standard_stitched",
+    "camera_capture",
+    "detection_uploaded",
+]
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 
 
@@ -30,3 +35,7 @@ class StandardImageUploadData(BaseModel):
     image: ImageAsset
     annotation_job: AnnotationJobRef | None
     warnings: list[Issue]
+
+
+class DetectionImageUploadData(BaseModel):
+    image: ImageAsset

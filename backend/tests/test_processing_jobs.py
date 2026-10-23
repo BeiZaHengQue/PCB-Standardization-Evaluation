@@ -13,6 +13,7 @@ from backend.main import create_app
 from backend.tests.helpers import (
     encode_image,
     make_board_scene,
+    upload_detection_image,
     upload_standard_image,
 )
 from backend.tests.test_camera import FakeCameraBackend, make_frame, open_session
@@ -128,6 +129,7 @@ def test_image_processing_freezes_template_and_runs_detection_report(
     assert result["board"]["bbox"]
     assert len(result["board"]["contour"]) >= 4
     assert result["quality"]["passed"] is True
+    assert result["quality"]["review_required"] is False
     UUID(result["preparation_id"])
     assert client.get(result["rectified_image_url"]).status_code == 200
 
@@ -167,6 +169,7 @@ def test_image_processing_freezes_template_and_runs_detection_report(
     assert detected["evaluation"]["status"] == "not_available"
     assert detected["evaluation"]["items"] == []
     assert detected["quality"]["passed"] is True
+    assert detected["quality"]["review_required"] is False
     for warning in detected["quality"]["warnings"]:
         assert set(warning) >= {"code", "message", "stage"}
     assert client.get(detected["aligned_image_url"]).status_code == 200
@@ -181,6 +184,7 @@ def test_image_processing_freezes_template_and_runs_detection_report(
     assert report["standard_template"]["template_id"] == template["id"]
     assert report["detection"]["job_id"] == detection["id"]
     assert report["evaluation"]["reason"] == "component_inspection_unavailable"
+    assert report["review_required"] is False
     assert report["artifacts"]["rectified_image_url"] == result["rectified_image_url"]
 
     # 同一模板再次检测应复用标准板特征；这里用套件内的标准图作为第二张输入。
@@ -194,6 +198,64 @@ def test_image_processing_freezes_template_and_runs_detection_report(
     assert fresh["status"] == "succeeded", fresh
     assert fresh["result"]["reference_cache_hit"] is True
     assert fresh["result"]["image_id"] == standard["image"]["id"]
+
+
+def test_detection_upload_cannot_become_standard_template(
+    processing_client: TestClient,
+) -> None:
+    client = processing_client
+    kit = create_kit(client)
+    scene, _ = make_board_scene()
+    standard = upload_scene(client, kit["id"], scene, "standard.png")
+    standard_processing = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+    assert standard_processing["status"] == "succeeded", standard_processing
+    template = freeze_template(
+        client, kit["id"], standard_processing["result"]["preparation_id"]
+    )["template"]
+
+    detection = upload_detection_image(
+        client, kit["id"], data=encode_image(scene), filename="board.png"
+    )["image"]
+    assert detection["kind"] == "detection_uploaded"
+
+    board_processing = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": detection["id"]}
+        )["job_id"],
+    )
+    assert board_processing["status"] == "succeeded", board_processing
+
+    rejected = client.post(
+        f"/api/v1/kits/{kit['id']}/standard-template",
+        json={
+            "preparation_id": board_processing["result"]["preparation_id"]
+        },
+    )
+    assert rejected.status_code == 422
+    assert rejected.json()["error"]["code"] == "standard_source_invalid"
+
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["standard_template"]["id"] == template["id"]
+    assert detail["standard_image"]["id"] == standard["image"]["id"]
+
+    # 待测上传图仍可作为检测输入。
+    detection_job = wait_for_job(
+        client,
+        "/api/v1/detection-jobs",
+        submit_detection_job(
+            client, kit["id"], {"image_id": detection["id"]}
+        )["job_id"],
+    )
+    assert detection_job["status"] == "succeeded", detection_job
+    assert detection_job["result"]["image_id"] == detection["id"]
 
 
 def test_processing_from_captures_stitches_before_extracting(

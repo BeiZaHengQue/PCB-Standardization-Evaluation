@@ -6,6 +6,19 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+# 出现这些风险告警时，即使任务成功也标记为需要人工复核。
+# 默认不含 chain_drift：当前 8px 阈值下多数成功拼接都会触发，需先按真实数据定档。
+DEFAULT_REVIEW_WARNING_CODES = frozenset(
+    {
+        "low_coverage",
+        "duplicate_capture",
+        "board_touches_edge",
+        "board_small_in_frame",
+        "board_low_contrast",
+        "board_irregular_shape",
+    }
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Settings:
@@ -42,6 +55,8 @@ class Settings:
     job_worker_count: int = 1
     # 标准板提取图与 SIFT 特征的内存缓存条目数；按套件+标准图 ID 分键。
     reference_cache_size: int = 8
+    # 触发 quality.review_required 的告警码，可用 PCB_REVIEW_WARNING_CODES 覆盖。
+    review_warning_codes: frozenset[str] = DEFAULT_REVIEW_WARNING_CODES
 
     @property
     def kits_dir(self) -> Path:
@@ -80,6 +95,8 @@ def load_settings(
     - PCB_CAMERA_FPS：请求的采集帧率
     - PCB_CAMERA_FOURCC：请求的像素格式（默认 MJPG；设为空字符串则不请求）
     - PCB_REFERENCE_CACHE_SIZE：标准图结果的内存缓存条目数
+    - PCB_REVIEW_WARNING_CODES：触发人工复核的告警码，逗号分隔；设为空字符串表示
+      只有质量未通过时才需要复核
     """
 
     resolved_data_dir = data_dir or Path(
@@ -97,7 +114,15 @@ def load_settings(
         camera_target_fps=_env_int("PCB_CAMERA_FPS", 30),
         camera_preferred_fourcc=os.environ.get("PCB_CAMERA_FOURCC", "MJPG"),
         reference_cache_size=_env_int("PCB_REFERENCE_CACHE_SIZE", 8),
+        review_warning_codes=_env_codes("PCB_REVIEW_WARNING_CODES"),
     )
+
+
+def _env_codes(name: str) -> frozenset[str]:
+    value = os.environ.get(name)
+    if value is None:
+        return DEFAULT_REVIEW_WARNING_CODES
+    return frozenset(part.strip() for part in value.split(",") if part.strip())
 
 
 def _env_int(name: str, default: int) -> int:

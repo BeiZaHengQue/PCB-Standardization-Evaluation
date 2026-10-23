@@ -82,15 +82,20 @@
 - [x] 旧版 `images/`、`captures/`、UUID 会话目录继续可读（以 file_registry 路径为准）
 - [x] 全量 139 passed
 
+## 已完成（2026-10-22，待测图上传与标准来源约束）
+
+- [x] `POST /api/v1/kits/{kit_id}/images`：待测图上传，`kind=detection_uploaded`，
+      落在 `detection/uploads/`，不修改标准图/标准模板，失败自动回滚
+- [x] 上传逻辑抽出 `ImageService._store_uploaded_image`，标准图与待测图共用校验、落盘、登记与回滚
+- [x] 标准模板冻结拒绝待测上传图来源：`422 standard_source_invalid`
+      （标准图、拼接图、相机采集图仍可冻结）
+- [x] `ImageKind` 增加 `detection_uploaded`；API 契约同步新接口、新错误码
+- [x] `quality.review_required`：任务成功与质量可用分离；拼接/板面处理/检测结果与报告
+      均带标记，规则由 `PCB_REVIEW_WARNING_CODES` 配置（默认不含 `chain_drift`）
+- [x] 测试：上传成功/校验/回滚、待测图可检测但不能冻结模板、复核规则（全量 155 passed）
+
 ## P0 剩余（建议顺序）
 
-- [ ] BOM 上传/解析/读取：
-  - [ ] CSV，编码 `utf-8-sig`/`gb18030` 回退，逗号/制表符分隔
-  - [ ] 列识别失败返回 `422 bom_columns_unrecognized`
-  - [ ] 无法提取任何位号时返回 `422`（已确认）
-  - [ ] 位号范围逐条展开（`R1-R6` → 6 条，`quantity=1`，原行保留在 `raw_fields`）
-  - [ ] “数量”列与展开数冲突时只告警
-  - [ ] `PATCH /bom/items/{item_id}`
 - [ ] 标注 CRUD：
   - [ ] `POST/GET/PATCH/DELETE /kits/{kit_id}/annotations`
   - [ ] 归一化坐标校验、边界检查
@@ -101,6 +106,17 @@
 - [ ] 标准图重传后 `ready → annotating` 的前端提示与重新发布流程
 - [ ] 删除套件时检查运行中任务（`409 kit_has_running_jobs`）
 - [ ] 前端实际联调，确认 CORS、错误码、字段结构
+
+## 延后（本轮交付不做）
+
+BOM 自动关联按 2026-10-22 决策移出近期目标，不依赖 BOM 完成检测主流程；
+原 P0 内容保留备查，需要时再排期：
+
+- [ ] BOM 上传/解析/读取：CSV（`utf-8-sig`/`gb18030` 回退，逗号/制表符分隔），
+      列识别失败 `422 bom_columns_unrecognized`，无法提取位号时返回 `422`
+- [ ] 位号范围逐条展开（`R1-R6` → 6 条，`quantity=1`，原行保留在 `raw_fields`）；
+      “数量”列与展开数冲突时只告警
+- [ ] `PATCH /bom/items/{item_id}`
 
 ## 已完成（2026-10-22，拼接改为帧对图）
 

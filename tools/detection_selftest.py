@@ -90,18 +90,24 @@ def format_api_error(exc: ApiError) -> str:
     return f"HTTP {exc.status} {error.get('code', '')}: {exc.message}{suffix}"
 
 
-def upload_image(base_url: str, kit_id: str, image_path: Path) -> dict[str, Any]:
-    """通过标准图接口上传一张图（最后上传的那张会成为套件标准图）。
+def upload_image(
+    base_url: str, kit_id: str, image_path: Path, *, standard: bool
+) -> dict[str, Any]:
+    """按用途选择上传接口：标准图会更新套件标准图，待测图不会。
 
-    auto_annotate=false 跳过自动标注，避免测试依赖尚未接入的标注流程。
+    标准图上传额外传 ``auto_annotate=false``，避免依赖尚未接入的标注流程。
     """
     boundary = f"----pcbDetection{uuid.uuid4().hex}"
     filename = f"upload{image_path.suffix.lower() or '.jpg'}"
-    body = b"".join(
+    parts = []
+    if standard:
+        parts.append(
+            f"--{boundary}\r\n".encode("ascii")
+            + b'Content-Disposition: form-data; name="auto_annotate"\r\n\r\n'
+            + b"false\r\n"
+        )
+    parts.extend(
         [
-            f"--{boundary}\r\n".encode("ascii"),
-            b'Content-Disposition: form-data; name="auto_annotate"\r\n\r\n'
-            b"false\r\n",
             f"--{boundary}\r\n".encode("ascii"),
             (
                 'Content-Disposition: form-data; name="file"; '
@@ -113,11 +119,16 @@ def upload_image(base_url: str, kit_id: str, image_path: Path) -> dict[str, Any]
             f"--{boundary}--\r\n".encode("ascii"),
         ]
     )
+    endpoint = (
+        f"/api/v1/kits/{kit_id}/standard-image"
+        if standard
+        else f"/api/v1/kits/{kit_id}/images"
+    )
     uploaded = call(
         base_url,
         "POST",
-        f"/api/v1/kits/{kit_id}/standard-image",
-        body=body,
+        endpoint,
+        body=b"".join(parts),
         content_type=f"multipart/form-data; boundary={boundary}",
         timeout=60,
     )
@@ -251,10 +262,13 @@ def main() -> int:
     print(f"\n已创建临时套件 kit_id={kit_id}")
 
     try:
-        # 上传接口会把最后一张设为标准图，所以先传待测图，再传标准图。
-        moving_asset = upload_image(base_url, kit_id, args.moving)
+        moving_asset = upload_image(
+            base_url, kit_id, args.moving, standard=False
+        )
         print(f"已上传待测图 image_id={moving_asset['id']}")
-        standard_asset = upload_image(base_url, kit_id, args.standard)
+        standard_asset = upload_image(
+            base_url, kit_id, args.standard, standard=True
+        )
         print(f"已上传标准图 image_id={standard_asset['id']}")
 
         created = call(

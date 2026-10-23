@@ -28,6 +28,7 @@ from backend.services.kit_service import KitService
 from backend.services.pipeline_errors import PipelineError
 from backend.services.preparation_service import PreparationService
 from backend.services.processing_pipeline import ProcessingPipeline, ProcessingSource
+from backend.services.quality_review import apply_review_required, needs_review
 from backend.services.report_service import DetectionArtifacts, ReportService
 from backend.services.run_workspace import RunKind, RunWorkspace
 from backend.services.stitching_service import StitchingService
@@ -413,6 +414,7 @@ class JobService:
 
             quality = dict(stitched.quality)
             quality["warnings"] = warnings
+            apply_review_required(quality, self.settings.review_warning_codes)
             message = "拼接完成"
             if standard_warning:
                 message = "拼接完成，但设为标准图失败"
@@ -467,6 +469,24 @@ class JobService:
             )
             preparation = outcome.preparation
             stitching = outcome.stitched
+            stitching_quality = (
+                dict(stitching.quality) if stitching is not None else None
+            )
+            if stitching_quality is not None:
+                apply_review_required(
+                    stitching_quality, self.settings.review_warning_codes
+                )
+            quality = {
+                "passed": True,
+                "warnings": preparation.warnings,
+                "board": preparation.board.get("quality"),
+                "stitching": stitching_quality,
+            }
+            quality["review_required"] = needs_review(
+                quality, self.settings.review_warning_codes
+            ) or bool(
+                stitching_quality and stitching_quality["review_required"]
+            )
             result = {
                 "preparation_id": preparation.id,
                 "source_image_id": outcome.source_image_id,
@@ -488,12 +508,7 @@ class JobService:
                 "width": preparation.record.get("width"),
                 "height": preparation.record.get("height"),
                 "board": preparation.board,
-                "quality": {
-                    "passed": True,
-                    "warnings": preparation.warnings,
-                    "board": preparation.board.get("quality"),
-                    "stitching": stitching.quality if stitching is not None else None,
-                },
+                "quality": quality,
             }
             self._update(
                 job_id,
@@ -539,6 +554,9 @@ class JobService:
                 progress=self._progress_callback(job_id),
             )
             detection = outcome.detection
+            apply_review_required(
+                detection.quality, self.settings.review_warning_codes
+            )
             self._update(
                 job_id,
                 progress=0.95,

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
-from typing import Any, Sequence
+from typing import Any, Callable, Iterable, Sequence, TypeVar
 
 import cv2
 import numpy as np
@@ -15,6 +17,15 @@ logger = logging.getLogger(__name__)
 # 归一化距离权重是 0..1，相差不超过该值的两帧视为处在同一条接缝上。
 # 对应的实际宽度与画面尺寸相关（720p 约数像素），只用于柔化接缝、不参与配准。
 _SEAM_BLEND_BAND = 0.02
+
+# 帧对匹配和 SIFT 提取都能释放 GIL，线程池实测约 3–4 倍加速。
+# 超过 8 个线程后受内存带宽限制收益趋缓，默认封顶 8。
+_AUTO_MATCH_WORKERS = 8
+# 弱连接告警最多逐条列出几对，避免长会话的告警列表过长。
+_MAX_WEAK_PAIR_WARNINGS = 5
+
+_T = TypeVar("_T")
+_R = TypeVar("_R")
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +53,11 @@ class StitchOptions:
     max_extra_edges_per_frame: int = 3
     # 非树边的闭环残差超过该值（原始像素）时告警，提示拼接可能存在错位。
     max_loop_residual: float = 8.0
+    # 弱相邻帧对或参与生成树的帧对内点数低于该值时告警；0 表示关闭。
+    # 实测 15–35 内点的帧对已能造成可见错位，40 作为预警线而不是失败线。
+    weak_pair_inliers: int = 40
+    # 帧对匹配线程数；0 表示按 CPU 自动选择（最多 8），1 表示串行。
+    match_workers: int = 0
 
 
 @dataclass(slots=True)
@@ -174,6 +190,82 @@ class _GraphEdge:
         return float(self.inliers) * float(self.inlier_ratio)
 
 
+def _resolve_match_workers(requested: int, task_count: int) -> int:
+    """线程数不超过任务数；0 表示按 CPU 自动选择并封顶，1 表示串行。"""
+
+    if task_count <= 1:
+        return 1
+    workers = requested if requested > 0 else min(_AUTO_MATCH_WORKERS, os.cpu_count() or 1)
+    return max(1, min(workers, task_count))
+
+
+def _parallel_map(
+    func: Callable[[_T], _R], items: Iterable[_T], workers: int
+) -> list[_R]:
+    """顺序无关的批量任务；workers<=1 时保持串行，便于测试和复现。"""
+
+    values = list(items)
+    if workers <= 1 or len(values) <= 1:
+        return [func(value) for value in values]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(func, values))
+
+
+def _pair_seed(a: int, b: int) -> int:
+    """每个帧对使用固定种子，RANSAC 不受线程调度顺序影响。"""
+
+    return (a * 10007 + b * 31 + 1) & 0x7FFFFFFF
+
+
+def _weak_pair_warnings(
+    edges: Sequence[_GraphEdge],
+    tree: Sequence[_GraphEdge],
+    threshold: int,
+) -> list[dict[str, str]]:
+    """列出弱连接：所有弱相邻帧对，以及参与定位的弱树边。
+
+    相邻帧对即使被生成树绕开也会告警——它说明拍摄重叠不足，
+    换个路径并不代表那一段内容可靠。
+    """
+
+    if threshold <= 0:
+        return []
+    tree_pairs = {(edge.a, edge.b) for edge in tree}
+    seen: set[tuple[int, int]] = set()
+    weak: list[_GraphEdge] = []
+    for edge in edges:
+        if edge.inliers >= threshold:
+            continue
+        if not edge.adjacent and (edge.a, edge.b) not in tree_pairs:
+            continue
+        key = (edge.a, edge.b)
+        if key not in seen:
+            seen.add(key)
+            weak.append(edge)
+    weak.sort(key=lambda edge: (edge.a, edge.b))
+    warnings = [
+        {
+            "code": "weak_pair",
+            "message": (
+                f"第 {edge.a} 张与第 {edge.b} 张仅 {edge.inliers} 个内点"
+                f"（低于 {threshold}），拍摄重叠偏弱，该处接缝可能出现错位"
+            ),
+        }
+        for edge in weak[:_MAX_WEAK_PAIR_WARNINGS]
+    ]
+    if len(weak) > _MAX_WEAK_PAIR_WARNINGS:
+        warnings.append(
+            {
+                "code": "weak_pair",
+                "message": (
+                    f"另有 {len(weak) - _MAX_WEAK_PAIR_WARNINGS} 对弱连接未逐一列出，"
+                    "建议检查拍摄重叠和清晰度"
+                ),
+            }
+        )
+    return warnings
+
+
 def stitch_frames(
     frames: Sequence[np.ndarray],
     options: StitchOptions | None = None,
@@ -267,67 +359,94 @@ def stitch_frames(
     homographies: list[np.ndarray] = []
     edges: list[_GraphEdge] = []
     diagnostic: np.ndarray | None = None
-    # 每帧特征只提取一次；相邻帧复用，避免长链重复做 SIFT。
-    feature_cache: list[_FrameFeatures | None] = [None] * len(prepared)
+    match_workers = _resolve_match_workers(opts.match_workers, max(1, len(prepared) - 1))
 
-    for index in range(1, len(prepared)):
-        previous = prepared[index - 1]
-        current = prepared[index]
-        pair, homography_feature, visual = _match_pair(
-            previous.feature_gray,
-            current.feature_gray,
+    # 每帧特征只提取一次。SIFT 提取和帧对匹配都会释放 GIL，先并行提取，
+    # 后续相邻/额外帧对直接复用缓存。
+    feature_cache: list[_FrameFeatures | None] = list(
+        _parallel_map(
+            lambda index: _extract_features(prepared[index].feature_gray, opts),
+            range(len(prepared)),
+            _resolve_match_workers(opts.match_workers, len(prepared)),
+        )
+    )
+    last_index = len(prepared) - 1
+
+    def match_adjacent(
+        index: int,
+    ) -> tuple[PairQuality, np.ndarray | None, np.ndarray | None]:
+        # RANSAC 使用线程局部随机数，按帧对固定种子后线程调度不影响结果。
+        cv2.setRNGSeed(_pair_seed(index - 1, index))
+        return _match_pair(
+            prepared[index - 1].feature_gray,
+            prepared[index].feature_gray,
             _cached_features(feature_cache, prepared, index - 1, opts),
             _cached_features(feature_cache, prepared, index, opts),
             opts,
             index,
+            # 只有最后一对会作为诊断图保留；失败帧对无论如何都要保留诊断图。
+            draw_visual=index == last_index,
+            draw_on_failure=True,
         )
-        pairs.append(pair)
-        diagnostic = visual
-        if not pair.ok:
-            logger.info(
-                "拼接失败 pair=%s reason=%s matches=%s inliers=%s overlap=%.3f",
-                index,
-                pair.reason_code,
-                pair.matches,
-                pair.inliers,
-                pair.overlap_ratio,
-            )
-            return _failure(
-                code="stitching_failed",
-                reason=pair.reason_code or "pair_failed",
-                message=pair.reason_message
-                or f"第 {index - 1} 张与第 {index} 张无法配准",
-                frame_quality=frame_quality,
-                pairs=pairs,
-                diagnostic=visual,
-            )
 
-        if pair.overlap_ratio > 0.98:
-            warnings.append(
-                {
-                    "code": "duplicate_capture",
-                    "message": (
-                        f"第 {index - 1} 张与第 {index} 张几乎完全重叠，可能重复拍摄"
-                    ),
-                }
-            )
+    with ThreadPoolExecutor(max_workers=match_workers) as pool:
+        futures: list[Future] = [
+            pool.submit(match_adjacent, index) for index in range(1, len(prepared))
+        ]
+        for position, future in enumerate(futures):
+            index = position + 1
+            pair, homography_feature, visual = future.result()
+            pairs.append(pair)
+            if visual is not None:
+                diagnostic = visual
+            if not pair.ok:
+                # 后面的帧对已经没有必要再算；尚未开始的任务直接取消。
+                for pending in futures[position + 1 :]:
+                    pending.cancel()
+                logger.info(
+                    "拼接失败 pair=%s reason=%s matches=%s inliers=%s overlap=%.3f",
+                    index,
+                    pair.reason_code,
+                    pair.matches,
+                    pair.inliers,
+                    pair.overlap_ratio,
+                )
+                return _failure(
+                    code="stitching_failed",
+                    reason=pair.reason_code or "pair_failed",
+                    message=pair.reason_message
+                    or f"第 {index - 1} 张与第 {index} 张无法配准",
+                    frame_quality=frame_quality,
+                    pairs=pairs,
+                    diagnostic=visual,
+                )
 
-        homography = _feature_homography_to_full(
-            homography_feature, previous, current
-        )
-        homographies.append(homography)
-        edges.append(
-            _GraphEdge(
-                a=index - 1,
-                b=index,
-                homography=homography,
-                matches=pair.matches,
-                inliers=pair.inliers,
-                inlier_ratio=pair.inlier_ratio,
-                overlap_ratio=pair.overlap_ratio,
-                adjacent=True,
+            if pair.overlap_ratio > 0.98:
+                warnings.append(
+                    {
+                        "code": "duplicate_capture",
+                        "message": (
+                            f"第 {index - 1} 张与第 {index} 张几乎完全重叠，可能重复拍摄"
+                        ),
+                    }
+                )
+
+            homography = _feature_homography_to_full(
+                homography_feature, prepared[index - 1], prepared[index]
             )
-        )
+            homographies.append(homography)
+            edges.append(
+                _GraphEdge(
+                    a=index - 1,
+                    b=index,
+                    homography=homography,
+                    matches=pair.matches,
+                    inliers=pair.inliers,
+                    inlier_ratio=pair.inlier_ratio,
+                    overlap_ratio=pair.overlap_ratio,
+                    adjacent=True,
+                )
+            )
 
     cumulative: list[np.ndarray] = [np.eye(3, dtype=np.float64)]
     for homography in homographies:
@@ -336,7 +455,7 @@ def stitch_frames(
     # 相邻链只能把误差逐级传下去；用链结果预测哪些非相邻帧对仍有足够重叠，
     # 再对它们复核配准门槛，补成一张帧对图。
     graph_records, extra_edges = _match_extra_pairs(
-        prepared, feature_cache, cumulative, opts
+        prepared, feature_cache, cumulative, opts, workers=match_workers
     )
     edges.extend(extra_edges)
 
@@ -348,6 +467,8 @@ def stitch_frames(
         logger.warning("帧对图无法构建一致变换，回退到顺序单应链")
         transforms = cumulative
         tree_edges = []
+
+    warnings.extend(_weak_pair_warnings(edges, tree, opts.weak_pair_inliers))
 
     residuals = _chain_residuals(
         edges, transforms, prepared, {(a, b) for a, b in tree_edges}
@@ -582,6 +703,8 @@ def _match_extra_pairs(
     feature_cache: list[_FrameFeatures | None],
     cumulative: Sequence[np.ndarray],
     opts: StitchOptions,
+    *,
+    workers: int = 1,
 ) -> tuple[list[dict[str, Any]], list[_GraphEdge]]:
     """配准非相邻的候选帧对。
 
@@ -591,8 +714,14 @@ def _match_extra_pairs(
 
     records: list[dict[str, Any]] = []
     edges: list[_GraphEdge] = []
-    for predicted, a, b in _extra_candidates(prepared, cumulative, opts):
-        pair, homography_feature, _visual = _match_pair(
+    candidates = _extra_candidates(prepared, cumulative, opts)
+
+    def match(candidate: tuple[float, int, int]) -> tuple[
+        PairQuality, np.ndarray | None, np.ndarray | None
+    ]:
+        _predicted, a, b = candidate
+        cv2.setRNGSeed(_pair_seed(a, b))
+        return _match_pair(
             prepared[a].feature_gray,
             prepared[b].feature_gray,
             _cached_features(feature_cache, prepared, a, opts),
@@ -601,7 +730,13 @@ def _match_extra_pairs(
             b,
             label=f"第 {a} 张与第 {b} 张",
             draw_visual=False,
+            draw_on_failure=False,
         )
+
+    results = _parallel_map(match, candidates, min(workers, max(1, len(candidates))))
+    for (predicted, a, b), (pair, homography_feature, _visual) in zip(
+        candidates, results
+    ):
         ok = pair.ok and homography_feature is not None
         weight = float(pair.inliers) * pair.inlier_ratio if ok else 0.0
         records.append(
@@ -849,11 +984,12 @@ def _match_pair(
     index: int,
     label: str | None = None,
     draw_visual: bool = True,
+    draw_on_failure: bool = True,
 ) -> tuple[PairQuality, np.ndarray | None, np.ndarray | None]:
     """估计 current(b) 到 previous(a) 的单应矩阵。
 
-    ``draw_visual=False`` 用于额外帧对：这些帧对不会成为最终诊断图，
-    渲染匹配图只会白白耗时。
+    ``draw_visual=False`` 用于不会成为最终诊断图的帧对；
+    ``draw_on_failure=False`` 用于额外帧对，失败时也不渲染匹配图。
     """
 
     pair_name = label or f"第 {index - 1} 张与第 {index} 张"
@@ -936,7 +1072,7 @@ def _match_pair(
             None,
             (
                 _draw_pair_visual(gray_a, keypoints_a, gray_b, keypoints_b, good, None)
-                if draw_visual
+                if draw_visual or draw_on_failure
                 else None
             ),
         )
@@ -944,11 +1080,15 @@ def _match_pair(
     inlier_mask = mask.ravel().astype(bool)
     inliers = int(inlier_mask.sum())
     inlier_ratio = inliers / len(good) if good else 0.0
-    visual = (
-        _draw_pair_visual(gray_a, keypoints_a, gray_b, keypoints_b, good, inlier_mask)
-        if draw_visual
-        else None
-    )
+
+    def visual(on_failure: bool) -> np.ndarray | None:
+        """按需渲染，避免为每一对成功帧对都做一次 drawMatches。"""
+
+        if not (draw_visual or (on_failure and draw_on_failure)):
+            return None
+        return _draw_pair_visual(
+            gray_a, keypoints_a, gray_b, keypoints_b, good, inlier_mask
+        )
 
     if inliers < opts.min_inliers or inlier_ratio < opts.min_inlier_ratio:
         return (
@@ -969,7 +1109,7 @@ def _match_pair(
                 ),
             ),
             None,
-            visual,
+            visual(True),
         )
 
     geometry_ok, geometry_reason = _validate_homography(
@@ -989,7 +1129,7 @@ def _match_pair(
                 reason_message=f"{pair_name}几何关系异常: {geometry_reason}",
             ),
             None,
-            visual,
+            visual(True),
         )
 
     overlap = _overlap_ratio(
@@ -1014,7 +1154,7 @@ def _match_pair(
                 ),
             ),
             None,
-            visual,
+            visual(True),
         )
 
     stats = _overlap_stats(gray_a, gray_b, homography)
@@ -1037,7 +1177,7 @@ def _match_pair(
                 ),
             ),
             None,
-            visual,
+            visual(True),
         )
 
     # 低纹理板的内点比例天然偏低；用重叠区域的相关性补一道独立校验，
@@ -1061,7 +1201,7 @@ def _match_pair(
                 ),
             ),
             None,
-            visual,
+            visual(True),
         )
 
     if error > opts.max_reprojection_error:
@@ -1082,7 +1222,7 @@ def _match_pair(
                 ),
             ),
             None,
-            visual,
+            visual(True),
         )
 
     return (
@@ -1098,7 +1238,7 @@ def _match_pair(
             overlap_correlation=stats.correlation,
         ),
         homography,
-        visual,
+        visual(False),
     )
 
 

@@ -9,11 +9,13 @@ import pytest
 from backend.tests.helpers import make_pcb_canvas, make_repetitive_pcb_canvas
 from backend.vision.stitcher import (
     StitchOptions,
+    _MAX_WEAK_PAIR_WARNINGS,
     _chain_residuals,
     _GraphEdge,
     _maximum_spanning_tree,
     _PreparedFrame,
     _transforms_from_tree,
+    _weak_pair_warnings,
     stitch_frames,
 )
 
@@ -413,6 +415,62 @@ def test_quality_diagnostics_are_serializable() -> None:
     assert payload["pairs"][0]["inliers"] > 0
     assert payload["frames"][0]["width"] == 500
     assert payload["frames"][0]["height"] == 400
+
+
+def test_parallel_matching_is_deterministic_and_matches_sequential_result() -> None:
+    # 线程池并行不能改变结果：每个帧对固定 RANSAC 种子，调度顺序无关。
+    tiles = make_two_row_tiles(make_pcb_canvas(width=1300, height=800))
+
+    sequential = stitch_frames(tiles, options=StitchOptions(match_workers=1))
+    parallel = stitch_frames(tiles, options=StitchOptions(match_workers=4))
+
+    assert sequential.quality.passed is True
+    assert parallel.quality.passed is True
+    assert sequential.quality.to_dict(include_internal=True) == parallel.quality.to_dict(
+        include_internal=True
+    )
+    assert np.array_equal(sequential.image, parallel.image)
+
+
+def test_weak_tree_edges_are_reported() -> None:
+    tiles = make_two_row_tiles(make_pcb_canvas(width=1300, height=800))
+
+    result = stitch_frames(tiles, options=StitchOptions(weak_pair_inliers=10**6))
+
+    weak = [w for w in result.quality.warnings if w["code"] == "weak_pair"]
+    assert weak
+    assert any("接缝" in w["message"] for w in weak)
+
+
+def test_weak_pair_warning_can_be_disabled() -> None:
+    tiles = make_two_row_tiles(make_pcb_canvas(width=1300, height=800))
+
+    result = stitch_frames(tiles, options=StitchOptions(weak_pair_inliers=0))
+
+    assert all(w["code"] != "weak_pair" for w in result.quality.warnings)
+
+
+def test_weak_pair_warnings_are_capped_for_long_sessions() -> None:
+    tree = [make_translation_edge(i, i + 1, 100, 0, 5) for i in range(8)]
+
+    warnings = _weak_pair_warnings(tree, tree, 40)
+
+    assert len(warnings) == _MAX_WEAK_PAIR_WARNINGS + 1
+    assert "另有 3 对弱连接" in warnings[-1]["message"]
+
+
+def test_weak_adjacent_edge_is_reported_even_when_tree_avoids_it() -> None:
+    strong = [
+        make_translation_edge(0, 1, 100, 0, 80),
+        make_translation_edge(0, 2, 100, 0, 80),
+    ]
+    weak_adjacent = make_translation_edge(1, 2, 100, 0, 10)
+    tree = strong
+
+    warnings = _weak_pair_warnings([*strong, weak_adjacent], tree, 40)
+
+    assert [warning["code"] for warning in warnings] == ["weak_pair"]
+    assert "第 1 张与第 2 张" in warnings[0]["message"]
 
 
 def test_non_bgr_input_is_normalized() -> None:

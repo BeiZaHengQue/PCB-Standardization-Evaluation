@@ -11,6 +11,7 @@ from backend.services.kit_service import KitService
 from backend.services.pipeline_errors import PipelineError, TemplateError
 from backend.services.preparation_service import PreparationArtifact, PreparationService
 from backend.services.template_service import PreparedTemplate, TemplateService
+from backend.services.warning_tags import with_stage
 from backend.vision.alignment import AlignOptions, AlignResult, align_to_reference, build_overlay
 
 logger = logging.getLogger(__name__)
@@ -102,8 +103,8 @@ class DetectionService:
             reference_features=template.features,
         )
         warnings = [
-            *_tag_warnings(template.warnings, STAGE_REFERENCE_BOARD),
-            *_tag_warnings(moving.warnings, STAGE_MOVING_BOARD),
+            *with_stage(template.warnings, STAGE_REFERENCE_BOARD),
+            *with_stage(moving.warnings, STAGE_MOVING_BOARD),
         ]
         if not alignment.quality.passed or alignment.image is None:
             quality = self._failure_quality(
@@ -184,11 +185,3 @@ class DetectionService:
             "cause_code": alignment.quality.failure_code,
         }
 
-
-def _tag_warnings(
-    warnings: list[dict[str, Any]], stage: str
-) -> list[dict[str, Any]]:
-    return [
-        {**warning, "stage": str(warning.get("stage") or stage)}
-        for warning in warnings
-    ]

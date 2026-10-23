@@ -92,7 +92,9 @@
 - [x] `ImageKind` 增加 `detection_uploaded`；API 契约同步新接口、新错误码
 - [x] `quality.review_required`：任务成功与质量可用分离；拼接/板面处理/检测结果与报告
       均带标记，规则由 `PCB_REVIEW_WARNING_CODES` 配置（默认不含 `chain_drift`）
-- [x] 测试：上传成功/校验/回滚、待测图可检测但不能冻结模板、复核规则（全量 155 passed）
+- [x] 告警统一带 `stage`：拼接 `stitching`、设标准图失败 `saving`、板面处理
+      `preparation`、检测 `reference_board`/`moving_board`；抽出 `with_stage`
+- [x] 测试：上传成功/校验/回滚、待测图可检测但不能冻结模板、复核规则、告警阶段（全量 158 passed）
 
 ## P0 剩余（建议顺序）
 

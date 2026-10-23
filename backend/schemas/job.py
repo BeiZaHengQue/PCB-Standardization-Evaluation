@@ -76,11 +76,17 @@ class JobErrorData(BaseModel):
     details: dict[str, Any] = Field(default_factory=dict)
 
 
+class StagedWarning(Issue):
+    """告警按来源阶段标记，避免拼接、板面处理与对齐告警混淆。"""
+
+    stage: str
+
+
 class StitchingQualityData(BaseModel):
     passed: bool
     review_required: bool = False
     score: float | None
-    warnings: list[Issue]
+    warnings: list[StagedWarning]
 
 
 class StitchingResultData(BaseModel):
@@ -93,16 +99,10 @@ class StitchingResultData(BaseModel):
     quality_report_url: str | None = None
 
 
-class DetectionWarning(Issue):
-    """归一化告警按来源阶段标记，避免标准图与待测图告警混淆。"""
-
-    stage: str
-
-
 class DetectionQualityData(BaseModel):
     passed: bool
     review_required: bool = False
-    warnings: list[DetectionWarning]
+    warnings: list[StagedWarning]
     alignment: dict[str, Any] | None = None
     reference_board: dict[str, Any] | None = None
     moving_board: dict[str, Any] | None = None
@@ -115,7 +115,7 @@ class DetectionQualityData(BaseModel):
 class ProcessingQualityData(BaseModel):
     passed: bool
     review_required: bool = False
-    warnings: list[Issue]
+    warnings: list[StagedWarning]
     board: dict[str, Any]
     stitching: dict[str, Any] | None = None
 

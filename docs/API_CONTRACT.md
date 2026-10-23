@@ -525,6 +525,8 @@ GET /api/v1/jobs/{job_id}
 }
 ```
 
+- `quality.warnings` 每条带 `stage`：拼接算法告警为 `stitching`，
+  `set_as_standard` 失败产生的告警为 `saving`。
 - 拼接图追加到套件图片列表，`ImageAsset.kind=standard_stitched`。
 - 诊断图是可访问的登记文件，但不加入 `images.json`，因此不会出现在套件图片列表中。
 - `quality_report_url` 是落盘的拼接质量 JSON（任务目录下的 `stitched/stitching_quality_*.json`），不进入套件图片列表；
@@ -665,6 +667,8 @@ GET /api/v1/jobs/{job_id}
 
 `quality.stitching`（输入为 `capture_ids` 时非空）与拼接任务结果同结构，
 同样带 `review_required`；任一需要复核时，板面处理结果的 `review_required` 也为 `true`。
+`quality.warnings` 每条带 `stage=preparation`，`quality.stitching.warnings` 带
+`stage=stitching`。
 
 - 矫正图、拼接图、诊断图均单独登记；矫正图不追加到 `images.json`。
 - 输入为 `capture_ids` 时，`stitching_quality_report_url` 指向本次拼接落盘的质量 JSON，

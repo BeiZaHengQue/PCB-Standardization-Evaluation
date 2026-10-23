@@ -46,6 +46,7 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/services/detection_service.py` | 已准备待测板对齐到标准模板，输出对齐图/叠加图/质量 |
 | `backend/services/processing_pipeline.py` | 顺序编排拼接、板面准备、检测对齐；只负责进度与失败阶段映射 |
 | `backend/services/quality_review.py` | `review_required` 判定：质量未通过，或命中配置的风险告警码 |
+| `backend/services/warning_tags.py` | 告警统一补来源阶段，保留上游更具体标记 |
 | `backend/services/report_service.py` | 生成并保存带溯源信息的检测报告 JSON |
 | `backend/storage/kit_store.py` | 套件目录与 JSON 文件唯一入口 |
 | `backend/storage/file_registry.py` | `file_id → 相对路径` 登记表 |

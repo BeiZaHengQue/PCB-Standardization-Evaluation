@@ -275,9 +275,9 @@ def test_set_standard_failure_keeps_result_and_adds_warning(
     assert job["status"] == "succeeded", job
     assert job["result"]["image_id"]
     assert job["error"] is None
-    assert [warning["code"] for warning in job["result"]["quality"]["warnings"]] == [
-        "set_standard_failed"
-    ]
+    warnings = job["result"]["quality"]["warnings"]
+    assert [warning["code"] for warning in warnings] == ["set_standard_failed"]
+    assert warnings[0]["stage"] == "saving"
     assert "设为标准图失败" in job["message"]
     assert client.get(job["result"]["relative_url"]).status_code == 200
     detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
@@ -432,3 +432,24 @@ def test_jobs_left_by_restart_are_marked_interrupted(
     assert job["progress"] == 1.0
     assert job["error"]["code"] == "job_interrupted"
     assert job["result"] is None
+
+
+def test_stitching_warnings_are_tagged_with_stage(
+    stitching_client: TestClient, camera_backend: FakeCameraBackend
+) -> None:
+    client = stitching_client
+    kit = create_kit(client)
+    session_id = open_session(client)["session_id"]
+    tile = make_serpentine_tiles(make_pcb_canvas())[0]
+    capture_ids = capture_tiles(
+        client, camera_backend, session_id, [tile, tile.copy()]
+    )
+
+    job = wait_for_job(
+        client, submit_stitching_job(client, kit["id"], capture_ids)["job_id"]
+    )
+
+    assert job["status"] == "succeeded", job
+    warnings = job["result"]["quality"]["warnings"]
+    assert any(warning["code"] == "duplicate_capture" for warning in warnings)
+    assert all(warning["stage"] == "stitching" for warning in warnings)

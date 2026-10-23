@@ -33,6 +33,7 @@ from backend.services.report_service import DetectionArtifacts, ReportService
 from backend.services.run_workspace import RunKind, RunWorkspace
 from backend.services.stitching_service import StitchingService
 from backend.services.template_service import TemplateService
+from backend.services.warning_tags import with_stage
 from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
 from backend.utils.time import now_iso
@@ -394,7 +395,7 @@ class JobService:
                 run=_job_run(job),
                 progress=self._progress_callback(job_id),
             )
-            warnings = list(stitched.warnings)
+            warnings = with_stage(list(stitched.warnings), "stitching")
             standard_warning = None
             if job["payload"].get("set_as_standard"):
                 try:
@@ -409,6 +410,7 @@ class JobService:
                     standard_warning = {
                         "code": "set_standard_failed",
                         "message": "拼接成功，但设为标准图失败，请在结果中重试",
+                        "stage": "saving",
                     }
                     warnings.append(standard_warning)
 
@@ -473,12 +475,17 @@ class JobService:
                 dict(stitching.quality) if stitching is not None else None
             )
             if stitching_quality is not None:
+                stitching_quality["warnings"] = with_stage(
+                    list(stitching_quality.get("warnings") or []), "stitching"
+                )
                 apply_review_required(
                     stitching_quality, self.settings.review_warning_codes
                 )
             quality = {
                 "passed": True,
-                "warnings": preparation.warnings,
+                "warnings": with_stage(
+                    list(preparation.warnings), "preparation"
+                ),
                 "board": preparation.board.get("quality"),
                 "stitching": stitching_quality,
             }

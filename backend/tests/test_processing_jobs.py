@@ -130,6 +130,8 @@ def test_image_processing_freezes_template_and_runs_detection_report(
     assert len(result["board"]["contour"]) >= 4
     assert result["quality"]["passed"] is True
     assert result["quality"]["review_required"] is False
+    for warning in result["quality"]["warnings"]:
+        assert warning["stage"] == "preparation"
     UUID(result["preparation_id"])
     assert client.get(result["rectified_image_url"]).status_code == 200
 
@@ -309,6 +311,8 @@ def test_processing_from_captures_stitches_before_extracting(
         assert result["stitched_image_url"]
         assert client.get(result["stitched_image_url"]).status_code == 200
         assert result["stitching_quality_report_url"]
+        for warning in result["quality"]["stitching"]["warnings"]:
+            assert warning["stage"] == "stitching"
         quality_report = client.get(
             result["stitching_quality_report_url"]
         ).json()

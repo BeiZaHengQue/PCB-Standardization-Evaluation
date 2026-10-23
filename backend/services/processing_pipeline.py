@@ -30,6 +30,7 @@ from backend.services.preparation_service import (
 from backend.services.run_workspace import RunWorkspace
 from backend.services.stitching_service import StitchArtifact, StitchingService
 from backend.services.template_service import PreparedTemplate
+from backend.services.warning_tags import with_stage
 
 logger = logging.getLogger(__name__)
 
@@ -328,10 +329,7 @@ def _preparation_quality(
     return {
         "passed": False,
         "review_required": True,
-        "warnings": [
-            {**warning, "stage": str(warning.get("stage") or stage)}
-            for warning in board_quality.get("warnings", [])
-        ],
+        "warnings": with_stage(list(board_quality.get("warnings", [])), stage),
         "reference_board": reference_board,
         "moving_board": board_quality,
         "alignment": None,

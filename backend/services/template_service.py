@@ -14,6 +14,7 @@ from backend.services.image_service import DETECTION_IMAGE_KIND, ImageService
 from backend.services.kit_service import KitService
 from backend.services.pipeline_errors import TemplateError
 from backend.services.preparation_service import PreparationService, board_to_dict
+from backend.services.warning_tags import with_stage
 from backend.utils.time import now_iso
 from backend.vision.alignment import (
     CODE_INSUFFICIENT_FEATURES,
@@ -186,7 +187,7 @@ class TemplateService:
         )
         image = self.image_service.load_image(str(preparation["rectified_image_id"]))
         board = preparation["board"]
-        warnings = _tag_warnings(
+        warnings = with_stage(
             list(board.get("quality", {}).get("warnings", [])), "reference_board"
         )
         features = extract_reference_features(image, align)
@@ -297,15 +298,6 @@ def _failure_quality(
         "failure_message": message,
         "cause_code": cause_code,
     }
-
-
-def _tag_warnings(
-    warnings: list[dict[str, Any]], stage: str
-) -> list[dict[str, Any]]:
-    return [
-        {**warning, "stage": str(warning.get("stage") or stage)}
-        for warning in warnings
-    ]
 
 
 class _TemplateCache:

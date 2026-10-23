@@ -538,7 +538,9 @@ GET /api/v1/jobs/{job_id}
   另外包含帧对图 `pair_graph`（`edges`：`a`/`b`/`adjacent`/`ok`/`matches`/`inliers`/`inlier_ratio`/
   `overlap_ratio`/`weight`/`tree`/`reason_code`/`predicted_overlap_ratio`，以及 `tree_edges`）
   和非树边闭环残差 `chain_residuals`（`a`/`b`/`residual_px`/`inliers`，按残差降序）。
-- `quality.score` 固定为 `null`，当前没有经验证的质量评分方法；`warnings` 目前可能包含 `duplicate_capture`、`exposure_difference`、`chain_drift`、`low_coverage`、`downscaled_output`、`set_standard_failed`。
+- `quality.score` 固定为 `null`，当前没有经验证的质量评分方法；`warnings` 目前可能包含 `duplicate_capture`、`exposure_difference`、`weak_pair`、`chain_drift`、`low_coverage`、`downscaled_output`、`set_standard_failed`。
+  `weak_pair` 表示某个相邻帧对（或参与定位的树边）内点少于 40，拍摄重叠偏弱，
+  该处接缝可能错位；它只是告警，不改变拼接是否成功。
   `chain_drift` 表示某个非树边的帧对变换与生成树预测相差超过 `max_loop_residual`（默认 8px），
   拼接结果可能错位；它只是告警，不改变拼接是否成功。
 - `set_as_standard=true` 但切换标准图失败时，任务仍为 `succeeded`，`warnings` 增加 `set_standard_failed`，可改用 `from-stitch` 重试。

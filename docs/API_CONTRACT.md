@@ -454,7 +454,9 @@ POST /api/v1/kits/{kit_id}/stitching-jobs
 
 - `capture_ids` 顺序即拍摄顺序；相邻拍摄必须在空间上连续且有重叠。引擎会额外补配预测重叠
   ≥15% 的非相邻帧对，额外帧对失败只丢弃该边，不影响相邻帧的门槛。
-- 至少 2 张、最多 200 张；少于 2 张返回 `422 stitching_insufficient_images`，`details` 为 `{"provided": 1, "minimum": 2}`。
+- 至少 2 张，最多 `PCB_MAX_CAPTURE_FRAMES` 张（默认 500，板面处理与检测任务共用该上限）；
+  少于 2 张返回 `422 stitching_insufficient_images`，`details` 为 `{"provided": 1, "minimum": 2}`；
+  超过上限返回 `422 capture_limit_exceeded`，`details` 为 `{"provided": 501, "maximum": 500}`。
 - 重复的 `capture_id` 返回 `422 validation_error`，`details.duplicates` 列出重复值。
 - 非 UUID 或不属于任何采集会话的 `capture_id` 返回 `422 validation_error`。
 - 套件不存在返回 `404 kit_not_found`；套件存在于 `draft`/`annotating`/`ready` 均可创建任务。
@@ -883,9 +885,13 @@ GET /api/v1/detection-jobs/{job_id}/report
   质量通过时，由 `PCB_REVIEW_WARNING_CODES` 配置的告警码触发。
 - 默认触发复核的告警码：`low_coverage`、`duplicate_capture`、`board_touches_edge`、
   `board_small_in_frame`、`board_low_contrast`、`board_irregular_shape`。
-  默认**不含** `chain_drift`：当前 8px 阈值下多数成功拼接都会触发，需先用真实数据定档。
+- `chain_drift` 不按告警码判定，而按最大闭环残差：拼接质量里的
+  `max_chain_residual_px` 超过 `PCB_CHAIN_DRIFT_REVIEW_PX`（默认 10，0 关闭）即需要复核。
+  真实会话中 16px 级残差已出现肉眼可见错位，7.9px 及以下未见错位。
 - 环境变量 `PCB_REVIEW_WARNING_CODES` 用逗号分隔覆盖上面的列表；设为空字符串表示
   只有 `passed=false` 才需要复核。原始 `warnings` 始终完整返回，不受复核规则影响。
+- 检测任务输入为 `capture_ids` 时，结果 `quality.stitching` 返回拼接质量；
+  拼接阶段需要复核时，检测质量的 `review_required` 同样为 `true`。
 
 ### 标准模板缓存
 
@@ -912,6 +918,7 @@ GET /api/v1/detection-jobs/{job_id}/report
 | `camera_session_closed` | 409 | 会话已关闭（新增稳定码） |
 | `job_not_found` | 404 | 任务不存在 |
 | `stitching_insufficient_images` | 422 | 创建拼接任务时少于 2 帧 |
+| `capture_limit_exceeded` | 422 | 采集帧数超过 `PCB_MAX_CAPTURE_FRAMES`（拼接/处理/检测共用） |
 | `image_quality_rejected` | 422 | `from-stitch` 的图片不是本套件成功拼接结果 |
 | `stitching_failed` | 任务状态 | 拼接运行失败，出现在 `job.error.code` |
 | `kit_not_ready` | 409 | 检测任务缺少标准模板/标准图（主契约中该码也用于未发布套件） |

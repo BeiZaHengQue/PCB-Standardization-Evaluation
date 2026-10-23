@@ -7,7 +7,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 # 出现这些风险告警时，即使任务成功也标记为需要人工复核。
-# 默认不含 chain_drift：当前 8px 阈值下多数成功拼接都会触发，需先按真实数据定档。
+# chain_drift 不在此列：按残差阈值单独判定，见 chain_drift_review_px。
 DEFAULT_REVIEW_WARNING_CODES = frozenset(
     {
         "low_coverage",
@@ -53,10 +53,16 @@ class Settings:
     camera_max_preview_width: int = 1920
     camera_read_failure_limit: int = 10
     job_worker_count: int = 1
+    # 单个拼接/处理/检测任务的采集帧上限。显微镜放大后拍摄一块大板可能
+    # 需要数百帧；上限只防止误传超大列表，不是拼接能力评估。
+    max_capture_frames: int = 500
     # 标准板提取图与 SIFT 特征的内存缓存条目数；按套件+标准图 ID 分键。
     reference_cache_size: int = 8
     # 触发 quality.review_required 的告警码，可用 PCB_REVIEW_WARNING_CODES 覆盖。
     review_warning_codes: frozenset[str] = DEFAULT_REVIEW_WARNING_CODES
+    # chain_drift 单独按最大闭环残差判定：告警码不分强弱，而真实会话中
+    # 16px 级残差已出现肉眼可见错位，7.9px 及以下未见错位。0 表示不按残差复核。
+    chain_drift_review_px: float = 10.0
 
     @property
     def kits_dir(self) -> Path:
@@ -95,8 +101,10 @@ def load_settings(
     - PCB_CAMERA_FPS：请求的采集帧率
     - PCB_CAMERA_FOURCC：请求的像素格式（默认 MJPG；设为空字符串则不请求）
     - PCB_REFERENCE_CACHE_SIZE：标准图结果的内存缓存条目数
+    - PCB_MAX_CAPTURE_FRAMES：单个任务的采集帧上限（默认 500）
     - PCB_REVIEW_WARNING_CODES：触发人工复核的告警码，逗号分隔；设为空字符串表示
       只有质量未通过时才需要复核
+    - PCB_CHAIN_DRIFT_REVIEW_PX：闭环残差超过该像素值即需要复核（默认 10，0 关闭）
     """
 
     resolved_data_dir = data_dir or Path(
@@ -114,7 +122,9 @@ def load_settings(
         camera_target_fps=_env_int("PCB_CAMERA_FPS", 30),
         camera_preferred_fourcc=os.environ.get("PCB_CAMERA_FOURCC", "MJPG"),
         reference_cache_size=_env_int("PCB_REFERENCE_CACHE_SIZE", 8),
+        max_capture_frames=_env_int("PCB_MAX_CAPTURE_FRAMES", 500),
         review_warning_codes=_env_codes("PCB_REVIEW_WARNING_CODES"),
+        chain_drift_review_px=_env_float("PCB_CHAIN_DRIFT_REVIEW_PX", 10.0),
     )
 
 
@@ -123,6 +133,17 @@ def _env_codes(name: str) -> frozenset[str]:
     if value is None:
         return DEFAULT_REVIEW_WARNING_CODES
     return frozenset(part.strip() for part in value.split(",") if part.strip())
+
+
+def _env_float(name: str, default: float) -> float:
+    value = os.environ.get(name)
+    if not value:
+        return default
+    try:
+        parsed = float(value)
+    except ValueError:
+        return default
+    return parsed if parsed >= 0 else default
 
 
 def _env_int(name: str, default: int) -> int:

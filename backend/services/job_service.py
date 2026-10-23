@@ -416,7 +416,11 @@ class JobService:
 
             quality = dict(stitched.quality)
             quality["warnings"] = warnings
-            apply_review_required(quality, self.settings.review_warning_codes)
+            apply_review_required(
+                quality,
+                self.settings.review_warning_codes,
+                chain_drift_px=self.settings.chain_drift_review_px,
+            )
             message = "拼接完成"
             if standard_warning:
                 message = "拼接完成，但设为标准图失败"
@@ -479,7 +483,9 @@ class JobService:
                     list(stitching_quality.get("warnings") or []), "stitching"
                 )
                 apply_review_required(
-                    stitching_quality, self.settings.review_warning_codes
+                    stitching_quality,
+                    self.settings.review_warning_codes,
+                    chain_drift_px=self.settings.chain_drift_review_px,
                 )
             quality = {
                 "passed": True,
@@ -490,7 +496,9 @@ class JobService:
                 "stitching": stitching_quality,
             }
             quality["review_required"] = needs_review(
-                quality, self.settings.review_warning_codes
+                quality,
+                self.settings.review_warning_codes,
+                chain_drift_px=self.settings.chain_drift_review_px,
             ) or bool(
                 stitching_quality and stitching_quality["review_required"]
             )
@@ -562,8 +570,25 @@ class JobService:
             )
             detection = outcome.detection
             apply_review_required(
-                detection.quality, self.settings.review_warning_codes
+                detection.quality,
+                self.settings.review_warning_codes,
+                chain_drift_px=self.settings.chain_drift_review_px,
             )
+            if outcome.stitched is not None:
+                stitching_quality = dict(outcome.stitched.quality)
+                stitching_quality["warnings"] = with_stage(
+                    list(stitching_quality.get("warnings") or []), "stitching"
+                )
+                apply_review_required(
+                    stitching_quality,
+                    self.settings.review_warning_codes,
+                    chain_drift_px=self.settings.chain_drift_review_px,
+                )
+                detection.quality["stitching"] = stitching_quality
+                detection.quality["review_required"] = (
+                    detection.quality["review_required"]
+                    or stitching_quality["review_required"]
+                )
             self._update(
                 job_id,
                 progress=0.95,

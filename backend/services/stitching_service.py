@@ -10,6 +10,7 @@ import numpy as np
 
 from backend.config.settings import Settings
 from backend.core.errors import (
+    CAPTURE_LIMIT_EXCEEDED,
     STITCHING_FAILED,
     STITCHING_INSUFFICIENT_IMAGES,
     VALIDATION_ERROR,
@@ -79,6 +80,14 @@ class StitchingService:
                 STITCHING_INSUFFICIENT_IMAGES,
                 "至少需要 2 张采集帧才能拼接",
                 details={"provided": len(capture_ids), "minimum": 2},
+            )
+        limit = self.settings.max_capture_frames
+        if len(capture_ids) > limit:
+            raise AppError(
+                422,
+                CAPTURE_LIMIT_EXCEEDED,
+                f"单个任务最多支持 {limit} 帧采集图",
+                details={"provided": len(capture_ids), "maximum": limit},
             )
         if len(set(capture_ids)) != len(capture_ids):
             counts = Counter(capture_ids)

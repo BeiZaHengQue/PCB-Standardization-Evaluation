@@ -121,6 +121,7 @@ def test_stitching_job_succeeds_and_result_can_become_standard_image(
     assert result["quality"]["review_required"] is False
     assert result["quality"]["score"] is None
     assert "warnings" in result["quality"]
+    assert "max_chain_residual_px" in result["quality"]
     assert result["diagnostic_image_url"] is not None
 
     stitched_file = client.get(result["relative_url"])
@@ -344,6 +345,18 @@ def test_invalid_stitching_requests_are_rejected(
         insufficient.json()["error"]["code"] == "stitching_insufficient_images"
     )
     assert insufficient.json()["error"]["details"]["minimum"] == 2
+
+    limit = client.app.state.container.settings.max_capture_frames
+    too_many = client.post(
+        f"/api/v1/kits/{kit['id']}/stitching-jobs",
+        json={"capture_ids": [str(uuid4()) for _ in range(limit + 1)]},
+    )
+    assert too_many.status_code == 422
+    assert too_many.json()["error"]["code"] == "capture_limit_exceeded"
+    assert too_many.json()["error"]["details"] == {
+        "provided": limit + 1,
+        "maximum": limit,
+    }
 
     duplicates = client.post(
         f"/api/v1/kits/{kit['id']}/stitching-jobs",

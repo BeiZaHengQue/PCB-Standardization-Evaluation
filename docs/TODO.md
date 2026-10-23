@@ -96,6 +96,11 @@
       `preparation`、检测 `reference_board`/`moving_board`；抽出 `with_stage`
 - [x] 报告顶层 `warnings` 按阶段汇总拼接与检测告警，板面告警不重复
 - [x] 测试：上传成功/校验/回滚、待测图可检测但不能冻结模板、复核规则、告警阶段与报告聚合（全量 160 passed）
+- [x] 按真实会话定档 `chain_drift` 复核：16.5px 以上确认可见错位、7.9px 以下未见，
+      默认阈值 10px，可用 `PCB_CHAIN_DRIFT_REVIEW_PX` 调整或关闭
+- [x] 拼接质量返回 `max_chain_residual_px`；检测输入为采集帧时返回 `quality.stitching`
+- [x] 取消 `capture_ids` 的 200 帧硬上限，改为 `PCB_MAX_CAPTURE_FRAMES`（默认 500），
+      超限返回 `422 capture_limit_exceeded`（全量 162 passed）
 
 ## P0 剩余（建议顺序）
 
@@ -210,6 +215,8 @@ BOM 自动关联按 2026-10-22 决策移出近期目标，不依赖 BOM 完成�
   彻底消除需要全局平差。
 - 用户观察到拼接图右侧有轻微“被压/向右后倾斜”的观感（2026-10-22），尚未确认是单应残差
   还是拍摄透视，待用真实会话评估。
+- 长会话（如 205 帧）中单个相邻帧对低于 15% 重叠门槛会导致整个任务失败，
+  当前不输出半成品；2026-10-22 的 205 帧会话在第 156→157 帧（13.9%）处失败，需补拍。
 - TestClient 对 `httpx` 的弃用 warning；当前不影响测试。
 - Windows 控制台中文日志可能乱码，文件日志正常。
 - JSON 锁仅进程内有效，多 worker 不安全。

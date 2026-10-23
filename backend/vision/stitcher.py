@@ -87,6 +87,7 @@ class StitchQuality:
             "passed": self.passed,
             "score": self.score,
             "warnings": self.warnings,
+            "max_chain_residual_px": _max_residual(self.chain_residuals),
         }
         if include_internal:
             quality.update(
@@ -110,6 +111,14 @@ class StitchResult:
     diagnostic_image: np.ndarray | None
     quality: StitchQuality
     scale: float
+
+
+def _max_residual(
+    residuals: Sequence[dict[str, Any]] | None,
+) -> float | None:
+    if not residuals:
+        return None
+    return round(max(float(item["residual_px"]) for item in residuals), 2)
 
 
 def _serialized_residuals(

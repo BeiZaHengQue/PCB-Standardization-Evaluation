@@ -33,7 +33,13 @@ TERMINAL_STATUSES = {"succeeded", "failed", "cancelled"}
 
 class ApiError(RuntimeError):
     def __init__(self, status: int, error: dict[str, Any]) -> None:
-        super().__init__(str(error.get("message", "请求失败")))
+        summary = [str(error.get("message", "请求失败"))]
+        if error.get("code"):
+            summary.append(f"[{error['code']}]")
+        if error.get("details"):
+            details = json.dumps(error["details"], ensure_ascii=False)
+            summary.append(f"details={details}")
+        super().__init__(f"HTTP {status} " + " ".join(summary))
         self.status = status
         self.error = error
 

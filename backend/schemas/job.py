@@ -11,7 +11,7 @@ from backend.schemas.image import ImageAsset, JobStatus
 class StitchingJobCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    capture_ids: list[str] = Field(max_length=200)
+    capture_ids: list[str]
     set_as_standard: bool = False
 
 
@@ -20,7 +20,7 @@ class ProcessingJobCreate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    capture_ids: list[str] = Field(default_factory=list, max_length=200)
+    capture_ids: list[str] = Field(default_factory=list)
     image_id: str | None = None
 
     @model_validator(mode="after")
@@ -39,7 +39,7 @@ class DetectionJobCreate(BaseModel):
 
     image_id: str | None = None
     preparation_id: str | None = None
-    capture_ids: list[str] = Field(default_factory=list, max_length=200)
+    capture_ids: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def exactly_one_source(self) -> "DetectionJobCreate":
@@ -87,6 +87,7 @@ class StitchingQualityData(BaseModel):
     review_required: bool = False
     score: float | None
     warnings: list[StagedWarning]
+    max_chain_residual_px: float | None = None
 
 
 class StitchingResultData(BaseModel):
@@ -103,6 +104,7 @@ class DetectionQualityData(BaseModel):
     passed: bool
     review_required: bool = False
     warnings: list[StagedWarning]
+    stitching: dict[str, Any] | None = None
     alignment: dict[str, Any] | None = None
     reference_board: dict[str, Any] | None = None
     moving_board: dict[str, Any] | None = None

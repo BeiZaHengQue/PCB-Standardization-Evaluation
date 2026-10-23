@@ -26,6 +26,21 @@ def test_empty_codes_only_reviews_failed_quality() -> None:
     assert needs_review(quality, frozenset()) is False
 
 
+def test_chain_drift_residual_threshold_is_independent_of_codes() -> None:
+    quality = {
+        "passed": True,
+        "warnings": [{"code": "chain_drift"}],
+        "max_chain_residual_px": 16.5,
+    }
+
+    assert needs_review(quality, frozenset(), chain_drift_px=10.0) is True
+    quality["max_chain_residual_px"] = 9.9
+    assert needs_review(quality, frozenset(), chain_drift_px=10.0) is False
+    # 不配置阈值或配置为 0 时，只按告警码判断。
+    assert needs_review(quality, frozenset()) is False
+    assert needs_review(quality, frozenset(), chain_drift_px=0) is False
+
+
 def test_apply_review_required_writes_flag_in_place() -> None:
     quality = {"passed": True, "warnings": [{"code": "duplicate_capture"}]}
 
@@ -50,3 +65,17 @@ def test_review_codes_load_from_environment(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("PCB_REVIEW_WARNING_CODES")
     settings = load_settings(data_dir=tmp_path / "data", logs_dir=tmp_path / "logs")
     assert settings.review_warning_codes == DEFAULT_REVIEW_WARNING_CODES
+
+
+def test_chain_drift_threshold_loads_from_environment(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("PCB_CHAIN_DRIFT_REVIEW_PX", "15.5")
+    settings = load_settings(data_dir=tmp_path / "data", logs_dir=tmp_path / "logs")
+    assert settings.chain_drift_review_px == 15.5
+
+    monkeypatch.setenv("PCB_CHAIN_DRIFT_REVIEW_PX", "0")
+    settings = load_settings(data_dir=tmp_path / "data", logs_dir=tmp_path / "logs")
+    assert settings.chain_drift_review_px == 0
+
+    monkeypatch.delenv("PCB_CHAIN_DRIFT_REVIEW_PX")
+    settings = load_settings(data_dir=tmp_path / "data", logs_dir=tmp_path / "logs")
+    assert settings.chain_drift_review_px == 10.0

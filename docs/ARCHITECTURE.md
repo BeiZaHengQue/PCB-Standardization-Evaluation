@@ -45,7 +45,7 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/services/template_service.py` | 冻结/读取标准模板，按模板 ID 缓存标准板特征，兼容旧标准图 |
 | `backend/services/detection_service.py` | 已准备待测板对齐到标准模板，输出对齐图/叠加图/质量 |
 | `backend/services/processing_pipeline.py` | 顺序编排拼接、板面准备、检测对齐；只负责进度与失败阶段映射 |
-| `backend/services/quality_review.py` | `review_required` 判定：质量未通过，或命中配置的风险告警码 |
+| `backend/services/quality_review.py` | `review_required` 判定：质量未通过、命中配置的风险告警码，或闭环残差超阈值 |
 | `backend/services/warning_tags.py` | 告警统一补来源阶段，保留上游更具体标记 |
 | `backend/services/report_service.py` | 生成并保存带溯源信息的检测报告 JSON |
 | `backend/storage/kit_store.py` | 套件目录与 JSON 文件唯一入口 |
@@ -172,7 +172,8 @@ data/jobs/{job_id}.json              任务状态、进度、结果/错误
 - 单应矩阵按特征缩放尺度换算回原始分辨率；以“内点数 × 内点比”为权重建最大生成树，
   沿树把各帧变换到第 0 帧坐标系，让强连接承担误差传播，不再由单条弱边承担整排误差。
 - 对非树边计算闭环残差（实际帧对变换与树上路径预测的角点平均偏差），超过
-  `max_loop_residual`（默认 8px）时在 `quality.warnings` 报 `chain_drift` 并指出具体帧对。
+  `max_loop_residual`（默认 8px）时在 `quality.warnings` 报 `chain_drift` 并指出具体帧对；
+  质量里同时给 `max_chain_residual_px`，供复核阈值（默认 10px）判定。
   `pair_graph` / `chain_residuals` 随质量 JSON 落盘；全局平差（联合最小二乘）尚未实现，
   当前先用闭环残差暴露问题。
 - 曝光差异和零均值归一化互相关在同一遍重叠区 warp 中计算；相关性用于识别错误配准，

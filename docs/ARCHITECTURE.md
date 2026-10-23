@@ -50,7 +50,7 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/storage/file_registry.py` | `file_id → 相对路径` 登记表 |
 | `backend/storage/json_store.py` | 进程内锁 + 临时文件 + `os.replace` 原子写 |
 | `backend/vision/image_ops.py` | 图像输入校验与统一 BGR 转换（严格 uint8 / 拼接可转换） |
-| `backend/vision/stitcher.py` | 相邻帧 SIFT/FLANN/RANSAC 配准、单应链、按帧选区合成、质量门槛与诊断 |
+| `backend/vision/stitcher.py` | 帧对图配准（相邻帧 + 预测重叠的额外帧对）、最大生成树定位、闭环残差、按帧选区合成、质量门槛与诊断 |
 | `backend/vision/board.py` | PCB 板面分割（饱和度/灰度/联合掩码）、最大轮廓、真实外轮廓与四边形矫正坐标系、按轮廓压暗板外像素、mask/contour/quad/angle 与告警 |
 | `backend/vision/alignment.py` | SIFT/FLANN/RANSAC 把待测图对齐到标准图坐标系、质量指标与双色叠加图 |
 | `backend/vision/normalization.py` | 标准图/待测图板提取 + 对齐的纯视觉流水线，按阶段输出失败原因与质量摘要；`prepare_reference` 支持复用旧标准图结果 |
@@ -157,12 +157,21 @@ data/jobs/{job_id}.json              任务状态、进度、结果/错误
 
 ## 拼接引擎
 
-- 输入是按拍摄顺序排列的图像列表；仅配准相邻帧，因此调用方必须保证相邻拍摄在空间上连续且有重叠。
-- 每帧 SIFT 特征只提取一次并缓存，相邻帧复用；N 帧最多提取 N 次，而不是 2(N-1) 次。
-- 每对相邻帧：SIFT 特征 → FLANN + Lowe ratio → RANSAC 单应 → 内点/几何/重叠率/纹理相关性/重投影校验。
+- 输入是按拍摄顺序排列的图像列表；相邻拍摄必须在空间上连续且有重叠。引擎先配准相邻帧，
+  再用顺序链预测的非相邻帧对补成帧对图；只要相邻帧配准成功，图就必然连通。
+- 每帧 SIFT 特征只提取一次并缓存；相邻帧和额外帧对共用同一份特征，避免重复提取。
+- 候选帧对由顺序链的累计变换预测重叠率得到：预测重叠 ≥ `min_overlap_ratio`、每帧额外
+  边数不超过 `max_extra_edges_per_frame`（默认 3）。相邻帧与额外帧对走同一套门槛：
+  SIFT 特征 → FLANN + Lowe ratio → RANSAC 单应 → 内点/几何/重叠率/纹理相关性/重投影校验。
+  额外帧对失败只丢弃该边并记入 `pair_graph`，不会让整个拼接失败；相邻帧失败仍整体失败。
 - 稳定匹配下限与内点下限分开（`min_matches` / `min_inliers`）；低纹理板内点比例低但几何
   与重叠区相关性成立时仍接受，避免重复纹理板被误杀。
-- 单应矩阵按特征缩放尺度换算回原始分辨率，再按 `C_i = C_{i-1} @ H_i` 累积到第一帧。
+- 单应矩阵按特征缩放尺度换算回原始分辨率；以“内点数 × 内点比”为权重建最大生成树，
+  沿树把各帧变换到第 0 帧坐标系，让强连接承担误差传播，不再由单条弱边承担整排误差。
+- 对非树边计算闭环残差（实际帧对变换与树上路径预测的角点平均偏差），超过
+  `max_loop_residual`（默认 8px）时在 `quality.warnings` 报 `chain_drift` 并指出具体帧对。
+  `pair_graph` / `chain_residuals` 随质量 JSON 落盘；全局平差（联合最小二乘）尚未实现，
+  当前先用闭环残差暴露问题。
 - 曝光差异和零均值归一化互相关在同一遍重叠区 warp 中计算；相关性用于识别错误配准，
   曝光差用于提示固定曝光，避免把“两帧拍到不同内容”误判为曝光不一致。
 - 输出画布受 `max_output_dimension` 与 `max_output_pixels` 限制，超出时整体缩放并给出 warning。

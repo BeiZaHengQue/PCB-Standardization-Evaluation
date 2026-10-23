@@ -423,7 +423,8 @@ POST /api/v1/kits/{kit_id}/stitching-jobs
 {"capture_ids": ["uuid", "uuid"], "set_as_standard": false}
 ```
 
-- `capture_ids` 顺序即拍摄顺序；引擎只配准相邻帧，因此相邻拍摄必须在空间上连续且有重叠。
+- `capture_ids` 顺序即拍摄顺序；相邻拍摄必须在空间上连续且有重叠。引擎会额外补配预测重叠
+  ≥15% 的非相邻帧对，额外帧对失败只丢弃该边，不影响相邻帧的门槛。
 - 至少 2 张、最多 200 张；少于 2 张返回 `422 stitching_insufficient_images`，`details` 为 `{"provided": 1, "minimum": 2}`。
 - 重复的 `capture_id` 返回 `422 validation_error`，`details.duplicates` 列出重复值。
 - 非 UUID 或不属于任何采集会话的 `capture_id` 返回 `422 validation_error`。
@@ -500,7 +501,12 @@ GET /api/v1/jobs/{job_id}
   无论成功或失败都会写出，内容包含 `capture_ids`、本次生效的 `options`、逐帧清晰度/亮度、
   逐对 `matches`/`inliers`/`inlier_ratio`/`overlap_ratio`/`overlap_correlation`/`reprojection_error`
   和失败原因，便于人工记录与复调阈值。写盘失败时该字段为 `null`，不影响拼接结果。
-- `quality.score` 固定为 `null`，当前没有经验证的质量评分方法；`warnings` 目前可能包含 `duplicate_capture`、`low_coverage`、`downscaled_output`、`set_standard_failed`。
+  另外包含帧对图 `pair_graph`（`edges`：`a`/`b`/`adjacent`/`ok`/`matches`/`inliers`/`inlier_ratio`/
+  `overlap_ratio`/`weight`/`tree`/`reason_code`/`predicted_overlap_ratio`，以及 `tree_edges`）
+  和非树边闭环残差 `chain_residuals`（`a`/`b`/`residual_px`/`inliers`，按残差降序）。
+- `quality.score` 固定为 `null`，当前没有经验证的质量评分方法；`warnings` 目前可能包含 `duplicate_capture`、`exposure_difference`、`chain_drift`、`low_coverage`、`downscaled_output`、`set_standard_failed`。
+  `chain_drift` 表示某个非树边的帧对变换与生成树预测相差超过 `max_loop_residual`（默认 8px），
+  拼接结果可能错位；它只是告警，不改变拼接是否成功。
 - `set_as_standard=true` 但切换标准图失败时，任务仍为 `succeeded`，`warnings` 增加 `set_standard_failed`，可改用 `from-stitch` 重试。
 
 失败时：

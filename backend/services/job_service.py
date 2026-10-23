@@ -42,6 +42,8 @@ logger = logging.getLogger(__name__)
 
 _ALIGNED_JPEG_QUALITY = 95
 _DIAGNOSTIC_JPEG_QUALITY = 90
+# 任务终态；此时 run.json 需要与任务状态同步落盘。
+_TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
 
 
 class JobService:
@@ -441,7 +443,6 @@ class JobService:
                     },
                 error=None,
             )
-            self._write_run_manifest(job_id)
         except PipelineError as exc:
             self._fail(job_id, exc.code, exc.message, exc.details)
         except AppError as exc:
@@ -534,7 +535,6 @@ class JobService:
                 result=result,
                 error=None,
             )
-            self._write_run_manifest(job_id)
         except PipelineError as exc:
             self._fail(job_id, exc.code, exc.message, exc.details)
         except AppError as exc:
@@ -673,7 +673,6 @@ class JobService:
                 result=result,
                 error=None,
             )
-            self._write_run_manifest(job_id)
             logger.info(
                 "检测任务完成 job_id=%s image_id=%s template=%s size=%sx%s cache_hit=%s",
                 job_id,
@@ -721,6 +720,10 @@ class JobService:
                 return
             job.update(changes)
             job["updated_at"] = now_iso()
+            # 终态先落 run.json 再发布任务状态：外部看到 succeeded/failed 时，
+            # 磁盘上的任务摘要一定已是同一状态，不会读到滞后的 queued/running。
+            if changes.get("status") in _TERMINAL_STATUSES:
+                self._write_run_manifest(job_id, job=job)
             self.store.save(job)
 
     def _fail(
@@ -744,12 +747,16 @@ class JobService:
                 "details": details or {},
             },
         )
-        self._write_run_manifest(job_id)
 
-    def _write_run_manifest(self, job_id: str) -> None:
-        """把任务摘要写到 run 目录的 ``run.json``；失败只记录日志。"""
+    def _write_run_manifest(
+        self, job_id: str, *, job: dict[str, Any] | None = None
+    ) -> None:
+        """把任务摘要写到 run 目录的 ``run.json``；失败只记录日志。
 
-        job = self.store.get(job_id)
+        ``job`` 用于传入尚未写入 store 的最新状态（终态更新时先写盘）。
+        """
+
+        job = job if job is not None else self.store.get(job_id)
         if job is None:
             return
         run = _job_run(job)

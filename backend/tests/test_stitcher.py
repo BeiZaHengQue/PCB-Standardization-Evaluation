@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import json
+
 import cv2
 import numpy as np
 import pytest
 
 from backend.tests.helpers import make_pcb_canvas, make_repetitive_pcb_canvas
-from backend.vision.stitcher import StitchOptions, stitch_frames
+from backend.vision.stitcher import (
+    StitchOptions,
+    _chain_residuals,
+    _GraphEdge,
+    _maximum_spanning_tree,
+    _PreparedFrame,
+    _transforms_from_tree,
+    stitch_frames,
+)
 
 
 def crop(
@@ -159,6 +169,149 @@ def test_overlap_keeps_one_frame_instead_of_averaging_misaligned_content() -> No
     right = image[200, 460].astype(np.int16)
     assert np.abs(left - first[200, 340].astype(np.int16)).max() <= 2
     assert np.abs(right - second[200, 160].astype(np.int16)).max() <= 3
+
+
+def make_two_row_tiles(canvas: np.ndarray) -> list[np.ndarray]:
+    # 3 列 × 2 行蛇形：上排向右、下排回到左侧。
+    positions = [(0, 0), (300, 0), (600, 0), (600, 250), (300, 250), (0, 250)]
+    return [crop(canvas, x, y) for x, y in positions]
+
+
+def test_frame_pair_graph_links_rows_through_strong_extra_edges() -> None:
+    # 顺序链只能靠唯一的排间相邻帧传递误差；帧对图应补充纵向非相邻帧对，
+    # 并让权重更大的连接进入生成树。
+    tiles = make_two_row_tiles(make_pcb_canvas(width=1300, height=800))
+
+    result = stitch_frames(tiles)
+
+    assert result.quality.passed is True
+    assert len(result.quality.pairs) == 5
+    graph = result.quality.pair_graph
+    assert graph is not None
+    extra_ok = [
+        edge for edge in graph["edges"] if not edge["adjacent"] and edge["ok"]
+    ]
+    assert extra_ok
+    assert len(graph["tree_edges"]) == 5
+    assert any(abs(a - b) > 1 for a, b in graph["tree_edges"])
+    assert not any(
+        warning["code"] == "chain_drift" for warning in result.quality.warnings
+    )
+    assert result.quality.chain_residuals
+
+
+def test_chain_drift_warning_when_loop_residual_exceeds_limit() -> None:
+    tiles = make_two_row_tiles(make_pcb_canvas(width=1300, height=800))
+
+    result = stitch_frames(tiles, options=StitchOptions(max_loop_residual=0.0))
+
+    assert result.quality.passed is True
+    drifts = [
+        warning
+        for warning in result.quality.warnings
+        if warning["code"] == "chain_drift"
+    ]
+    assert drifts
+    assert any(
+        residual["residual_px"] > 0
+        for residual in result.quality.chain_residuals or []
+    )
+
+
+def test_pair_graph_is_serializable_in_quality_payload() -> None:
+    result = stitch_frames(make_two_row_tiles(make_pcb_canvas(width=1300, height=800)))
+
+    payload = result.quality.to_dict(include_internal=True)
+
+    assert payload["pair_graph"]["tree_edges"]
+    graph_edges = payload["pair_graph"]["edges"]
+    assert {"a", "b", "adjacent", "ok", "inliers", "weight", "tree"} <= set(
+        graph_edges[0]
+    )
+    assert payload["chain_residuals"] is not None
+    # 成功与失败的帧对共用同一套字段，便于直接当表格阅读。
+    assert len({tuple(sorted(edge)) for edge in graph_edges}) == 1
+    json.dumps(payload)
+
+
+def make_translation_edge(a: int, b: int, dx: float, dy: float, weight: int) -> _GraphEdge:
+    return _GraphEdge(
+        a=a,
+        b=b,
+        homography=np.array(
+            [[1.0, 0.0, dx], [0.0, 1.0, dy], [0.0, 0.0, 1.0]], dtype=np.float64
+        ),
+        matches=weight * 10,
+        inliers=weight,
+        inlier_ratio=1.0,
+        overlap_ratio=0.5,
+        adjacent=abs(a - b) == 1,
+    )
+
+
+def make_prepared_frame(width: int = 60, height: int = 40) -> _PreparedFrame:
+    return _PreparedFrame(
+        bgr=np.zeros((height, width, 3), dtype=np.uint8),
+        feature_gray=np.zeros((height, width), dtype=np.uint8),
+        scale_x=1.0,
+        scale_y=1.0,
+    )
+
+
+def test_max_spanning_tree_prefers_strong_long_edge_over_weak_loop() -> None:
+    edges = [
+        make_translation_edge(0, 1, 100, 0, 10),
+        make_translation_edge(1, 2, 100, 0, 10),
+        make_translation_edge(2, 3, 100, 0, 10),
+        make_translation_edge(0, 3, 300, 0, 40),
+    ]
+
+    tree = _maximum_spanning_tree(edges, 4)
+
+    pairs = {(edge.a, edge.b) for edge in tree}
+    # 强连接 0-3 进入生成树，环上最弱的 2-3 被剔除。
+    assert pairs == {(0, 1), (1, 2), (0, 3)}
+
+
+def test_transforms_from_tree_composes_b_to_a_homographies() -> None:
+    tree = [
+        make_translation_edge(0, 1, 100, 0, 10),
+        make_translation_edge(1, 2, 0, 50, 10),
+    ]
+
+    transforms = _transforms_from_tree(tree, 3)
+
+    assert transforms is not None
+    assert np.allclose(transforms[0], np.eye(3))
+    assert np.allclose(transforms[1][:2, 2], [100, 0])
+    assert np.allclose(transforms[2][:2, 2], [100, 50])
+
+
+def test_transforms_from_tree_returns_none_when_graph_is_disconnected() -> None:
+    tree = [make_translation_edge(0, 1, 100, 0, 10)]
+
+    assert _transforms_from_tree(tree, 3) is None
+
+
+def test_chain_residuals_measure_corner_displacement_of_nontree_edges() -> None:
+    edge = make_translation_edge(0, 1, 0, 0, 10)
+    transforms = [np.eye(3), np.array([[1.0, 0.0, 10.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])]
+
+    residuals = _chain_residuals(
+        [edge], transforms, [make_prepared_frame(), make_prepared_frame()], set()
+    )
+
+    assert len(residuals) == 1
+    assert residuals[0]["a"] == 0
+    assert residuals[0]["b"] == 1
+    assert residuals[0]["residual_px"] == pytest.approx(10.0)
+    # 树边不参与闭环残差。
+    assert _chain_residuals(
+        [edge],
+        [np.eye(3), np.eye(3)],
+        [make_prepared_frame(), make_prepared_frame()],
+        {(0, 1)},
+    ) == []
 
 
 def test_insufficient_images_fails_with_stable_code() -> None:

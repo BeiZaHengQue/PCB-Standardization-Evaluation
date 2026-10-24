@@ -17,6 +17,10 @@ venv/
 # Claude Code local settings
 .claude/
 
+# 本地决策记录（只留本地，不进仓库）
+docs/adr/
+.scratch/
+
 # Runtime data (legacy PyQt data/ and new app data)
 #data/
 

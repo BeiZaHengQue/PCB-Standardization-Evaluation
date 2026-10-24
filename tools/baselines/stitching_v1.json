@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "created_at": "2026-10-24T10:59:31.212400-04:00",
+  "sessions": {
+    "be2a9a67": {
+      "frames": 16,
+      "canvas": [
+        2396,
+        1599
+      ],
+      "passed": true,
+      "review_required": false,
+      "warnings": [
+        "chain_drift"
+      ],
+      "graph_edges": 35,
+      "refine_edges": 33,
+      "refine_accepted": 12,
+      "refine_dropped": [],
+      "seam_samples": 1049,
+      "seam_max_displacement": 3.37
+    },
+    "ee181124": {
+      "frames": 10,
+      "canvas": [
+        2849,
+        1186
+      ],
+      "passed": true,
+      "review_required": true,
+      "warnings": [
+        "weak_pair",
+        "chain_drift",
+        "chain_drift",
+        "chain_drift",
+        "chain_drift",
+        "chain_drift"
+      ],
+      "graph_edges": 21,
+      "refine_edges": 19,
+      "refine_accepted": 6,
+      "refine_dropped": [],
+      "seam_samples": 558,
+      "seam_max_displacement": 3.88
+    },
+    "40d777e3": {
+      "frames": 9,
+      "canvas": [
+        2832,
+        1217
+      ],
+      "passed": true,
+      "review_required": true,
+      "warnings": [
+        "duplicate_capture",
+        "weak_pair",
+        "chain_drift",
+        "chain_drift"
+      ],
+      "graph_edges": 18,
+      "refine_edges": 15,
+      "refine_accepted": 4,
+      "refine_dropped": [],
+      "seam_samples": 531,
+      "seam_max_displacement": 3.57
+    },
+    "d5bae9eb": {
+      "frames": 8,
+      "canvas": [
+        2939,
+        1197
+      ],
+      "passed": true,
+      "review_required": true,
+      "warnings": [
+        "weak_pair",
+        "weak_pair",
+        "weak_pair",
+        "weak_pair",
+        "weak_pair",
+        "chain_drift",
+        "chain_drift",
+        "chain_drift",
+        "chain_drift"
+      ],
+      "graph_edges": 16,
+      "refine_edges": 12,
+      "refine_accepted": 7,
+      "refine_dropped": [],
+      "seam_samples": 354,
+      "seam_max_displacement": 3.62
+    },
+    "ab71723d": {
+      "frames": 6,
+      "canvas": [
+        1646,
+        1585
+      ],
+      "passed": true,
+      "review_required": true,
+      "warnings": [
+        "duplicate_capture",
+        "edge_outlier",
+        "chain_drift"
+      ],
+      "graph_edges": 14,
+      "refine_edges": 11,
+      "refine_accepted": 0,
+      "refine_dropped": [
+        [
+          3,
+          4
+        ]
+      ],
+      "seam_samples": 337,
+      "seam_max_displacement": 3.86
+    },
+    "0ced4a7e": {
+      "frames": 12,
+      "canvas": [
+        1668,
+        1593
+      ],
+      "passed": true,
+      "review_required": false,
+      "warnings": [],
+      "graph_edges": 27,
+      "refine_edges": 27,
+      "refine_accepted": 3,
+      "refine_dropped": [],
+      "seam_samples": 875,
+      "seam_max_displacement": 3.64
+    }
+  }
+}

@@ -5,7 +5,7 @@ import math
 import os
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
-from typing import Any, Callable, Iterable, Sequence, TypeVar
+from typing import Any, Callable, Iterable, Mapping, Sequence, TypeVar
 
 import cv2
 import numpy as np
@@ -62,6 +62,14 @@ class StitchOptions:
     weak_pair_inliers: int = 40
     # 帧对匹配线程数；0 表示按 CPU 自动选择（最多 8），1 表示串行。
     match_workers: int = 0
+    # 三角形环闭合残差超过该值（原始像素）时，认为环内存在冲突边。
+    max_cycle_residual: float = 8.0
+    # 三角形内某条边的置信度低于最强边的该比例时，记一次冲突票。
+    cycle_conflict_ratio: float = 0.3
+    # 有冲突票的边在生成树排序中的权重乘数；1 表示不降权。
+    cycle_conflict_penalty: float = 0.1
+    # 是否让冲突票参与选路。默认关闭：先离线 A/B，确认不会误杀再默认开启。
+    gate_conflicting_edges: bool = False
 
 
 @dataclass(slots=True)
@@ -470,7 +478,15 @@ def stitch_frames(
     )
     edges.extend(extra_edges)
 
-    tree = _maximum_spanning_tree(edges, len(prepared))
+    cycles = _triangle_cycles(edges, prepared)
+    cycle_stats = _triangle_stats(cycles)
+    conflict_votes = _cycle_conflict_votes(cycles, edges, opts)
+    penalties = (
+        {pair: opts.cycle_conflict_penalty for pair in conflict_votes}
+        if opts.gate_conflicting_edges
+        else None
+    )
+    tree = _maximum_spanning_tree(edges, len(prepared), penalties)
     transforms = _transforms_from_tree(tree, len(prepared))
     tree_edges = [(edge.a, edge.b) for edge in tree]
     if transforms is None:
@@ -497,7 +513,7 @@ def stitch_frames(
             )
 
     pair_graph = _pair_graph_record(
-        edges, graph_records, tree_edges, _triangle_residuals(edges, prepared)
+        edges, graph_records, tree_edges, cycle_stats, conflict_votes
     )
 
     corners: list[np.ndarray] = []
@@ -774,6 +790,7 @@ def _match_extra_pairs(
                 ),
                 "cycle_residual_px": None,
                 "cycle_count": 0,
+                "conflict_votes": 0,
                 "reason_code": pair.reason_code,
                 "predicted_overlap_ratio": round(predicted, 4),
             }
@@ -859,9 +876,15 @@ def _relative_homography(
 
 
 def _maximum_spanning_tree(
-    edges: Sequence[_GraphEdge], node_count: int
+    edges: Sequence[_GraphEdge],
+    node_count: int,
+    penalties: Mapping[tuple[int, int], float] | None = None,
 ) -> list[_GraphEdge]:
-    """按内点数×内点比取最大生成树，让强连接承担误差传播。"""
+    """按内点数×内点比取最大生成树，让强连接承担误差传播。
+
+    ``penalties`` 给指定帧对的权重乘一个系数（环冲突投票用）；被降权的边
+    仍然保留在图中，只有在存在替代路径时才会被绕开，避免把图拆散。
+    """
 
     parent = list(range(node_count))
 
@@ -871,8 +894,12 @@ def _maximum_spanning_tree(
             node = parent[node]
         return node
 
+    def sort_key(edge: _GraphEdge) -> tuple[float, int, int]:
+        factor = penalties.get((edge.a, edge.b), 1.0) if penalties else 1.0
+        return (-edge.weight * factor, edge.a, edge.b)
+
     tree: list[_GraphEdge] = []
-    for edge in sorted(edges, key=lambda item: (-item.weight, item.a, item.b)):
+    for edge in sorted(edges, key=sort_key):
         root_a, root_b = find(edge.a), find(edge.b)
         if root_a == root_b:
             continue
@@ -926,15 +953,14 @@ def _transforms_from_tree(
     return normalized
 
 
-def _triangle_residuals(
+def _triangle_cycles(
     edges: Sequence[_GraphEdge],
     prepared: Sequence[_PreparedFrame],
-) -> dict[tuple[int, int], tuple[float, int]]:
-    """对图中每个三角形环做闭合校验，返回每条边的最差环残差与参与次数。
+) -> list[tuple[int, int, int, float]]:
+    """列出图中所有三角形环及其闭合残差。
 
-    非树边闭环残差只对照生成树路径；三角形环还能暴露树边本身的问题——
-    重复纹理造成的错边通常会和多个相邻环同时冲突。残差是把第 ``c`` 帧角点
-    经「a→b→c」两条路径映射到 a 坐标系后的平均角点偏差（原始像素）。
+    残差是把第 ``c`` 帧角点经「a→b→c」与直接「a→c」两条路径映射到 a 坐标系后的
+    平均角点偏差（原始像素）。重复纹理造成的错边通常会和多个相邻环同时冲突。
     """
 
     by_pair = {(edge.a, edge.b): edge for edge in edges}
@@ -943,33 +969,91 @@ def _triangle_residuals(
         neighbours.setdefault(edge.a, set()).add(edge.b)
         neighbours.setdefault(edge.b, set()).add(edge.a)
 
-    stats: dict[tuple[int, int], list[float | int]] = {}
+    cycles: list[tuple[int, int, int, float]] = []
     for a, b in by_pair:
-        shared = neighbours.get(a, set()) & neighbours.get(b, set())
-        for c in shared:
+        for c in neighbours.get(a, set()) & neighbours.get(b, set()):
             if c <= b:
                 continue
-            edge_ac = by_pair[(a, c)]
-            edge_bc = by_pair[(b, c)]
             height, width = prepared[c].bgr.shape[:2]
             corners = np.float32(
                 [[0, 0], [width, 0], [width, height], [0, height]]
             ).reshape(-1, 1, 2)
             direct = cv2.perspectiveTransform(
-                corners, edge_ac.homography
+                corners, by_pair[(a, c)].homography
             ).reshape(-1, 2)
             via_b = cv2.perspectiveTransform(
-                corners, by_pair[(a, b)].homography @ edge_bc.homography
+                corners,
+                by_pair[(a, b)].homography @ by_pair[(b, c)].homography,
             ).reshape(-1, 2)
             if not np.all(np.isfinite(direct)) or not np.all(np.isfinite(via_b)):
                 continue
             residual = float(np.linalg.norm(direct - via_b, axis=1).mean())
-            for key in ((a, b), (a, c), (b, c)):
-                entry = stats.setdefault(key, [0.0, 0])
-                entry[0] = max(float(entry[0]), residual)
-                entry[1] = int(entry[1]) + 1
+            cycles.append((a, b, c, residual))
+    return cycles
 
+
+def _triangle_stats(
+    cycles: Sequence[tuple[int, int, int, float]],
+) -> dict[tuple[int, int], tuple[float, int]]:
+    """把三角形环残差汇总到每条边上，供质量 JSON 记录。"""
+
+    stats: dict[tuple[int, int], list[float | int]] = {}
+    for a, b, c, residual in cycles:
+        for key in ((a, b), (a, c), (b, c)):
+            entry = stats.setdefault(key, [0.0, 0])
+            entry[0] = max(float(entry[0]), residual)
+            entry[1] = int(entry[1]) + 1
     return {key: (float(value[0]), int(value[1])) for key, value in stats.items()}
+
+
+def _triangle_residuals(
+    edges: Sequence[_GraphEdge],
+    prepared: Sequence[_PreparedFrame],
+) -> dict[tuple[int, int], tuple[float, int]]:
+    """返回每条边的最差环残差与参与环数，供质量 JSON 记录。"""
+
+    return _triangle_stats(_triangle_cycles(edges, prepared))
+
+
+def _edge_confidence(edge: _GraphEdge) -> float:
+    """边的置信度：内点权重再按歧义度打折。
+
+    歧义度是离线实测唯一能区分强弱边的指标；互查率在低纹理边上反而偏高，
+    不参与置信度，只作为诊断字段保留。
+    """
+
+    ambiguity = edge.ambiguity_ratio or 0.0
+    return edge.weight * max(1.0 - ambiguity, 0.05)
+
+
+def _cycle_conflict_votes(
+    cycles: Sequence[tuple[int, int, int, float]],
+    edges: Sequence[_GraphEdge],
+    opts: StitchOptions,
+) -> dict[tuple[int, int], int]:
+    """给冲突环里置信度明显偏低的边记票。
+
+    低于阈值时直接返回空，避免把正常漂移当成错边；同一环里最多给两条边记票
+    （最强边不会被投），证据不足（三条边置信度接近）时一票也不投。
+    """
+
+    if opts.max_cycle_residual <= 0 or opts.cycle_conflict_ratio <= 0:
+        return {}
+    confidence = {(edge.a, edge.b): _edge_confidence(edge) for edge in edges}
+    votes: dict[tuple[int, int], int] = {}
+    for a, b, c, residual in cycles:
+        if residual <= opts.max_cycle_residual:
+            continue
+        pairs = ((a, b), (a, c), (b, c))
+        strongest = max(confidence[pair] for pair in pairs)
+        if strongest <= 0:
+            # 三条边都没有可靠置信度，无法定位坏边，宁可不投。
+            continue
+        threshold = strongest * opts.cycle_conflict_ratio
+        for pair in pairs:
+            if confidence[pair] < threshold:
+                votes[pair] = votes.get(pair, 0) + 1
+    return votes
 
 
 def _chain_residuals(
@@ -1012,11 +1096,13 @@ def _pair_graph_record(
     extra_records: Sequence[dict[str, Any]],
     tree_edges: Sequence[tuple[int, int]],
     cycle_stats: dict[tuple[int, int], tuple[float, int]] | None = None,
+    conflict_votes: Mapping[tuple[int, int], int] | None = None,
 ) -> dict[str, Any]:
     """把帧对图整理成可落盘的摘要，供人工排查与后续全局平差使用。"""
 
     tree_pairs = set(tree_edges)
     cycle_stats = cycle_stats or {}
+    conflict_votes = conflict_votes or {}
     extra_by_pair = {(record["a"], record["b"]): record for record in extra_records}
     records = []
     for edge in edges:
@@ -1050,6 +1136,7 @@ def _pair_graph_record(
                     None if cycle_residual is None else round(cycle_residual, 2)
                 ),
                 "cycle_count": cycle_count,
+                "conflict_votes": conflict_votes.get((edge.a, edge.b), 0),
                 "reason_code": None,
                 "predicted_overlap_ratio": (
                     extra["predicted_overlap_ratio"] if extra is not None else None

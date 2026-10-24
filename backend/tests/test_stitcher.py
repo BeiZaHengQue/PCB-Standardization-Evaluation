@@ -11,10 +11,12 @@ from backend.vision.stitcher import (
     StitchOptions,
     _MAX_WEAK_PAIR_WARNINGS,
     _chain_residuals,
+    _cycle_conflict_votes,
     _GraphEdge,
     _maximum_spanning_tree,
     _PreparedFrame,
     _transforms_from_tree,
+    _triangle_cycles,
     _triangle_residuals,
     _verify_pair_matches,
     _weak_pair_warnings,
@@ -241,6 +243,7 @@ def test_pair_graph_is_serializable_in_quality_payload() -> None:
         "ambiguity_ratio",
         "cycle_residual_px",
         "cycle_count",
+        "conflict_votes",
     } <= set(graph_edges[0])
     assert payload["chain_residuals"] is not None
     # 成功与失败的帧对共用同一套字段，便于直接当表格阅读。
@@ -386,6 +389,60 @@ def test_verify_pair_matches_flags_ambiguous_repetitive_features() -> None:
 
     assert mutual == pytest.approx(2 / 3)
     assert ambiguous == pytest.approx(2 / 3)
+
+
+def test_cycle_conflict_votes_flag_weak_edge_in_inconsistent_triangle() -> None:
+    prepared = [make_prepared_frame() for _ in range(3)]
+    edges = [
+        make_translation_edge(0, 1, 5, 0, 100),
+        make_translation_edge(1, 2, 5, 0, 100),
+        make_translation_edge(0, 2, 20, 0, 3),
+    ]
+
+    votes = _cycle_conflict_votes(
+        _triangle_cycles(edges, prepared), edges, StitchOptions()
+    )
+
+    # 只有弱连接 0-2 的置信度低于最强边的 30%，环冲突应只记在它头上。
+    assert votes == {(0, 2): 1}
+
+
+def test_cycle_conflict_votes_ignore_consistent_triangle() -> None:
+    prepared = [make_prepared_frame() for _ in range(3)]
+    edges = [
+        make_translation_edge(0, 1, 5, 0, 100),
+        make_translation_edge(1, 2, 5, 0, 100),
+        make_translation_edge(0, 2, 10, 0, 3),
+    ]
+
+    votes = _cycle_conflict_votes(
+        _triangle_cycles(edges, prepared), edges, StitchOptions()
+    )
+
+    assert votes == {}
+
+
+def test_cycle_conflict_penalty_reroutes_spanning_tree() -> None:
+    edges = [
+        make_translation_edge(0, 1, 100, 0, 100),
+        make_translation_edge(1, 2, 100, 0, 100),
+        make_translation_edge(2, 3, 100, 0, 100),
+        make_translation_edge(0, 3, 300, 0, 150),
+    ]
+
+    baseline = {(edge.a, edge.b) for edge in _maximum_spanning_tree(edges, 4)}
+    penalized = {
+        (edge.a, edge.b)
+        for edge in _maximum_spanning_tree(edges, 4, {(0, 3): 0.1})
+    }
+
+    # 默认选强边 0-3；降权后改走相邻链，但图仍然连通。
+    assert baseline == {(0, 1), (1, 2), (0, 3)}
+    assert penalized == {(0, 1), (1, 2), (2, 3)}
+
+
+def test_edge_conflict_gating_is_disabled_by_default() -> None:
+    assert StitchOptions().gate_conflicting_edges is False
 
 
 def test_pair_graph_records_edge_verification_metrics() -> None:

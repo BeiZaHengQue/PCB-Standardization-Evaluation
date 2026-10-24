@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import dataclasses
 import logging
 import math
 import os
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from typing import Any, Callable, Iterable, Mapping, Sequence, TypeVar
@@ -11,6 +13,14 @@ import cv2
 import numpy as np
 
 from backend.vision.image_ops import to_bgr
+from backend.vision.stitch_refine import bundle_adjust, refine_edges
+from backend.vision.stitch_render import (
+    SeamOptions,
+    apply_seam_correction,
+    photometric_gains,
+    render,
+    warp_frames,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +80,30 @@ class StitchOptions:
     cycle_conflict_penalty: float = 0.1
     # 是否让冲突票参与选路。默认关闭：先离线 A/B，确认不会误杀再默认开启。
     gate_conflicting_edges: bool = False
+    # 高阶几何精修：ECC 边精修 + 全边平差。边数或帧数超过上限时跳过，
+    # 避免长会话的平方级开销；跳过时仍使用原始单应与生成树。
+    refine_geometry: bool = True
+    max_refine_edges: int = 160
+    max_bundle_frames: int = 24
+    bundle_adjust_iterations: int = 20
+    bundle_huber_px: float = 5.0
+    bundle_outlier_px: float = 15.0
+    # 接缝网格校正（mesh）：沿归属接缝用 ECC 量残余平移，平滑成每帧
+    # 位移场后直接从原帧重采样。参数默认值来自真实会话实测。
+    correct_seams: bool = True
+    seam_cell: int = 16
+    seam_tile: int = 48
+    seam_stride: int = 24
+    seam_min_correlation: float = 0.65
+    seam_max_shift: float = 8.0
+    seam_max_displacement: float = 6.0
+    seam_field_sigma: float = 1.0
+    # 渲染：先把各帧低频亮度对齐到融合基准，再按距离权重硬选。
+    # 帧数×画布像素超过预算时回退到原来的逐帧硬选（避免大画布内存暴涨）。
+    photometric_render: bool = True
+    render_feather: int = 6
+    photometric_sigma: float = 1.5
+    max_render_frame_pixels: int = 256_000_000
 
 
 @dataclass(slots=True)
@@ -112,6 +146,8 @@ class StitchQuality:
     pairs: list[PairQuality]
     pair_graph: dict[str, Any] | None = None
     chain_residuals: list[dict[str, Any]] | None = None
+    refinement: dict[str, Any] | None = None
+    seam_correction: dict[str, Any] | None = None
 
     def to_dict(self, *, include_internal: bool = False) -> dict[str, Any]:
         quality = {
@@ -131,6 +167,8 @@ class StitchQuality:
                     "pairs": [asdict(pair) for pair in self.pairs],
                     "pair_graph": self.pair_graph,
                     "chain_residuals": _serialized_residuals(self.chain_residuals),
+                    "refinement": self.refinement,
+                    "seam_correction": self.seam_correction,
                 }
             )
         return quality
@@ -478,6 +516,32 @@ def stitch_frames(
     )
     edges.extend(extra_edges)
 
+    # 边精修与全局平差只在中小会话上做：ECC 是逐边开销，平差的雅可比成本
+    # 随帧数平方增长，长会话跳过时仍保留生成树结果。
+    refinement: dict[str, Any] | None = None
+    if opts.refine_geometry:
+        refinement = {"edges": len(edges), "accepted": 0, "dropped": []}
+        if 0 < len(edges) <= opts.max_refine_edges:
+            started = time.perf_counter()
+            refined_homographies, refine_info = refine_edges(
+                prepared, edges, workers=match_workers
+            )
+            edges = [
+                dataclasses.replace(edge, homography=homography)
+                for edge, homography in zip(edges, refined_homographies)
+            ]
+            refinement["accepted"] = sum(
+                1 for info in refine_info if info["reason"] == "accepted"
+            )
+            logger.info(
+                "边精修完成 edges=%s accepted=%s 耗时=%.2fs",
+                len(edges),
+                refinement["accepted"],
+                time.perf_counter() - started,
+            )
+        else:
+            refinement["edge_refine_skipped"] = "edge_limit"
+
     cycles = _triangle_cycles(edges, prepared)
     cycle_stats = _triangle_stats(cycles)
     conflict_votes = _cycle_conflict_votes(cycles, edges, opts)
@@ -494,6 +558,41 @@ def stitch_frames(
         logger.warning("帧对图无法构建一致变换，回退到顺序单应链")
         transforms = cumulative
         tree_edges = []
+
+    if refinement is not None:
+        if len(prepared) <= opts.max_bundle_frames:
+            started = time.perf_counter()
+            transforms, dropped = bundle_adjust(
+                edges,
+                transforms,
+                prepared,
+                iterations=opts.bundle_adjust_iterations,
+                huber_px=opts.bundle_huber_px,
+                outlier_px=opts.bundle_outlier_px,
+            )
+            logger.info(
+                "全局平差完成 frames=%s edges=%s dropped=%s 耗时=%.2fs",
+                len(prepared),
+                len(edges),
+                len(dropped),
+                time.perf_counter() - started,
+            )
+            refinement["dropped"] = [
+                {"a": a, "b": b, "residual_px": round(median, 2)}
+                for a, b, median in dropped
+            ]
+            for a, b, median in dropped:
+                warnings.append(
+                    {
+                        "code": "edge_outlier",
+                        "message": (
+                            f"第 {a} 张与第 {b} 张匹配残差 {median:.1f}px，"
+                            "已从全局平差中剔除"
+                        ),
+                    }
+                )
+        else:
+            refinement["bundle_skipped"] = "frame_limit"
 
     warnings.extend(_weak_pair_warnings(edges, tree, opts.weak_pair_inliers))
 
@@ -590,75 +689,160 @@ def stitch_frames(
     output_transforms = [translate @ transform for transform in transforms]
 
     reference_brightness = frame_quality[0].mean_brightness
-    mosaic = np.zeros((canvas_height, canvas_width, 3), dtype=np.uint8)
-    best_weight = np.zeros((canvas_height, canvas_width), dtype=np.float32)
-
-    for index, (frame, transform) in enumerate(zip(prepared, output_transforms)):
+    render_sources: list[np.ndarray] = []
+    for index, frame in enumerate(prepared):
         source = frame.bgr
         if opts.correct_exposure:
             gain = _exposure_gain(reference_brightness, frame_quality[index].mean_brightness)
             if abs(gain - 1.0) > 0.01:
                 source = np.clip(source.astype(np.float32) * gain, 0, 255).astype(np.uint8)
+        render_sources.append(source)
 
-        warped = cv2.warpPerspective(
-            source,
-            transform,
-            (canvas_width, canvas_height),
-            flags=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_CONSTANT,
-            borderValue=(0, 0, 0),
+    # 接缝网格校正和光度补偿都需要同时持有所有帧的 warp 结果，按
+    # 帧数×画布像素设上限；超限时回退到原来的逐帧硬选，避免内存暴涨。
+    frame_pixels = len(prepared) * canvas_width * canvas_height
+    enhanced = opts.photometric_render or opts.correct_seams
+    if enhanced and frame_pixels > opts.max_render_frame_pixels:
+        enhanced = False
+        warnings.append(
+            {
+                "code": "render_fallback",
+                "message": "帧数×画布像素过大，已跳过接缝网格校正与光度补偿",
+            }
         )
-        mask = cv2.warpPerspective(
-            np.full(source.shape[:2], 255, dtype=np.uint8),
-            transform,
-            (canvas_width, canvas_height),
-            flags=cv2.INTER_NEAREST,
+
+    seam_correction: dict[str, Any] | None = None
+    if enhanced:
+        started = time.perf_counter()
+        warped_canvas = warp_frames(
+            render_sources, output_transforms, canvas_width, canvas_height
         )
-        inside = mask > 0
-        if not np.any(inside):
-            return _failure(
-                code="stitching_failed",
-                reason="geometry_inconsistent",
-                message=f"第 {index} 张图片变换后不在画布内",
-                frame_quality=frame_quality,
-                pairs=pairs,
-                diagnostic=diagnostic,
-                warnings=warnings,
-                pair_graph=pair_graph,
-                chain_residuals=residuals,
+        for index, inside in enumerate(warped_canvas.masks):
+            if not np.any(inside):
+                return _failure(
+                    code="stitching_failed",
+                    reason="geometry_inconsistent",
+                    message=f"第 {index} 张图片变换后不在画布内",
+                    frame_quality=frame_quality,
+                    pairs=pairs,
+                    diagnostic=diagnostic,
+                    warnings=warnings,
+                    pair_graph=pair_graph,
+                    chain_residuals=residuals,
+                )
+        covered = np.zeros((canvas_height, canvas_width), dtype=bool)
+        for inside in warped_canvas.masks:
+            covered |= inside
+        coverage_ratio = float(covered.mean())
+
+        images = warped_canvas.images
+        if opts.correct_seams:
+            images, seam_info = apply_seam_correction(
+                render_sources,
+                output_transforms,
+                warped_canvas,
+                SeamOptions(
+                    cell=opts.seam_cell,
+                    tile=opts.seam_tile,
+                    stride=opts.seam_stride,
+                    min_correlation=opts.seam_min_correlation,
+                    max_shift=opts.seam_max_shift,
+                    max_displacement=opts.seam_max_displacement,
+                    field_sigma=opts.seam_field_sigma,
+                ),
+            )
+            seam_correction = seam_info
+            logger.info(
+                "接缝校正完成 samples=%s max_disp=%.2fpx 耗时=%.2fs",
+                seam_info["samples"],
+                seam_info["max_displacement_px"],
+                time.perf_counter() - started,
             )
 
-        distance = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
-        peak = float(distance.max())
-        weight = np.zeros_like(distance, dtype=np.float32)
-        if peak > 0:
-            weight[inside] = distance[inside] / peak
-        weight[inside] = np.maximum(weight[inside], 1e-3)
+        gains = None
+        if opts.photometric_render:
+            gains = photometric_gains(
+                images,
+                warped_canvas.weights,
+                canvas_width,
+                canvas_height,
+                opts.photometric_sigma,
+            )
+        image = render(
+            images,
+            warped_canvas.masks,
+            warped_canvas.weights,
+            width=canvas_width,
+            height=canvas_height,
+            gains=gains,
+            feather=opts.render_feather,
+        )
+    else:
+        mosaic = np.zeros((canvas_height, canvas_width, 3), dtype=np.uint8)
+        best_weight = np.zeros((canvas_height, canvas_width), dtype=np.float32)
 
-        # 每个像素以“离自己画面边界最远”的一帧为准，而不是把重叠帧加权平均：
-        # 累计单应存在像素级残差，平均会把这些错位叠成重影。
-        delta = weight - best_weight
-        replace = (best_weight <= 0) | (delta > _SEAM_BLEND_BAND)
-        mosaic[replace] = warped[replace]
-        best_weight[replace] = weight[replace]
-
-        # 只在两帧权重几乎相同的位置（自然接缝的数像素内）做线性过渡，
-        # 既不会把大片重叠区平均成重影，又不会留下硬切口。
-        blend = inside & (~replace) & (np.abs(delta) <= _SEAM_BLEND_BAND)
-        if np.any(blend):
-            new_weight = weight[blend][:, None]
-            old_weight = best_weight[blend][:, None]
-            mosaic[blend] = np.rint(
-                (
-                    warped[blend].astype(np.float32) * new_weight
-                    + mosaic[blend].astype(np.float32) * old_weight
+        for index, (source, transform) in enumerate(
+            zip(render_sources, output_transforms)
+        ):
+            warped = cv2.warpPerspective(
+                source,
+                transform,
+                (canvas_width, canvas_height),
+                flags=cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_CONSTANT,
+                borderValue=(0, 0, 0),
+            )
+            mask = cv2.warpPerspective(
+                np.full(source.shape[:2], 255, dtype=np.uint8),
+                transform,
+                (canvas_width, canvas_height),
+                flags=cv2.INTER_NEAREST,
+            )
+            inside = mask > 0
+            if not np.any(inside):
+                return _failure(
+                    code="stitching_failed",
+                    reason="geometry_inconsistent",
+                    message=f"第 {index} 张图片变换后不在画布内",
+                    frame_quality=frame_quality,
+                    pairs=pairs,
+                    diagnostic=diagnostic,
+                    warnings=warnings,
+                    pair_graph=pair_graph,
+                    chain_residuals=residuals,
                 )
-                / np.maximum(new_weight + old_weight, 1e-6)
-            ).astype(np.uint8)
-            best_weight[blend] = np.maximum(best_weight[blend], weight[blend])
 
-    image = mosaic
-    coverage_ratio = float((best_weight > 0).mean())
+            distance = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
+            peak = float(distance.max())
+            weight = np.zeros_like(distance, dtype=np.float32)
+            if peak > 0:
+                weight[inside] = distance[inside] / peak
+            weight[inside] = np.maximum(weight[inside], 1e-3)
+
+            # 每个像素以“离自己画面边界最远”的一帧为准，而不是把重叠帧加权平均：
+            # 累计单应存在像素级残差，平均会把这些错位叠成重影。
+            delta = weight - best_weight
+            replace = (best_weight <= 0) | (delta > _SEAM_BLEND_BAND)
+            mosaic[replace] = warped[replace]
+            best_weight[replace] = weight[replace]
+
+            # 只在两帧权重几乎相同的位置（自然接缝的数像素内）做线性过渡，
+            # 既不会把大片重叠区平均成重影，又不会留下硬切口。
+            blend = inside & (~replace) & (np.abs(delta) <= _SEAM_BLEND_BAND)
+            if np.any(blend):
+                new_weight = weight[blend][:, None]
+                old_weight = best_weight[blend][:, None]
+                mosaic[blend] = np.rint(
+                    (
+                        warped[blend].astype(np.float32) * new_weight
+                        + mosaic[blend].astype(np.float32) * old_weight
+                    )
+                    / np.maximum(new_weight + old_weight, 1e-6)
+                ).astype(np.uint8)
+                best_weight[blend] = np.maximum(best_weight[blend], weight[blend])
+
+        image = mosaic
+        coverage_ratio = float((best_weight > 0).mean())
 
     if coverage_ratio < 0.35:
         warnings.append(
@@ -695,6 +879,8 @@ def stitch_frames(
             pairs=pairs,
             pair_graph=pair_graph,
             chain_residuals=residuals,
+            refinement=refinement,
+            seam_correction=seam_correction,
         ),
         scale=scale,
     )

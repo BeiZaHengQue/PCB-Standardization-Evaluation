@@ -164,7 +164,12 @@ def test_overlap_keeps_one_frame_instead_of_averaging_misaligned_content() -> No
         canvas[0:400, 300:800].astype(np.float32) * 1.25, 0, 255
     ).astype(np.uint8)
 
-    result = stitch_frames([first, second])
+    # 关掉光度补偿与接缝网格，单独验证“硬选不平均结构”这条渲染契约；
+    # 补偿会主动改变亮度，属于另一条契约，见 test_stitch_render.py。
+    result = stitch_frames(
+        [first, second],
+        options=StitchOptions(photometric_render=False, correct_seams=False),
+    )
 
     assert result.quality.passed is True
     image = result.image

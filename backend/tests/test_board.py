@@ -5,9 +5,13 @@ import numpy as np
 import pytest
 
 from backend.tests.helpers import (
+    make_background_band_scene,
     make_board_scene,
+    make_glare_board_scene,
     make_irregular_board_scene,
+    make_occluded_board_scene,
     make_perspective_board_scene,
+    make_round_board_scene,
 )
 from backend.vision.board import (
     CODE_AREA_INVALID,
@@ -52,6 +56,8 @@ def test_extracts_upright_board_and_returns_rectified_image() -> None:
 
 
 def test_rectifies_rotated_board() -> None:
+    """合成真值：已知旋转 12°，矫正后角度与板面尺寸都要回到真值。"""
+
     scene, truth = make_board_scene(angle=12.0)
 
     result = extract_board(scene)
@@ -60,12 +66,13 @@ def test_rectifies_rotated_board() -> None:
     assert result.image is not None
     assert result.mask is not None
     assert result.quality.angle is not None
-    assert 8.0 <= abs(result.quality.angle) <= 16.0
-    assert mask_iou(result.mask, truth) > 0.92
+    # 实测误差 <0.1°；留 0.5° 余量，仍远严于“落在 8–16°”的旧门槛。
+    assert abs(abs(result.quality.angle) - 12.0) <= 0.5
+    assert mask_iou(result.mask, truth) > 0.98
 
     short_side, long_side = sorted(result.image.shape[:2])
-    assert short_side == pytest.approx(520, rel=0.06)
-    assert long_side == pytest.approx(720, rel=0.06)
+    assert short_side == pytest.approx(520, rel=0.01)
+    assert long_side == pytest.approx(720, rel=0.01)
     assert result.image.mean() > 40.0
 
 
@@ -196,6 +203,86 @@ def test_low_contrast_emits_warning() -> None:
     assert result.quality.contrast is not None
     assert result.quality.contrast < 300.0
     assert "board_low_contrast" in warning_codes(result)
+
+
+def test_strong_glare_is_not_treated_as_background() -> None:
+    """强反光把局部饱和度冲低，联合 value 通道仍应保住完整板面。"""
+
+    scene, truth = make_glare_board_scene()
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.mask is not None
+    assert mask_iou(result.mask, truth) > 0.98
+    assert "board_irregular_shape" not in warning_codes(result)
+    assert result.image is not None
+    assert result.image.mean() > 40.0
+
+
+def test_occluded_board_extracts_visible_silhouette() -> None:
+    """非矩形遮挡物盖住板角时，只提取可见板面，不把遮挡补成矩形。"""
+
+    scene, truth = make_occluded_board_scene()
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.mask is not None
+    assert mask_iou(result.mask, truth) > 0.98
+    # 遮挡造成的缺口会降低实心度，但板面主体仍应被完整提取。
+    assert result.quality.solidity is not None
+    assert result.quality.solidity < 0.95
+    assert result.quality.area_ratio is not None
+    assert result.quality.area_ratio < 0.34
+
+
+def test_round_board_keeps_smooth_arc() -> None:
+    """圆形板的轮廓不能简化成折线：弦外侧的板面会被压黑，看起来就是切边。
+
+    修复前按周长 0.003 取容差（约 24px），圆边被切成 18 段折线，掩码沿弦
+    填充，IoU 降到 0.9888；修复后掩码用未简化轮廓，IoU >0.99。
+    """
+
+    scene, truth = make_round_board_scene()
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.mask is not None
+    assert result.contour is not None
+    assert mask_iou(result.mask, truth) > 0.99
+
+    truth_contour = cv2.findContours(
+        truth, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE
+    )[0][0]
+    (center_x, center_y), radius = cv2.minEnclosingCircle(truth_contour)
+    distances = np.linalg.norm(
+        result.contour - np.array([center_x, center_y], dtype=np.float32), axis=1
+    )
+    # 实测最大偏差 2.15px（离散化 + 圆弧斜接），24px 简化时为 5px 以上。
+    assert float(np.abs(distances - radius).max()) <= 3.0
+    assert len(result.contour) >= 24
+
+
+def test_background_band_is_not_merged_into_board() -> None:
+    """板贴着画布顶边、上方有饱和度相近的背景带时，背景带不能并进板轮廓。
+
+    修复前饱和度候选把背景带一起选中（轮廓顶到 y=0），板面掩码多出一块
+    无意义背景；亮度候选能分开两者，靠实心度评分胜出。
+    """
+
+    band_height = 56
+    scene, truth = make_background_band_scene(band_height=band_height)
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.mask is not None
+    assert result.contour is not None
+    assert mask_iou(result.mask, truth) > 0.99
+    assert float(result.contour[:, 1].min()) >= band_height - 2
+    assert "board_irregular_shape" not in warning_codes(result)
 
 
 def test_accepts_grayscale_scene_and_returns_bgr() -> None:

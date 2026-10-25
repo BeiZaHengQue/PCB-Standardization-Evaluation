@@ -204,6 +204,75 @@ def _place_on_canvas(
     return canvas, truth
 
 
+def make_round_board_scene(
+    *,
+    diameter: int = 560,
+    canvas_width: int = 900,
+    canvas_height: int = 900,
+    background: tuple[int, int, int] = (15, 15, 15),
+    angle: float = 0.0,
+    seed: int = 7,
+) -> tuple[np.ndarray, np.ndarray]:
+    """把圆形 PCB 放到背景上，返回 (场景图, 板面真值掩码)。
+
+    圆边没有任何直线段，用于验证轮廓简化不会把圆弧切成折线：折线内切圆弧
+    后，弦外侧的板面会被 mask 压黑，实测偏差可达十几像素。
+    """
+
+    board = make_pcb_canvas(diameter, diameter, seed=seed)
+    # 合成板底色偏暗（V≈52），真实板在同样光照下 V≈90；提亮后亮度分布
+    # 才和真实样本接近，否则 Otsu 会把整片阻焊判成背景、只留下高亮器件。
+    board = cv2.convertScaleAbs(board, alpha=1.0, beta=30)
+    board_mask = np.zeros(board.shape[:2], dtype=np.uint8)
+    radius = diameter // 2 - 4
+    cv2.circle(
+        board_mask,
+        (diameter // 2, diameter // 2),
+        radius,
+        255,
+        -1,
+        lineType=cv2.LINE_AA,
+    )
+    board = cv2.bitwise_and(board, board, mask=board_mask)
+    if angle:
+        board, board_mask = rotate_with_alpha(board, angle, board_mask)
+
+    return _place_on_canvas(
+        board, board_mask, canvas_width, canvas_height, background
+    )
+
+
+def make_background_band_scene(
+    *,
+    board_width: int = 720,
+    board_height: int = 400,
+    canvas_width: int = 900,
+    canvas_height: int = 620,
+    band_height: int = 56,
+    background: tuple[int, int, int] = (15, 15, 15),
+    band_color: tuple[int, int, int] = (30, 50, 55),
+    seed: int = 7,
+) -> tuple[np.ndarray, np.ndarray]:
+    """板贴着画布顶边、上方留一条与板面饱和度相近的背景带。
+
+    背景带模拟拼接画布外的桌面：饱和度与板面接近，饱和度通道无法区分，
+    亮度略低。用于验证不会把板外背景并进板面轮廓。
+    """
+
+    canvas = np.full((canvas_height, canvas_width, 3), background, dtype=np.uint8)
+    canvas[:band_height] = band_color
+    board = make_pcb_canvas(board_width, board_height, seed=seed)
+    board = cv2.convertScaleAbs(board, alpha=1.0, beta=30)
+    board_mask = np.full(board.shape[:2], 255, dtype=np.uint8)
+
+    x = (canvas_width - board_width) // 2
+    y = band_height
+    canvas[y : y + board_height, x : x + board_width] = board
+    truth = np.zeros((canvas_height, canvas_width), dtype=np.uint8)
+    truth[y : y + board_height, x : x + board_width] = 255
+    return canvas, truth
+
+
 def make_perspective_board_scene(
     *,
     board_width: int = 720,
@@ -239,6 +308,70 @@ def make_perspective_board_scene(
     )
     canvas[mask > 0] = warped[mask > 0]
     return canvas, mask
+
+
+def make_glare_board_scene(
+    *,
+    board_width: int = 720,
+    board_height: int = 520,
+    canvas_width: int = 1100,
+    canvas_height: int = 900,
+    background: tuple[int, int, int] = (15, 15, 15),
+    angle: float = 0.0,
+    seed: int = 7,
+) -> tuple[np.ndarray, np.ndarray]:
+    """板面叠加强反光后放到背景上，返回 (场景图, 板面真值掩码)。
+
+    反光属于板面本身，真值掩码不扣除；它会把局部饱和度冲低，用于验证
+    ``saturation | value`` 联合分割不会把高光区域判成背景。
+    """
+
+    board = make_pcb_canvas(board_width, board_height, seed=seed)
+    glare = np.zeros_like(board)
+    center = (int(board_width * 0.62), int(board_height * 0.38))
+    axes = (max(8, board_width // 5), max(6, board_height // 7))
+    cv2.ellipse(glare, center, axes, 20, 0, 360, (250, 250, 250), -1)
+    glare = cv2.GaussianBlur(
+        glare, (0, 0), sigmaX=max(1.0, board_width * 0.03)
+    )
+    board = cv2.addWeighted(board, 1.0, glare, 0.85, 0)
+    board_mask = np.full(board.shape[:2], 255, dtype=np.uint8)
+    if angle:
+        board, board_mask = rotate_with_alpha(board, angle, board_mask)
+
+    return _place_on_canvas(
+        board, board_mask, canvas_width, canvas_height, background
+    )
+
+
+def make_occluded_board_scene(
+    *,
+    board_width: int = 720,
+    board_height: int = 520,
+    canvas_width: int = 1100,
+    canvas_height: int = 900,
+    background: tuple[int, int, int] = (15, 15, 15),
+    seed: int = 7,
+) -> tuple[np.ndarray, np.ndarray]:
+    """用圆形遮挡物从板角侵入后放到背景上，返回 (场景图, 可见板面真值掩码)。
+
+    遮挡物涂成背景色，真值掩码扣除被遮挡区域，因此 IoU 衡量的是“可见板面”
+    的提取精度；轮廓在遮挡处内凹、实心度下降属于预期行为。
+    """
+
+    board = make_pcb_canvas(board_width, board_height, seed=seed)
+    board_mask = np.full(board.shape[:2], 255, dtype=np.uint8)
+    occluder = np.zeros(board.shape[:2], dtype=np.uint8)
+    center = (int(board_width * 0.88), int(board_height * 0.85))
+    radius = max(12, min(board_width, board_height) // 3)
+    cv2.circle(occluder, center, radius, 255, -1)
+    hidden = occluder > 0
+    board[hidden] = background
+    board_mask[hidden] = 0
+
+    return _place_on_canvas(
+        board, board_mask, canvas_width, canvas_height, background
+    )
 
 
 def make_image(

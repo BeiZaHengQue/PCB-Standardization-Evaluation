@@ -173,7 +173,7 @@ def test_stitching_job_succeeds_and_result_can_become_standard_image(
     assert uploaded["image"]["kind"] == "standard_stitched"
     assert uploaded["annotation_job"] is None
     assert [warning["code"] for warning in uploaded["warnings"]] == [
-        "auto_annotation_unavailable"
+        "model_not_ready"
     ]
 
     detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]

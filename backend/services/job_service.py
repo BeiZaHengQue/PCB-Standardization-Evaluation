@@ -13,17 +13,20 @@ from backend.core.errors import (
     DETECTION_FAILED,
     FILE_NOT_FOUND,
     IMAGE_QUALITY_REJECTED,
+    INFERENCE_FAILED,
     INTERNAL_ERROR,
     JOB_INTERRUPTED,
     JOB_NOT_FOUND,
     KIT_NOT_READY,
+    MODEL_NOT_READY,
     PROCESSING_FAILED,
     REPORT_NOT_FOUND,
     VALIDATION_ERROR,
     AppError,
 )
+from backend.services.annotation_service import AnnotationService
 from backend.services.artifact_service import ArtifactService, ArtifactWriteError
-from backend.services.image_service import AUTO_ANNOTATION_UNAVAILABLE, ImageService
+from backend.services.image_service import ImageService
 from backend.services.kit_service import KitService
 from backend.services.pipeline_errors import PipelineError
 from backend.services.preparation_service import PreparationService
@@ -62,6 +65,7 @@ class JobService:
         template_service: TemplateService,
         report_service: ReportService,
         artifact_service: ArtifactService,
+        annotation_service: AnnotationService,
     ) -> None:
         self.settings = settings
         self.store = store
@@ -74,6 +78,7 @@ class JobService:
         self.template_service = template_service
         self.report_service = report_service
         self.artifact_service = artifact_service
+        self.annotation_service = annotation_service
         self._lock = threading.RLock()
         self._executor = ThreadPoolExecutor(
             max_workers=max(1, settings.job_worker_count),
@@ -204,6 +209,46 @@ class JobService:
             created["job_id"],
             canonical_kit,
             "captures" if captures else ("preparation" if preparation_id else "image"),
+        )
+        return created
+
+    def create_auto_annotation_job(
+        self,
+        kit_id: str,
+        *,
+        image_id: str | None = None,
+        use_bom: bool = False,
+        replace_existing_candidates: bool = False,
+    ) -> dict[str, Any]:
+        kit = self.kit_service.get(kit_id)
+        detector = self.annotation_service.detector
+        if detector is None or not detector.available():
+            raise AppError(
+                503,
+                MODEL_NOT_READY,
+                "检测模型不可用：请检查权重与推理依赖",
+            )
+        target_image_id = self.annotation_service.resolve_target_image(
+            kit["id"], image_id
+        )
+
+        created = self._create_job(
+            job_type="auto_annotation",
+            kit_id=kit["id"],
+            payload={
+                "image_id": target_image_id,
+                "use_bom": bool(use_bom),
+                "replace_existing_candidates": bool(
+                    replace_existing_candidates
+                ),
+            },
+            runner=self._run_auto_annotation,
+        )
+        logger.info(
+            "创建自动标注任务 job_id=%s kit_id=%s image_id=%s",
+            created["job_id"],
+            kit["id"],
+            target_image_id,
         )
         return created
 
@@ -341,18 +386,24 @@ class JobService:
         self.image_service.resolve_file(canonical_image)
 
         self.kit_service.set_standard_image(kit, asset)
-        warnings = []
+        annotation_job = None
+        warnings: list[dict[str, Any]] = []
         if auto_annotate:
-            warnings.append(
-                {
-                    "code": AUTO_ANNOTATION_UNAVAILABLE,
-                    "message": "自动标注尚未接入，本次仅保存标准图",
-                }
-            )
+            try:
+                annotation_job = self.create_auto_annotation_job(
+                    kit["id"], image_id=canonical_image
+                )
+            except AppError as exc:
+                # 标准图已保存成功，自动标注失败只提示，不回滚。
+                warnings.append({"code": exc.code, "message": exc.message})
         logger.info(
             "拼接图设为标准图 kit_id=%s image_id=%s", kit["id"], canonical_image
         )
-        return {"image": asset, "annotation_job": None, "warnings": warnings}
+        return {
+            "image": asset,
+            "annotation_job": annotation_job,
+            "warnings": warnings,
+        }
 
     def freeze_standard_template(
         self, kit_id: str, preparation_id: str
@@ -697,6 +748,49 @@ class JobService:
         except Exception:
             logger.exception("检测任务异常 job_id=%s", job_id)
             self._fail(job_id, DETECTION_FAILED, "检测任务异常，请查看服务日志")
+
+    def _run_auto_annotation(self, job_id: str) -> None:
+        job = self.store.get(job_id)
+        if job is None:
+            logger.error("自动标注任务不存在 job_id=%s", job_id)
+            return
+        try:
+            self._update(
+                job_id,
+                status="running",
+                progress=0.2,
+                stage="detecting",
+                message="检测元器件",
+            )
+            result = self.annotation_service.auto_annotate(
+                job["kit_id"],
+                image_id=job["payload"].get("image_id"),
+                use_bom=bool(job["payload"].get("use_bom")),
+                replace_existing_candidates=bool(
+                    job["payload"].get("replace_existing_candidates")
+                ),
+            )
+            self._update(
+                job_id,
+                status="succeeded",
+                progress=1.0,
+                stage="completed",
+                message=f"自动标注完成，新增 {result['created']} 个候选框",
+                result=result,
+                error=None,
+            )
+            logger.info(
+                "自动标注任务完成 job_id=%s kit_id=%s created=%s replaced=%s",
+                job_id,
+                job["kit_id"],
+                result["created"],
+                result["replaced"],
+            )
+        except AppError as exc:
+            self._fail(job_id, exc.code, exc.message, exc.details)
+        except Exception:
+            logger.exception("自动标注任务异常 job_id=%s", job_id)
+            self._fail(job_id, INFERENCE_FAILED, "自动标注任务异常，请查看服务日志")
 
     def _progress_callback(
         self, job_id: str

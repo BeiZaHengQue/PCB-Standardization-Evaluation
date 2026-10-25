@@ -138,7 +138,7 @@ data/jobs/{job_id}.json              任务状态、进度、结果/错误
 3. 检查 `width * height <= Settings.max_image_pixels`（默认 8000 万），再完整 `load()` 一次以发现截断文件。
 4. 后端生成 `file_id`，以 `standard/uploads/upload_{时间}_{file_id 前 8 位}.png|.jpg` 落盘。
 5. 写文件登记表、追加 `images.json`、更新套件 `standard_image`。
-6. `auto_annotate=true` 时当前只返回 `auto_annotation_unavailable` 警告；不创建假任务、不生成假框。
+6. `auto_annotate=true` 时标准图保存成功后创建 `auto_annotation` 任务并返回 `annotation_job`；检测模型不可用时只返回 `model_not_ready` 警告，不创建假任务、不生成假框。
 
 ## 相机采集
 

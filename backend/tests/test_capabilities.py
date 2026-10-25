@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.metadata
+import importlib.util
 import platform
 from typing import Any
 from uuid import UUID
@@ -114,7 +115,7 @@ def test_camera_probe_failure_does_not_leak_exception(settings: Settings) -> Non
     assert "secret" not in response.text
 
 
-def test_detector_weights_are_reported_but_not_claimed_ready(
+def test_detector_weights_with_dependency_are_available(
     settings: Settings,
 ) -> None:
     models_dir = settings.project_root / "models"
@@ -124,8 +125,66 @@ def test_detector_weights_are_reported_but_not_claimed_ready(
     service = CapabilitiesService(settings, StubCameraService())
     detector = service.get_capabilities()["detector"]
 
+    assert detector["status"] == "available"
+    assert detector["reason_code"] is None
+    assert detector["weights"] == "detector.onnx"
+    assert "detector.onnx" in detector["message"]
+    assert detector["imgsz"] == settings.detector_imgsz
+
+
+def test_detector_ignores_git_lfs_pointer(settings: Settings) -> None:
+    models_dir = settings.project_root / "models"
+    models_dir.mkdir()
+    (models_dir / "detector.pt").write_bytes(
+        b"version https://git-lfs.github.com/spec/v1\n"
+        b"oid sha256:ed31d287a1428ec644a9b7c0a558fcd44c61d85c76d7de1b96fec0a7f0a86ed5\n"
+        b"size 40820590\n"
+    )
+
+    detector = CapabilitiesService(
+        settings, StubCameraService()
+    ).get_capabilities()["detector"]
+
     assert detector["status"] == "not_ready"
-    assert detector["reason_code"] == "detector_not_implemented"
+    assert detector["reason_code"] == "weights_missing"
+
+
+def test_detector_falls_back_to_mode_directory(settings: Settings) -> None:
+    checkpoint = settings.project_root / "mode" / "checkpoint"
+    checkpoint.mkdir(parents=True)
+    (checkpoint / "detector.pt").write_bytes(b"not-a-real-model")
+
+    detector = CapabilitiesService(
+        settings, StubCameraService()
+    ).get_capabilities()["detector"]
+
+    assert detector["status"] == "available"
+    assert detector["weights"] == "detector.pt"
+
+
+def test_detector_reports_missing_dependency(
+    settings: Settings, monkeypatch
+) -> None:
+    models_dir = settings.project_root / "models"
+    models_dir.mkdir()
+    (models_dir / "detector.onnx").write_bytes(b"not-a-real-model")
+
+    real_find_spec = importlib.util.find_spec
+
+    def fake_find_spec(name: str, *args, **kwargs):
+        if name == "ultralytics":
+            return None
+        return real_find_spec(name, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "backend.services.capabilities_service.importlib.util.find_spec",
+        fake_find_spec,
+    )
+    service = CapabilitiesService(settings, StubCameraService())
+    detector = service.get_capabilities()["detector"]
+
+    assert detector["status"] == "not_ready"
+    assert detector["reason_code"] == "detector_dependency_missing"
     assert "detector.onnx" in detector["message"]
 
 

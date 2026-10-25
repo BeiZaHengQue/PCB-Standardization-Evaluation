@@ -3,6 +3,149 @@
 > 本文件按时间倒序记录。每条记录反映当时状态；当前测试数字、已实现模块和未实现清单
 > 以顶部最新记录、README、TODO 和 API_CONTRACT 为准。
 
+## 2026-10-25：自动标注接口（检测模型接入第一步）
+
+### 背景
+
+- 产品核心能力是自动标注：模型先出候选框，人工增删、移动、缩放后确认。
+- 同事交付的权重放在仓库 LFS（`mode/checkpoint/YoloV12-Medium-160-FineTuned.pt`），
+  经代理拉取后放进本地 `models/checkpoint/`（`models/` 不入库，`models/README.md` 例外）。
+- 权重 `model.names` 实测为 `{0: MountingHole, 1: ComponentBody, 2: SolderJoint, 3: Lead}`，
+  早期文档写的 `0: Background` 是错的；权重只训练了 4 个结构类别，没有电阻/电容和位号。
+
+### 本次完成
+
+- `backend/vision/detector.py`：`YoloDetector` 延迟加载权重、CUDA 可用走 GPU、
+  线程锁保护模型加载；推理异常统一抛 `DetectorError`，不返回假框。
+  `find_detector_weights()` 从 `capabilities_service` 移入，权重目录递归查找逻辑共用。
+- `backend/schemas/annotation.py`：`BBoxNorm`（越界容忍 1e-6）、`AnnotationCreate`、
+  `AnnotationPatch`（空对象与关键字段显式 null 直接 422）、`AutoAnnotationCreate`、
+  `BulkReviewCreate`、`AnnotationView`。
+- `backend/services/annotation_service.py`：list（`image_id`/`status`/`source` 过滤）、
+  create、update、delete、bulk_review、auto_annotate、resolve_target_image。
+- `backend/api/v1/annotations.py`：`POST /annotations/auto`（202 任务）、
+  `GET/POST /annotations`、`PATCH/DELETE /annotations/{annotation_id}`、
+  `POST /annotations/bulk-review`；路由已注册，`test_health` 的 OpenAPI 清单同步。
+- `JobService`：新增 `auto_annotation` 任务类型、`_run_auto_annotation`、
+  `create_auto_annotation_job`（检测器不可用提前 503）；上传标准图与
+  `from-stitch` 在 `auto_annotate=true` 时真正创建任务，失败只追加 warning。
+- 能力自检 `detector` 不再固定 `not_ready`：权重 + `ultralytics` 都齐时返回
+  `available`，缺依赖返回 `detector_dependency_missing`。
+- 权重定位统一为 `Settings.detector_weight_candidates` + `first_detector_weights()`：
+  显式 `PCB_DETECTOR_WEIGHTS` 优先，否则依次查 `models/` 与同事交付的
+  `mode/checkpoint/`；容器与能力自检共用同一解析，不会出现“自检说有、实际没有”。
+- 扫描权重时跳过 Git LFS 指针文件（`version https://git-lfs.github.com/spec/v1`），
+  未 `git lfs pull` 的环境显示 `weights_missing`，而不是拿着 130 字节指针去加载。
+- 新配置 `PCB_DETECTOR_IMGSZ`（默认 1920）、`PCB_DETECTOR_CONF`（默认 0.25）。
+
+### 合并规则（自动标注）
+
+- `confirmed` 永不覆盖；`rejected` 保留，重跑不复活；
+- 默认只替换旧的 `source=detector` 候选，人工草稿保留；
+- `replace_existing_candidates=true` 时替换所有未确认候选；
+- 默认目标图：冻结模板的矫正图 → 标准图 → `409 kit_not_ready`；
+- `use_bom=true` 只返回 `bom_warning`，不伪造位号匹配。
+
+### 实际执行的验证
+
+```powershell
+.\.venv\Scripts\python.exe tools\run_tests.py --label annotations-full
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
+.\.venv\Scripts\python.exe tools\product_flow_selftest.py
+```
+
+全量测试三次均为 `passed`：`annotations-full`（190，40.36s）、改默认 imgsz 后的
+`detector-1920`（190，41.21s）、加权重回退后的 `detector-weights-fallback`
+（192，40.88s），记录分别在
+`data/test_runs/20261025_141229_annotations-full/`、
+`data/test_runs/20261025_141854_detector-1920/`、
+`data/test_runs/20261025_143753_detector-weights-fallback/`，`exit_code` 均为 0。
+新增 `backend/tests/test_annotations.py` 9 个用例：CRUD 与分页、越界拒绝、
+PATCH 部分更新与空/null 拒绝、跨套件图片 404、批量复核、模型不可用 503、
+假检测器自动标注（坐标换算、越界裁剪、confirmed 保留、候选替换）、
+`replace_existing_candidates` 全量替换、`review_notes=null` 归一化。
+
+GPU 环境：torch 2.14.1+cu126、torchvision 0.29.1+cu126、CUDA 12.6、
+RTX 4050 Laptop GPU 6GB；`/system/capabilities` 返回
+`detector.status=available`、`torch_cuda_available=true`。
+
+同图（2707×1103 矫正图）imgsz 对比：896→7 框/1.43s、1280→11 框/1.50s、
+1600→42 框/1.62s、1920→69 框/1.81s、2560→163 框/2.30s；显存峰值
+1280→0.27GB、1920→0.75GB、2560→1.96GB。因此默认值定为 `1920`：
+2560 虽然框更多，但丝印文字被大量误检成 MountingHole。
+
+端到端（真实权重 + GPU）：`tools/product_flow_selftest.py` 全部通过，
+`data/test_runs/product_flow_20261025_142131/`。6 个采集会话拼接、
+板面提取与矫正（2707×1103）、冻结模板、自动标注均成功；自动标注任务
+0.54s 产出 69 个候选框（SolderJoint 47、ComponentBody 8、MountingHole 7、
+Lead 7），`source` 全为 `detector`、`status` 全为 `candidate`，
+置信度 0.259–0.945（中位 0.376），bbox 全部在 `[0,1]` 内。
+
+### 本轮范围决策（2026-10-25 用户确认）
+
+- **位号识别不做**：现有条件下只能先拍空板读丝印再与贴装板比对，会明显增加采集
+  与对齐复杂度。`reference_designator` 保留字段由人工填写，模型不产出。
+- **当前只要求稳定框住元器件**：候选框覆盖是否完整、人工微调是否顺手是验收点，
+  精度指标不是。
+- 切片推理、元件评估接入、前端标注画布都属于“多的”，本阶段不做，按需再排期。
+
+### 待办
+
+- 大图小目标仍需切片推理；继续放大 `imgsz` 收益已递减且误检上升；
+- 标注尚未喂给元件评估，报告 `evaluation` 仍为 `not_available`；
+- 最小标注画布（前端）未做，目前只能通过接口人工增删改。
+
+## 2026-10-25：测试留存规范
+
+### 背景
+
+- 用户要求每次测试保留一份可独立追溯的记录，一个测试一次一个子文件夹；
+  此前测试结果只输出到控制台，失败后无法回看当时的代码状态与完整输出。
+
+### 本次完成
+
+- 新增 `tools/run_tests.py`，每次运行创建 `data/test_runs/<YYYYMMDD_HHMMSS>_<label>/`，
+  写入：
+  - `meta.json`：分支、提交、提交标题、工作区是否脏及脏文件、Python 版本、平台、
+    完整命令、耗时、退出码；
+  - `stdout.log`：pytest 完整输出；
+  - `junit.xml`：结构化结果，便于按失败用例检索。
+- 三个自测工具的输出根目录统一改为 `data/test_runs/`，并在每次运行时自动创建
+  `stitching_<时间>/`、`detection_<时间>/`、`product_flow_<时间>/` 子目录。
+- `data/` 已由 `data/.gitignore` 整体忽略，留存只在本机，不会污染仓库。
+
+### 实际执行的验证
+
+```powershell
+.\.venv\Scripts\python.exe tools\run_tests.py --label baseline-doc
+```
+
+结果：`180 passed, 1 warning`，耗时 40.40s，记录目录
+`data/test_runs/20261025_002332_baseline-doc/`（`exit_code=0`）。
+
+## 2026-10-24：拼接冻结（阶段 A 完成）
+
+### 本次完成
+
+- `aa76cfb`：拼接后处理升级为 ECC 边精修 → 全量 BA20（Huber 5px）→ 接缝 mesh
+  位移场 → 逐帧光度补偿 + 归属边界窄带混合。保护与降级：边数 >160 跳过精修，
+  帧数 >24 跳过平差，帧数×画布像素 >256M 回退旧硬选并告警 `render_fallback`。
+- `d2c7864`：新增无相机产品全流程自测 `tools/product_flow_selftest.py`，只走公开
+  HTTP 接口，复用本机已落盘采集会话；新增拼接基线 `tools/baselines/stitching_v1.json`。
+- 打 tag `stitch-v1.0.0`（指向 `d2c7864`）。
+
+### 实测结果
+
+- 六会话（`be2a9a67` `ee181124` `40d777e3` `d5bae9eb` `ab71723d` `0ced4a7e`）
+  连续两次回归结果完全一致。
+- `40d777e3` 接缝 0–1：3.75 → 0.73px；4–5：9.21 → 3.75px；全图 p90：3.17 → 0.98px。
+- 下游板面提取 6/6 通过；新旧矫正尺寸比 0.99–1.08，配准重投影 0.73–1.52px。
+- 全量 180 passed。
+
+### 约束
+
+拼接行为任何改动都必须重跑六会话基线并打新 tag，不得直接修改已冻结参数。
+
 ## 2026-10-23：帧对边验证指标（P1 前置）
 
 ### 背景

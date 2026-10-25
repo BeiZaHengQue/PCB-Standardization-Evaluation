@@ -9,7 +9,7 @@
         --moving-image .scratch\\final_check\\40d777e3_final_mesh.jpg
 
 ``--moving-image`` 是同一块板的第二张图，用于检测阶段；不传时只跑拼接与
-板面处理。产物和汇总写到 ``data/selftest/product_flow_<时间>/``。
+板面处理。产物和汇总写到 ``data/test_runs/product_flow_<时间>/``。
 
 ``--baseline`` 指定基线 JSON 时，会逐会话比对帧数、画布尺寸、质量结果、
 告警、边数、精修接受数、接缝采样数与最大位移；耗时只记录，不参与判定。
@@ -27,7 +27,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +61,7 @@ def request(
     body: bytes | None = None,
     content_type: str | None = None,
     timeout: float = 60,
+    envelope: bool = False,
 ) -> tuple[Any, Any]:
     headers = {"Accept": "application/json"}
     if payload is not None:
@@ -75,6 +76,8 @@ def request(
         with urllib.request.urlopen(req, timeout=timeout) as response:
             raw = response.read()
             parsed = json.loads(raw) if raw else None
+            if envelope:
+                return parsed or {}, response.headers
             return (parsed or {}).get("data"), response.headers
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", "replace")
@@ -232,6 +235,69 @@ def validate_report(report: dict[str, Any], detected: dict[str, Any]) -> list[st
     return problems
 
 
+def run_auto_annotation(
+    base_url: str,
+    kit_id: str,
+    run_dir: Path,
+    job_timeout: float,
+) -> list[str]:
+    """冻结模板后跑自动标注，返回问题列表（空表示通过）。"""
+
+    problems: list[str] = []
+    try:
+        created, _ = request(
+            base_url,
+            "POST",
+            f"/api/v1/kits/{kit_id}/annotations/auto",
+            {},
+        )
+    except ApiError as exc:
+        return [f"自动标注无法启动：{exc}"]
+
+    started = time.perf_counter()
+    job = poll(base_url, "/api/v1/jobs", created["job_id"], job_timeout)
+    seconds = time.perf_counter() - started
+    if job["status"] != "succeeded":
+        return [f"自动标注失败：{job['error']}"]
+
+    result = job["result"]
+    envelope, _ = request(
+        base_url,
+        "GET",
+        f"/api/v1/kits/{kit_id}/annotations"
+        f"?image_id={result['image_id']}&limit=500",
+        envelope=True,
+    )
+    listing = envelope.get("data") or []
+    (run_dir / "annotations.json").write_text(
+        json.dumps(envelope, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    total = (envelope.get("meta") or {}).get("total", len(listing))
+    if total != result["created"] + result["kept"]:
+        problems.append(
+            f"标注数量不一致：列表 {total}，任务 created={result['created']} "
+            f"kept={result['kept']}"
+        )
+    if result["created"] == 0:
+        problems.append("自动标注没有产出任何候选框")
+    for item in listing:
+        bbox = item["bbox_norm"]
+        if (
+            bbox["x"] + bbox["width"] > 1.000001
+            or bbox["y"] + bbox["height"] > 1.000001
+            or bbox["width"] <= 0
+            or bbox["height"] <= 0
+        ):
+            problems.append(f"标注框越界：{item['id']} {bbox}")
+            break
+    print(
+        f"自动标注 {seconds:5.2f}s created={result['created']} "
+        f"kept={result['kept']} replaced={result['replaced']} "
+        f"detector={result['detector']}"
+    )
+    return problems
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="无相机产品全流程自测")
     parser.add_argument("--base-url", default="http://127.0.0.1:8765")
@@ -254,16 +320,22 @@ def main() -> int:
     parser.add_argument("--baseline", type=Path, default=None)
     parser.add_argument("--write-baseline", type=Path, default=None)
     parser.add_argument("--job-timeout", type=float, default=300)
+    parser.add_argument(
+        "--skip-annotations",
+        action="store_true",
+        help="跳过冻结模板后的自动标注环节（默认执行）",
+    )
     parser.add_argument("--keep-kit", action="store_true")
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=PROJECT_ROOT / "data" / "selftest",
+        default=PROJECT_ROOT / "data" / "test_runs",
         help="结果目录；脚本会在下面新建 product_flow_<时间>",
     )
     args = parser.parse_args()
     base_url = args.base_url.rstrip("/")
-    run_dir = args.output_dir / f"product_flow_{datetime.now():%Y%m%d_%H%M%S}"
+    beijing = timezone(timedelta(hours=8))
+    run_dir = args.output_dir / f"product_flow_{datetime.now(beijing):%Y%m%d_%H%M%S}"
     run_dir.mkdir(parents=True, exist_ok=True)
     targets = [item.strip() for item in args.sessions.split(",") if item.strip()]
 
@@ -380,6 +452,13 @@ def main() -> int:
                     f"{prepared['height']} {content['content_type']} "
                     f"{content['bytes']}B template=v{template['version']}"
                 )
+
+                if not args.skip_annotations:
+                    problems.extend(
+                        run_auto_annotation(
+                            base_url, kit_id, run_dir, args.job_timeout
+                        )
+                    )
 
                 if args.moving_image is not None:
                     moving = upload_image(base_url, kit_id, args.moving_image)

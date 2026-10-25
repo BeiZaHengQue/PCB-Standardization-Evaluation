@@ -85,6 +85,12 @@
 | POST | `/api/v1/kits/{kit_id}/detection-jobs` | 202 | 创建异步检测任务 |
 | GET | `/api/v1/detection-jobs/{job_id}` | 200 | 查询检测任务 |
 | GET | `/api/v1/detection-jobs/{job_id}/report` | 200 | 读取检测报告 JSON |
+| POST | `/api/v1/kits/{kit_id}/annotations/auto` | 202 | 创建异步自动标注任务（新增） |
+| GET | `/api/v1/kits/{kit_id}/annotations` | 200 | 标注列表（支持 image_id/status/source 过滤） |
+| POST | `/api/v1/kits/{kit_id}/annotations` | 201 | 人工新增标注 |
+| PATCH | `/api/v1/kits/{kit_id}/annotations/{annotation_id}` | 200 | 部分更新标注 |
+| DELETE | `/api/v1/kits/{kit_id}/annotations/{annotation_id}` | 200 | 删除标注 |
+| POST | `/api/v1/kits/{kit_id}/annotations/bulk-review` | 200 | 批量确认/拒绝/待复核 |
 
 ### 系统能力自检
 
@@ -283,13 +289,8 @@ Query：`limit`、`offset`、`status`、`q`。
 {
   "data": {
     "image": { "id": "uuid", "kind": "standard_uploaded", "...": "..." },
-    "annotation_job": null,
-    "warnings": [
-      {
-        "code": "auto_annotation_unavailable",
-        "message": "自动标注尚未接入，本次仅保存标准图"
-      }
-    ]
+    "annotation_job": {"job_id": "uuid", "status": "queued"},
+    "warnings": []
   },
   "request_id": "uuid"
 }
@@ -299,10 +300,14 @@ Query：`limit`、`offset`、`status`、`q`。
 
 - 只接受可真实解码的 JPEG/PNG；声明类型与扩展名只作参考。
 - 默认上限 20 MB、8000 万像素；超限分别返回 `413 file_too_large`、`422 image_decode_failed`。
-- 自动标注未接入：`auto_annotate=true` 时仍只保存图片，`annotation_job=null` 并给出 warning；不会创建假任务或假框。
+- `auto_annotate=true` 时标准图保存成功后创建 `auto_annotation` 任务，用
+  `annotation_job` 返回；任务通过通用 `GET /api/v1/jobs/{job_id}` 轮询。
+- 检测模型不可用时标准图仍保存成功，此时 `annotation_job=null`，
+  `warnings` 含 `model_not_ready`，不创建假任务或假框；可稍后调用
+  `POST /kits/{kit_id}/annotations/auto` 重试。
 - 允许重新上传标准图：旧图片保留并可访问，`standard_image` 切换到新图，
   `standard_template` 清空，状态变为 `annotating`。旧标注仍绑定旧 `image_id`/旧模板，需重新标注。
-- 主契约的 `GET annotations` 没有 `image_id` 过滤；后续实现标注接口时计划增加可选 `image_id` 参数（向后兼容扩展），前端需同步。
+- `GET .../annotations` 支持可选 `image_id` 过滤（见第 11 节），前端按图片取标注时直接传。
 
 ### 待测图上传（新增）
 
@@ -597,8 +602,9 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 ```
 
 - 只接受“本套件中已成功拼接任务产出的图片”；其他图片返回 `422 image_quality_rejected`。
-- 成功 `201`，响应与标准图上传相同：`image.kind=standard_stitched`，`annotation_job=null`。
-- `auto_annotate=true`（默认）时返回 `auto_annotation_unavailable` 警告；不会创建假标注任务。
+- 成功 `201`，响应与标准图上传相同：`image.kind=standard_stitched`。
+- `auto_annotate=true`（默认）时创建 `auto_annotation` 任务并返回 `annotation_job`；
+  检测模型不可用时 `annotation_job=null`，`warnings` 含 `model_not_ready`，不创建假任务。
 - 幂等：重复调用同一张成功拼接图仍返回 `201`。
 - 切换后套件状态为 `annotating`（`draft`/`ready` 均如此），并清空旧 `standard_template`；
   需要重新走“板面处理 → 冻结标准模板”。
@@ -908,7 +914,86 @@ GET /api/v1/detection-jobs/{job_id}/report
 - 旧套件没有 `standard_template` 时，兼容“标准图 + 即时提取”路径，
   `template_id` 返回 `legacy:<标准图ID>`，`standard_template.legacy=true`。
 
-## 11. 已实现的稳定错误码
+## 11. 标注接口（自动标注与人工微调）
+
+产品核心流程：模型先出候选框，人工增删、移动、缩放后确认。全部标注保存在
+`data/kits/{kit_id}/annotations.json`，坐标是相对 `image_id` 原图的归一化
+`bbox_norm`（0–1，`x + width <= 1`、`y + height <= 1`）。
+
+### `POST /api/v1/kits/{kit_id}/annotations/auto`
+
+```json
+{"image_id": "uuid", "use_bom": false, "replace_existing_candidates": false}
+```
+
+- 成功 `202`，返回 `{"job_id": "uuid", "status": "queued"}`，用通用
+  `GET /api/v1/jobs/{job_id}` 轮询。任务 `type=auto_annotation`。
+- `image_id` 省略时优先用冻结模板的矫正图，其次标准图；两者都没有返回
+  `409 kit_not_ready`。传入的图片必须属于该套件，否则 `404 file_not_found`。
+- 模型不可用返回 `503 model_not_ready`，不创建任务、不生成框。
+- 任务结果：
+
+```json
+{"image_id": "uuid", "detector": "yolo", "created": 18, "kept": 3, "replaced": 15}
+```
+
+- 合并规则：`confirmed` 永不覆盖；`rejected` 保留，重跑不复活；默认只替换旧的
+  `source=detector` 候选，`replace_existing_candidates=true` 时替换所有未确认候选。
+- 新框 `source=detector`、`status=candidate`，保留 `confidence` 与 `class_id`；
+  `component_name` 直接取模型类别名，位号/参数留空，不伪造。
+- `use_bom=true` 目前只在结果里返回 `bom_warning`，BOM 关联未接入。
+
+### `GET /api/v1/kits/{kit_id}/annotations`
+
+Query：`image_id`、`status`、`source`、`limit`（1–500，默认 200）、`offset`。
+返回 `data` 数组与 `meta:{total,limit,offset}`。
+
+### `POST /api/v1/kits/{kit_id}/annotations`
+
+人工新增标注，成功 `201`。请求：
+
+```json
+{
+  "image_id": "uuid",
+  "component_name": "色环电阻",
+  "reference_designator": null,
+  "value": null,
+  "package": null,
+  "bbox_norm": {"x": 0.25, "y": 0.30, "width": 0.04, "height": 0.02},
+  "status": "confirmed"
+}
+```
+
+`source` 固定为 `manual`，`confidence` 为空；位号可为空。框越界或 `width/height <= 0`
+返回 `422 validation_error`。
+
+### `PATCH /api/v1/kits/{kit_id}/annotations/{annotation_id}`
+
+只更新提交字段：`component_name`、`reference_designator`、`value`、`package`、
+`bbox_norm`、`status`、`review_notes`。空对象、`component_name`/`bbox_norm`/`status`
+显式 `null` 都返回 `422`；标注不存在返回 `404 annotation_not_found`。
+
+### `DELETE /api/v1/kits/{kit_id}/annotations/{annotation_id}`
+
+成功 `200`：`{"deleted": true, "annotation_id": "uuid"}`。
+
+### `POST /api/v1/kits/{kit_id}/annotations/bulk-review`
+
+```json
+{"annotation_ids": ["uuid-1", "uuid-2"], "action": "confirm"}
+```
+
+`action` 为 `confirm`/`reject`/`needs_review`。返回
+`{"updated": 2, "failed": [{"annotation_id": "uuid", "reason": "not_found"}]}`。
+
+### 前端画布规则
+
+- 第一行 `component_name`，第二行位号；位号为空显示"位号未知"或隐藏该行。
+- `candidate`、`needs_review` 与 `confirmed` 必须有视觉区分。
+- 拖动/缩放后提交新的 `bbox_norm`；后端只存坐标，不做吸附或自动命名。
+- 标签与框绑定，缩放/平移时不漂移。
+
+## 12. 已实现的稳定错误码
 
 | Code | HTTP | 场景 |
 |---|---|---|
@@ -938,40 +1023,42 @@ GET /api/v1/detection-jobs/{job_id}/report
 | `normalize_alignment_failed` | 任务状态 | 标准板与待测板对齐失败 |
 | `detection_failed` | 任务状态 | 检测运行异常或结果保存失败 |
 | `job_interrupted` | 任务状态 | 服务重启导致任务中断，出现在 `job.error.code` |
+| `annotation_not_found` | 404 | 标注不存在或不属于该套件（新增稳定码） |
+| `model_not_ready` | 503 | 自动标注缺少权重或推理依赖未安装 |
+| `inference_failed` | 500/任务状态 | 检测器推理异常，出现在 HTTP 错误或 `job.error.code` |
 | `not_found` | 404 | 路由不存在 |
 | `method_not_allowed` | 405 | 方法不允许 |
 | `internal_error` | 500 | 未预期异常 |
 
 主契约建议表中的其余错误码会在对应功能实现时启用。
 
-## 12. 尚未实现（不要据此联调）
+## 13. 尚未实现（不要据此联调）
 
 - BOM 上传/读取/修改
-- 自动标注、标注 CRUD、批量复核
 - 发布接口
 - 元件检测与逐项评估（报告已实现，但 `evaluation` 固定为 `not_available`）
-- `GET annotations` 的 `image_id` 过滤
 - 任务取消、优先级、并发配置
 
-## 13. 开发期 CORS
+## 14. 开发期 CORS
 
 允许来源正则：`^https?://(127\.0\.0\.1|localhost)(:\d+)?$`。
 
 生产形态下前端构建产物如何由后端托管尚未实现；Vite 开发服务器可直接跨端口调用。
 
-## 14. 需要前端确认的扩展
+## 15. 需要前端确认的扩展
 
 1. `annotation_summary`、`publish_check`、`BomSummary` 的具体字段（见本文第 3 节）。
-2. 标注接口的 `image_id` 过滤参数（后续切片）。
+2. 标注接口的 `image_id` 过滤参数已实现（本文第 11 节）。
 3. 异步任务重启恢复时的 `job_interrupted` 错误码（后续切片，属主契约建议表之外的新增稳定码）。
 4. 相机预览接口 `GET /camera/sessions/{id}/preview`（本文第 7 节）：返回原始 JPEG，不是 JSON 包裹。
 5. 相机新增错误码 `camera_session_not_found`（404）、`camera_session_closed`（409），以及会话响应中的 `capture_count`/`created_at`/`closed_at`/`last_error` 字段。
 6. `ImageAsset.kind` 新增 `camera_capture`、`standard_stitched`。
 7. 拼接任务接口（本文第 8 节）：`POST /kits/{id}/stitching-jobs` 返回 `202`，需要轮询任务；失败原因是任务状态里的 `stitching_failed`，不是直接 HTTP 错误。
-8. `POST /kits/{id}/standard-image/from-stitch` 只接受本套件成功拼接图，其他图片返回 `422 image_quality_rejected`；`auto_annotate` 目前只产生 warning。
+8. `POST /kits/{id}/standard-image/from-stitch` 只接受本套件成功拼接图，其他图片返回 `422 image_quality_rejected`；`auto_annotate` 现在会创建自动标注任务。
 9. 任务重启中断错误码 `job_interrupted`（任务状态），以及创建任务时少于 2 帧的 `stitching_insufficient_images`（422）。
 10. 单帧删除接口 `DELETE /camera/sessions/{session_id}/captures/{capture_id}`（本文第 7 节）：响应 `{"deleted": true, "capture_id": "uuid"}`，删除后剩余帧 `sequence` 重排为连续编号。
 11. 检测任务接口（本文第 10 节）：`POST /kits/{id}/detection-jobs` 返回 `202`，需要轮询；成功结果是板面处理/配准/报告，不是完整评估结论。来源三选一：`preparation_id`、`image_id`、`capture_ids`。新增 `kit_not_ready`（409）、`preparation_not_found`（404）、阶段码 `normalize_reference_board_failed` / `normalize_moving_board_failed` / `normalize_alignment_failed` 和运行失败码 `detection_failed`（均在任务 `error.code`）。结果新增 `template_id`、`preparation_id`、`rectified_image_url`、`stitched_image_url`、`report_file_id`、`report_url`、`evaluation`。
 12. 板面处理任务（本文第 9 节）：`POST /kits/{id}/processing-jobs` 返回 `202`，支持 `image_id` 或 `capture_ids`；新增 `GET /processing-jobs/{job_id}`、`processing_board_failed`、`processing_failed`。
 13. 标准模板冻结：`POST /kits/{id}/standard-template`，请求 `{"preparation_id": "uuid"}`，返回 201 与 `template`/`image`/`warnings`；`KitSummary`/`KitDetail` 新增 `standard_template` 字段。
 14. 检测报告：`GET /detection-jobs/{job_id}/report` 返回 `{"report": {...}}`；任务失败/未完成返回 `report_not_found`。当前 `evaluation.status=not_available`，不能展示为合格结论。
+15. 标注接口（本文第 11 节）：`POST /kits/{id}/annotations/auto` 返回 `202` 与 `auto_annotation` 任务；新增 `annotation_not_found`（404）、`model_not_ready`（503）、`inference_failed`（500/任务状态）。`GET annotations` 支持 `image_id` 过滤。`AnnotationView` 含 `class_id`（模型类别序号，人工标注为 null）。

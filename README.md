@@ -25,16 +25,19 @@
 - 标准模板冻结：从板面准备结果生成带版本的模板，检测只消费已冻结模板
 - 异步检测任务：加载标准模板 → 处理待测板 → 对齐，输出对齐图、叠加图与 JSON 报告
 - 检测报告：记录来源、模板版本、各阶段质量和产物；元件评估明确标记为未接入
-- pytest 自动化测试（171 个用例）
+- 自动标注：YOLO 权重检测元器件，产出 `candidate` 候选框；支持人工增删、移动、缩放与批量复核
+- 标注 CRUD 与按图片/状态/来源过滤
+- pytest 自动化测试（192 个用例）
 
-**未实现**：BOM 解析、标注 CRUD、发布接口、自动标注、元件检测与逐项评估。接口契约中的其余部分见 `docs/TODO.md`。
+**未实现**：BOM 解析、发布接口、元件检测与逐项评估。接口契约中的其余部分见 `docs/TODO.md`。
 
 ### 业务流程（当前实现）
 
 标准模板和待测图都可以来自同一台相机，也都可以是多帧拼接结果：
 
 ```text
-标准套件：拍照/采集 → 拼接（可选）→ 板面处理 → 冻结标准模板 → 标注（未实现）
+标准套件：拍照/采集 → 拼接（可选）→ 板面处理 → 冻结标准模板
+          → 自动标注候选框 → 人工增删/移动/缩放 → 确认标注
 检测：    选择套件 → 拍照/采集 → 拼接（可选）→ 板面处理 → 对齐 → 报告
 ```
 
@@ -52,8 +55,12 @@
 - 拼接任务只负责“多帧拼成一张完整图”，板面处理是独立的 `processing-job`；
 - 单张图片已覆盖整块板时可以跳过拼接，直接提交板面处理；
 - 标准模板是检测的坐标基准，检测不会重新提取标准图；
-- 标注、元件检测模型尚未接入，报告只输出处理与配准结果，不伪造元件结论；
-- BOM 解析已降级，等标注与检测模型明确后再接。
+- 自动标注只产出结构类别候选框（`MountingHole`/`ComponentBody`/`SolderJoint`/`Lead`），
+  位号与参数留空，必须人工修正；
+- 位号识别不做：现有条件需要先拍空板读丝印再比对，复杂度不值得，位号由人工填；
+- 标注已保存，但把标注喂给元件评估引擎尚未接入，检测报告仍标记
+  `evaluation.status=not_available`；
+- BOM 解析已降级，等检测主流程稳定后再接。
 
 ## 环境
 
@@ -92,11 +99,20 @@ Invoke-RestMethod http://127.0.0.1:8765/api/v1/health
 
 ## 测试
 
+每次测试必须留存记录，一次运行一个子目录：
+
 ```powershell
-.\.venv\Scripts\python.exe -m pytest backend\tests -q
+.\.venv\Scripts\python.exe tools\run_tests.py --label 用途说明
 ```
 
-测试使用临时目录，不会写入真实 `data/`。
+记录写入 `data/test_runs/<时间>_<label>/`，包含 `meta.json`（分支、提交、脏文件、
+Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之后的参数原样传给 pytest：
+
+```powershell
+.\.venv\Scripts\python.exe tools\run_tests.py --label board -- -k board -x
+```
+
+测试用例本身使用临时目录，不会写入真实 `data/`；留存记录只在本机，`data/` 已被忽略。
 
 ## API
 
@@ -330,8 +346,28 @@ GET  /api/v1/jobs/{job_id}
 - 报告保存为 `data/kits/{kit_id}/detection/runs/{时间}_{任务短ID}/report/detection_report_*.json`，也通过 `report_url` 访问。
 - 报告记录套件、模板版本、检测来源、各阶段质量、产物 URL 与告警。
 - `evaluation.status=not_available`、
-  `evaluation.reason=component_inspection_unavailable`：标注与元件检测模型尚未接入，
-  报告不输出元件级结论或分数。
+  `evaluation.reason=component_inspection_unavailable`：元件级评估（比对标准标注判断
+  缺件/错件/偏移）尚未接入，报告不输出元件级结论或分数；自动标注本身已可用。
+
+### 自动标注与人工微调
+
+- `POST /api/v1/kits/{kit_id}/annotations/auto` 返回 `202` 与 `auto_annotation`
+  任务，用 `GET /api/v1/jobs/{job_id}` 轮询；省略 `image_id` 时优先用冻结模板的
+  矫正图，其次标准图。
+- 新框写入 `data/kits/{kit_id}/annotations.json`，`source=detector`、
+  `status=candidate`，保留模型 `confidence` 与 `class_id`；`component_name` 直接
+  使用模型类别名，位号与参数留空。
+- 合并规则：`confirmed` 永不覆盖；`rejected` 重跑不复活；默认只替换旧的
+  `source=detector` 候选，`replace_existing_candidates=true` 时替换所有未确认候选。
+- 人工微调走 `POST/PATCH/DELETE /annotations` 与 `POST /annotations/bulk-review`；
+  坐标是相对 `image_id` 原图的归一化 `bbox_norm`，越界返回 `422 validation_error`。
+- 模型不可用返回 `503 model_not_ready`；上传标准图时自动标注失败只给 warning，
+  标准图本身仍保存成功。
+- 推理默认 `imgsz=1920`、`conf=0.25`，可用 `PCB_DETECTOR_IMGSZ` /
+  `PCB_DETECTOR_CONF` 覆盖；GPU 可用时自动走 CUDA。实测同一张 2707×1103 矫正图
+  在 896/1280/1600/1920/2560 下分别出 7/11/42/69/163 个框，小元件漏检是
+  整图推理的主要问题。
+- 权重、类别顺序、GPU 安装与尺寸对比见 `models/README.md`。
 
 ### 标准模板特征缓存
 
@@ -468,14 +504,15 @@ tools/
 
 ## 已知限制
 
-- 自动标注未接入：上传标准图时返回 `annotation_job=null` 和 `auto_annotation_unavailable` 警告，不生成假框。
+- 自动标注已接入现成权重，但整图推理只有 4 个结构类别、没有位号，小元件仍会漏检；
+  切片推理与前端标注画布未做，人工微调目前只能通过接口。
 - 拼接质量门槛已用 8 组真实 PCB 采集会话复调，但样本仍只有两块板；换板、换镜头或改变拍摄距离后需重新验证。
 - 拼接任务只有单工作线程，没有取消、优先级或并发配置接口。
 - “拍全 PCB”不能仅凭拼接自动保证；当前依赖质量门槛、拼接结果预览和人工确认。
 - 相机采集只支持当前机器的普通 UVC 摄像头；不保证所有相机都支持分辨率、曝光/对焦锁定。
 - 不要再以 640×480 采集拼接素材：16:9 相机可能非等比压缩画面，导致拼接结果纵向拉长；后端默认请求 1280×720，必要时用 `PCB_CAMERA_WIDTH`/`PCB_CAMERA_HEIGHT` 覆盖。
 - OpenCV 不提供设备友好名称，`name` 返回 `null`，不伪造设备名。
-- 没有 BOM 解析和标注接口。
+- 没有 BOM 解析；标注的 `bom_match` 字段保留但始终为空，不伪造位号匹配。
 - 检测报告已能输出，但元件评估尚未接入：`evaluation.status=not_available`，
   没有 `score` 或逐项元件结论。
 - 标准图缓存是进程内内存，重启或超出容量后需重新预热；多进程部署时每个进程各有一份。

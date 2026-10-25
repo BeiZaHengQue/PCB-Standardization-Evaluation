@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from backend.config.settings import Settings
+from backend.services.annotation_service import AnnotationService
 from backend.services.artifact_service import ArtifactService
 from backend.services.camera_service import CameraService
 from backend.services.capabilities_service import CapabilitiesService
@@ -20,6 +21,7 @@ from backend.storage.file_registry import FileRegistry
 from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
 from backend.vision.camera import CameraBackend
+from backend.vision.detector import YoloDetector, first_detector_weights
 
 
 @dataclass(slots=True)
@@ -34,6 +36,7 @@ class Container:
     preparation_service: PreparationService
     template_service: TemplateService
     detection_service: DetectionService
+    annotation_service: AnnotationService
     processing_pipeline: ProcessingPipeline
     report_service: ReportService
     camera_store: CameraStore
@@ -80,6 +83,19 @@ class Container:
         detection_service = DetectionService(
             kit_service, template_service, preparation_service
         )
+        weights = first_detector_weights(settings.detector_weight_candidates)
+        detector = (
+            YoloDetector(
+                weights,
+                imgsz=settings.detector_imgsz,
+                conf=settings.detector_conf,
+            )
+            if weights is not None
+            else None
+        )
+        annotation_service = AnnotationService(
+            kit_service, kit_store, image_service, detector
+        )
         processing_pipeline = ProcessingPipeline(
             kit_service,
             image_service,
@@ -102,6 +118,7 @@ class Container:
             template_service,
             report_service,
             artifact_service,
+            annotation_service,
         )
         return cls(
             settings=settings,
@@ -114,6 +131,7 @@ class Container:
             preparation_service=preparation_service,
             template_service=template_service,
             detection_service=detection_service,
+            annotation_service=annotation_service,
             processing_pipeline=processing_pipeline,
             report_service=report_service,
             camera_store=camera_store,

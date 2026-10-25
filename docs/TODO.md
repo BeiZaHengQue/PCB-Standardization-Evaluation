@@ -198,6 +198,17 @@
 - [ ] 真实六会话走完整 HTTP 两条路径（当前真实数据只到 vision 层，
       任务编排改动后补）
 
+## 阶段 D（产品全流程，进行中）
+
+- [x] 三种检测输入一致性：`capture_ids` / `preparation_id` / `image_id`
+      对齐画布尺寸完全一致，像素 mean_abs ≤5/255，报告同构（2026-10-26，
+      198 passed）
+- [x] 核实已有覆盖：重启遗留任务 `job_interrupted`、检测失败原因、会话恢复
+- [ ] 任务取消、任务列表 `GET /jobs?kit_id=&type=&status=`、创建幂等
+- [ ] 并发与优先级（当前单工作线程，无取消）
+- [ ] 真实标准图/待测图端到端验证（需要相机与真实板）
+- [ ] 删除套件时检查运行中任务（`409 kit_has_running_jobs`）
+
 ## P0 剩余（建议顺序）
 
 - [ ] `POST /kits/{kit_id}/publish`：按 `publish_check` 规则阻塞或发布，返回风险

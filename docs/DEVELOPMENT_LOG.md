@@ -3,6 +3,36 @@
 > 本文件按时间倒序记录。每条记录反映当时状态；当前测试数字、已实现模块和未实现清单
 > 以顶部最新记录、README、TODO 和 API_CONTRACT 为准。
 
+## 2026-10-26：阶段 D（第一项）三种检测输入与报告同构
+
+### 本次完成
+
+- 新增 `test_detection_accepts_three_inputs_with_consistent_reports`：
+  同一组 4 帧采集分别走三条检测输入
+  - `capture_ids`：检测任务内部拼接并提取；
+  - `preparation_id`：复用已处理好的待测板（矫正图 JPEG q95）；
+  - `image_id`：以拼接产物（JPEG q95）作为待测图。
+- 断言对齐画布由标准模板决定，三条路径 `aligned` 尺寸完全一致；内容差异
+  只来自 JPEG 往返，mean_abs ≤5/255（沿用阶段 C 口径）。
+- 断言三份报告顶层 key 集合一致、`evaluation.status=not_available`、
+  `stages` 与 `artifacts` 字段齐全、告警带 `stage`。
+- 复用阶段 C 的 `capture_tiles` / `make_overlapping_tiles` / 处理与冻结模板辅助。
+- 全量测试：`198 passed`，45.40s，留存
+  `data/test_runs/20261026_073944_stage-d-detection-inputs/`。
+
+### 已有覆盖（本次核实，不重复实现）
+
+- 重启后遗留任务标记 `job_interrupted`（`test_stitching_jobs.py:419`）。
+- 检测失败原因：待测板/标准板提取失败、对齐失败均有用例。
+- 套件与相机会话重启后的持久化/恢复。
+
+### 未做（阶段 D 剩余）
+
+- 任务取消、任务列表 `GET /jobs`、创建幂等。
+- 并发与优先级（当前单工作线程，无取消）。
+- 真实标准图/待测图端到端验证（相机不在身边）。
+- 删除套件时检查运行中任务。
+
 ## 2026-10-26：阶段 C 拼接与提取矫正联调
 
 ### 本次完成

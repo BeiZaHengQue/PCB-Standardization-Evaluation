@@ -4,6 +4,7 @@ import time
 from collections.abc import Iterator
 from uuid import uuid4
 
+import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -14,6 +15,15 @@ from backend.tests.helpers import (
     encode_image,
     make_board_scene,
     upload_standard_image,
+)
+from backend.tests.test_camera import FakeCameraBackend, make_frame, open_session
+from backend.tests.test_processing_jobs import (
+    capture_tiles,
+    freeze_template,
+    make_overlapping_tiles,
+    submit_processing_job,
+    submit_stitching_job,
+    wait_for_job,
 )
 
 
@@ -52,13 +62,18 @@ def upload_scene(
     )
 
 
-def submit_detection_job(client: TestClient, kit_id: str, image_id: str) -> dict:
+def submit_detection_payload(
+    client: TestClient, kit_id: str, payload: dict
+) -> dict:
     response = client.post(
-        f"/api/v1/kits/{kit_id}/detection-jobs",
-        json={"image_id": image_id},
+        f"/api/v1/kits/{kit_id}/detection-jobs", json=payload
     )
     assert response.status_code == 202, response.text
     return response.json()["data"]
+
+
+def submit_detection_job(client: TestClient, kit_id: str, image_id: str) -> dict:
+    return submit_detection_payload(client, kit_id, {"image_id": image_id})
 
 
 def wait_for_detection_job(
@@ -153,6 +168,150 @@ def test_detection_job_normalizes_and_reuses_standard_cache(
     generic = client.get(f"/api/v1/jobs/{created['job_id']}")
     assert generic.status_code == 200
     assert generic.json()["data"]["type"] == "detection"
+
+
+def test_detection_accepts_three_inputs_with_consistent_reports(tmp_path) -> None:
+    """阶段 D：三条检测输入结果一致，报告同构。
+
+    - ``capture_ids``：检测任务内部拼接并提取；
+    - ``preparation_id``：复用已处理好的待测板（矫正图 JPEG q95）；
+    - ``image_id``：以拼接产物（JPEG q95）作为待测图。
+
+    对齐画布由标准模板决定，三条路径的 aligned 尺寸必须完全相同；内容差异
+    只来自 JPEG 往返，按阶段 C 的口径用 mean_abs 判定。
+    """
+
+    camera_backend = FakeCameraBackend(make_frame(width=500, height=400))
+    settings = Settings(
+        project_root=tmp_path,
+        data_dir=tmp_path / "data",
+        logs_dir=tmp_path / "logs",
+        max_upload_bytes=5_000_000,
+        max_image_pixels=2_000_000,
+    )
+    with TestClient(
+        create_app(settings, camera_backend=camera_backend)
+    ) as client:
+        kit = create_kit(client)
+        standard = upload_scene(
+            client, kit["id"], make_board_scene()[0], "standard.png"
+        )
+        standard_job = wait_for_job(
+            client,
+            "/api/v1/processing-jobs",
+            submit_processing_job(
+                client, kit["id"], {"image_id": standard["image"]["id"]}
+            )["job_id"],
+        )
+        assert standard_job["status"] == "succeeded", standard_job
+        freeze_template(
+            client, kit["id"], standard_job["result"]["preparation_id"]
+        )
+
+        session_id = open_session(client)["session_id"]
+        capture_ids = capture_tiles(
+            client, camera_backend, session_id, make_overlapping_tiles()
+        )
+
+        jobs: dict[str, dict] = {}
+        jobs["captures"] = wait_for_detection_job(
+            client,
+            submit_detection_payload(
+                client, kit["id"], {"capture_ids": capture_ids}
+            )["job_id"],
+        )
+        prepared = wait_for_job(
+            client,
+            "/api/v1/processing-jobs",
+            submit_processing_job(
+                client, kit["id"], {"capture_ids": capture_ids}
+            )["job_id"],
+        )
+        assert prepared["status"] == "succeeded", prepared
+        jobs["preparation"] = wait_for_detection_job(
+            client,
+            submit_detection_payload(
+                client,
+                kit["id"],
+                {"preparation_id": prepared["result"]["preparation_id"]},
+            )["job_id"],
+        )
+        stitched = wait_for_job(
+            client,
+            "/api/v1/stitching-jobs",
+            submit_stitching_job(
+                client, kit["id"], {"capture_ids": capture_ids}
+            )["job_id"],
+        )
+        assert stitched["status"] == "succeeded", stitched
+        jobs["image"] = wait_for_detection_job(
+            client,
+            submit_detection_payload(
+                client,
+                kit["id"],
+                {"image_id": stitched["result"]["image_id"]},
+            )["job_id"],
+        )
+
+        for name, job in jobs.items():
+            assert job["status"] == "succeeded", (name, job)
+            assert job["result"]["quality"]["alignment"]["passed"] is True
+
+        # 对齐画布由标准模板决定：三条路径尺寸必须完全一致。
+        dimensions = {
+            (job["result"]["width"], job["result"]["height"])
+            for job in jobs.values()
+        }
+        assert len(dimensions) == 1, dimensions
+
+        aligned: dict[str, np.ndarray] = {}
+        for name, job in jobs.items():
+            response = client.get(job["result"]["aligned_image_url"])
+            assert response.status_code == 200
+            image = cv2.imdecode(
+                np.frombuffer(response.content, np.uint8), cv2.IMREAD_COLOR
+            )
+            assert image is not None
+            aligned[name] = image
+
+        baseline = aligned["captures"]
+        for name, image in aligned.items():
+            assert image.shape == baseline.shape, (name, image.shape)
+            mean_abs = float(
+                np.abs(image.astype(np.int16) - baseline.astype(np.int16)).mean()
+            )
+            # 阶段 C 实测 JPEG 往返 mean_abs ≤3.27/255；留余量。
+            assert mean_abs <= 5.0, (name, mean_abs)
+
+        # 报告必须同构，evaluation 仍为 not_available（元件评估未接入）。
+        reports: dict[str, dict] = {}
+        for name, job in jobs.items():
+            response = client.get(
+                f"/api/v1/detection-jobs/{job['id']}/report"
+            )
+            assert response.status_code == 200, response.text
+            reports[name] = response.json()["data"]["report"]
+
+        key_sets = {frozenset(report) for report in reports.values()}
+        assert len(key_sets) == 1, key_sets
+        for name, report in reports.items():
+            assert report["report_version"] == 1, name
+            assert report["evaluation"]["status"] == "not_available", name
+            assert report["evaluation"]["items"] == [], name
+            assert set(report["stages"]) == {
+                "stitching",
+                "preparation",
+                "alignment",
+            }, name
+            assert set(report["artifacts"]) == {
+                "source_image_url",
+                "stitched_image_url",
+                "rectified_image_url",
+                "aligned_image_url",
+                "overlay_image_url",
+            }, name
+            for warning in report["warnings"]:
+                assert set(warning) >= {"code", "message", "stage"}, name
 
 
 def test_detection_requests_are_validated(detection_client: TestClient) -> None:

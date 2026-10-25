@@ -14,6 +14,7 @@ from backend.main import create_app
 from backend.tests.helpers import (
     encode_image,
     make_board_scene,
+    upload_detection_image,
     upload_standard_image,
 )
 from backend.tests.test_camera import FakeCameraBackend, make_frame, open_session
@@ -283,7 +284,7 @@ def test_detection_accepts_three_inputs_with_consistent_reports(tmp_path) -> Non
             # 阶段 C 实测 JPEG 往返 mean_abs ≤3.27/255；留余量。
             assert mean_abs <= 5.0, (name, mean_abs)
 
-        # 报告必须同构，evaluation 仍为 not_available（元件评估未接入）。
+        # 报告必须同构，且没有标注时元件评估明确返回 no_annotations。
         reports: dict[str, dict] = {}
         for name, job in jobs.items():
             response = client.get(
@@ -296,7 +297,7 @@ def test_detection_accepts_three_inputs_with_consistent_reports(tmp_path) -> Non
         assert len(key_sets) == 1, key_sets
         for name, report in reports.items():
             assert report["report_version"] == 1, name
-            assert report["evaluation"]["status"] == "not_available", name
+            assert report["evaluation"]["status"] == "no_annotations", name
             assert report["evaluation"]["items"] == [], name
             assert set(report["stages"]) == {
                 "stitching",
@@ -412,3 +413,171 @@ def test_detection_reports_reference_board_failure(
     assert quality["reference_board"]["passed"] is False
     assert quality["moving_board"] is None
     assert quality["alignment"] is None
+
+
+def freeze_standard_template(
+    client: TestClient, kit_id: str, scene: np.ndarray
+) -> dict:
+    """上传标准图、跑一次处理任务并冻结模板，返回模板记录。"""
+
+    standard = upload_scene(client, kit_id, scene, "standard.png")
+    prepared = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit_id, {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+    assert prepared["status"] == "succeeded", prepared
+    return freeze_template(
+        client, kit_id, prepared["result"]["preparation_id"]
+    )["template"]
+
+
+def create_confirmed_annotation(
+    client: TestClient,
+    kit_id: str,
+    image_id: str,
+    bbox: dict,
+    component_name: str = "R1",
+) -> dict:
+    response = client.post(
+        f"/api/v1/kits/{kit_id}/annotations",
+        json={
+            "image_id": image_id,
+            "component_name": component_name,
+            "bbox_norm": bbox,
+            "status": "confirmed",
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["data"]
+
+
+def run_detection_report(
+    client: TestClient, kit_id: str, image_id: str
+) -> dict:
+    job = wait_for_detection_job(
+        client, submit_detection_job(client, kit_id, image_id)["job_id"]
+    )
+    assert job["status"] == "succeeded", job
+    response = client.get(f"/api/v1/detection-jobs/{job['id']}/report")
+    assert response.status_code == 200, response.text
+    return response.json()["data"]["report"]
+
+
+BOX = {"x": 0.3, "y": 0.3, "width": 0.2, "height": 0.2}
+
+
+def test_detection_report_evaluates_confirmed_annotations(
+    detection_client: TestClient,
+) -> None:
+    """模板坐标系里的 confirmed 标注逐框产出状态与分数。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    template = freeze_standard_template(client, kit["id"], make_board_scene()[0])
+    annotation = create_confirmed_annotation(
+        client, kit["id"], template["rectified_image_id"], BOX
+    )
+    moving = upload_detection_image(
+        client,
+        kit["id"],
+        data=encode_image(make_board_scene(angle=9.0, offset=(90, -40))[0]),
+        filename="moving.png",
+    )
+
+    report = run_detection_report(client, kit["id"], moving["image"]["id"])
+
+    evaluation = report["evaluation"]
+    assert evaluation["status"] == "available", evaluation
+    assert evaluation["engine"] == "template_compare"
+    assert evaluation["skipped"] == 0
+    assert evaluation["summary"]["total"] == 1
+    assert evaluation["summary"].get("pass", 0) + evaluation["summary"].get(
+        "shifted", 0
+    ) + evaluation["summary"].get("changed", 0) + evaluation["summary"].get(
+        "unknown", 0
+    ) == 1
+
+    [item] = evaluation["items"]
+    assert item["annotation_id"] == annotation["id"]
+    assert item["component_name"] == "R1"
+    assert item["bbox_px"][2] > 0 and item["bbox_px"][3] > 0
+    assert item["status"] in {"pass", "shifted", "changed", "unknown"}
+    if item["status"] != "unknown":
+        assert item["score"] is not None
+        assert item["offset_px"] is not None
+
+
+def test_detection_report_flags_modified_region(
+    detection_client: TestClient,
+) -> None:
+    """待测板对应区域被涂掉时，逐框结论应为 changed。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    template = freeze_standard_template(client, kit["id"], make_board_scene()[0])
+    create_confirmed_annotation(
+        client, kit["id"], template["rectified_image_id"], BOX
+    )
+
+    # 场景里板面位于 (190, 190)，把标注框覆盖的板面区域涂成底色。
+    scene = make_board_scene()[0]
+    board_x, board_y = 190, 190
+    height, width = scene.shape[:2]
+    x0 = board_x + int(BOX["x"] * 720)
+    y0 = board_y + int(BOX["y"] * 520)
+    x1 = board_x + int((BOX["x"] + BOX["width"]) * 720)
+    y1 = board_y + int((BOX["y"] + BOX["height"]) * 520)
+    assert x1 < width and y1 < height
+    scene[y0:y1, x0:x1] = (28, 52, 34)
+    moving = upload_detection_image(
+        client, kit["id"], data=encode_image(scene), filename="moving-modified.png"
+    )
+
+    report = run_detection_report(client, kit["id"], moving["image"]["id"])
+
+    evaluation = report["evaluation"]
+    assert evaluation["status"] == "available", evaluation
+    [item] = evaluation["items"]
+    assert item["status"] == "changed", item
+    assert item["score"] is not None and item["score"] < 0.85
+
+
+def test_detection_report_skips_annotations_outside_template_frame(
+    detection_client: TestClient,
+) -> None:
+    """标在标准原图坐标系上的标注无法映射到模板，只计数不评估。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    standard = upload_scene(
+        client, kit["id"], make_board_scene()[0], "standard.png"
+    )
+    prepared = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+    assert prepared["status"] == "succeeded", prepared
+    freeze_template(client, kit["id"], prepared["result"]["preparation_id"])
+    create_confirmed_annotation(
+        client, kit["id"], standard["image"]["id"], BOX
+    )
+    moving = upload_detection_image(
+        client,
+        kit["id"],
+        data=encode_image(make_board_scene(angle=9.0, offset=(90, -40))[0]),
+        filename="moving.png",
+    )
+
+    report = run_detection_report(client, kit["id"], moving["image"]["id"])
+
+    evaluation = report["evaluation"]
+    assert evaluation["status"] == "no_annotations", evaluation
+    assert evaluation["reason"] == "annotations_not_in_template_coordinates"
+    assert evaluation["skipped"] == 1
+    assert evaluation["items"] == []

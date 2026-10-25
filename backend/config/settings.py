@@ -70,6 +70,12 @@ class Settings:
     # imgsz 过小会把小元件压缩到几乎没有像素，导致漏检。
     detector_imgsz: int = 1920
     detector_conf: float = 0.25
+    # 元件评估（模板逐框比对）MVP：只输出状态与分数，不出总分。
+    # 阈值只在合成场景验证过，真实板需要按同板样本调；关闭后退回 not_available。
+    region_eval_enabled: bool = True
+    region_pass_score: float = 0.85
+    region_shift_px: float = 3.0
+    region_min_size_px: int = 8
 
     @property
     def kits_dir(self) -> Path:
@@ -131,6 +137,10 @@ def load_settings(
     - PCB_DETECTOR_WEIGHTS：检测权重文件或目录；未设置时扫描 project_root/models
     - PCB_DETECTOR_IMGSZ：检测推理输入边长（默认 1920）
     - PCB_DETECTOR_CONF：检测置信度阈值（默认 0.25）
+    - PCB_REGION_EVAL_ENABLED：是否启用模板逐框元件评估（默认 true）
+    - PCB_REGION_PASS_SCORE：SSIM 通过门槛（默认 0.85）
+    - PCB_REGION_SHIFT_PX：允许位移像素（默认 3）
+    - PCB_REGION_MIN_SIZE_PX：可评估框的最小边长（默认 8）
     """
 
     resolved_data_dir = data_dir or Path(
@@ -154,6 +164,10 @@ def load_settings(
         detector_weights=_env_optional_path("PCB_DETECTOR_WEIGHTS"),
         detector_imgsz=_env_int("PCB_DETECTOR_IMGSZ", 1920),
         detector_conf=_env_float("PCB_DETECTOR_CONF", 0.25),
+        region_eval_enabled=_env_bool("PCB_REGION_EVAL_ENABLED", True),
+        region_pass_score=_env_float("PCB_REGION_PASS_SCORE", 0.85),
+        region_shift_px=_env_float("PCB_REGION_SHIFT_PX", 3.0),
+        region_min_size_px=_env_int("PCB_REGION_MIN_SIZE_PX", 8),
     )
 
 
@@ -180,6 +194,13 @@ def _env_float(name: str, default: float) -> float:
     except ValueError:
         return default
     return parsed if parsed >= 0 else default
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _env_int(name: str, default: int) -> int:

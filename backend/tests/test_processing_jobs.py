@@ -211,7 +211,8 @@ def test_image_processing_freezes_template_and_runs_detection_report(
     assert detected["preparation_id"] == result["preparation_id"]
     assert detected["rectified_image_id"] == result["rectified_image_id"]
     assert detected["report_file_id"]
-    assert detected["evaluation"]["status"] == "not_available"
+    # 本用例没有标注，元件评估应明确返回 no_annotations。
+    assert detected["evaluation"]["status"] == "no_annotations"
     assert detected["evaluation"]["items"] == []
     assert detected["quality"]["passed"] is True
     assert detected["quality"]["review_required"] is False
@@ -228,7 +229,7 @@ def test_image_processing_freezes_template_and_runs_detection_report(
     assert report["report_version"] == 1
     assert report["standard_template"]["template_id"] == template["id"]
     assert report["detection"]["job_id"] == detection["id"]
-    assert report["evaluation"]["reason"] == "component_inspection_unavailable"
+    assert report["evaluation"]["reason"] == "no_confirmed_annotations"
     assert report["review_required"] is False
     assert report["warnings"] == detected["quality"]["warnings"]
     assert report["artifacts"]["rectified_image_url"] == result["rectified_image_url"]

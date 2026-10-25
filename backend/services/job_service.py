@@ -26,6 +26,7 @@ from backend.core.errors import (
 )
 from backend.services.annotation_service import AnnotationService
 from backend.services.artifact_service import ArtifactService, ArtifactWriteError
+from backend.services.evaluation_service import EvaluationService
 from backend.services.image_service import ImageService
 from backend.services.kit_service import KitService
 from backend.services.pipeline_errors import PipelineError
@@ -66,6 +67,7 @@ class JobService:
         report_service: ReportService,
         artifact_service: ArtifactService,
         annotation_service: AnnotationService,
+        evaluation_service: EvaluationService,
     ) -> None:
         self.settings = settings
         self.store = store
@@ -79,6 +81,7 @@ class JobService:
         self.report_service = report_service
         self.artifact_service = artifact_service
         self.annotation_service = annotation_service
+        self.evaluation_service = evaluation_service
         self._lock = threading.RLock()
         self._executor = ThreadPoolExecutor(
             max_workers=max(1, settings.job_worker_count),
@@ -672,11 +675,22 @@ class JobService:
                 overlay_image_url=overlay.relative_url if overlay is not None else None,
             )
             kit = self.kit_service.get(job["kit_id"])
+            try:
+                evaluation = self.evaluation_service.evaluate(
+                    kit["id"], outcome.detection
+                )
+            except Exception:
+                # 评估失败不能拖垮检测结果；报告里明确标记 error，不伪造结论。
+                logger.exception("元件评估失败 job_id=%s", job_id)
+                evaluation = self.evaluation_service.failure(
+                    "元件评估异常，本次未输出逐项结论。"
+                )
             report = self.report_service.build_detection_report(
                 job_id=job_id,
                 kit=kit,
                 outcome=outcome,
                 artifacts=artifacts,
+                evaluation=evaluation,
             )
             saved_report = self.report_service.save_detection_report(
                 job["kit_id"], job_id, report, run=run
@@ -720,7 +734,7 @@ class JobService:
                 status="succeeded",
                 progress=1.0,
                 stage="completed",
-                message="检测完成；元件检查尚未接入",
+                message=_detection_message(report["evaluation"]),
                 result=result,
                 error=None,
             )
@@ -941,3 +955,12 @@ def _job_run(job: dict[str, Any]) -> RunWorkspace | None:
 
 def _run_category(run: RunWorkspace | None, name: str) -> str:
     return run.category(name) if run is not None else "images"
+
+
+def _detection_message(evaluation: dict[str, Any]) -> str:
+    """成功消息如实反映本次是否输出了元件结论。"""
+
+    if evaluation.get("status") == "available":
+        total = int((evaluation.get("summary") or {}).get("total", 0))
+        return f"检测完成；已按 {total} 个已确认标注输出逐框结论，未计算总分。"
+    return "检测完成；本次未输出元件结论。"

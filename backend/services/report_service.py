@@ -11,7 +11,21 @@ from backend.services.warning_tags import with_stage
 from backend.utils.time import now_iso
 
 EVALUATION_NOT_AVAILABLE = "not_available"
-EVALUATION_COMPONENT_MODEL_UNAVAILABLE = "component_inspection_unavailable"
+EVALUATION_NOT_PROVIDED = "evaluation_not_provided"
+
+
+def _default_evaluation() -> dict[str, Any]:
+    """调用方未提供评估结果时的兜底；正常路径由 EvaluationService 覆盖。"""
+
+    return {
+        "status": EVALUATION_NOT_AVAILABLE,
+        "engine": None,
+        "reason": EVALUATION_NOT_PROVIDED,
+        "message": "本次未产出元件评估结果。",
+        "summary": {"total": 0},
+        "items": [],
+        "skipped": 0,
+    }
 
 
 def aggregate_report_warnings(
@@ -44,7 +58,7 @@ class DetectionArtifacts:
 
 
 class ReportService:
-    """生成可追溯的检测报告；当前只输出阶段质量，不伪造元件结论。"""
+    """生成可追溯的检测报告：阶段质量、产物与逐框评估结论。"""
 
     def __init__(self, settings: Settings, artifact_service: ArtifactService) -> None:
         self.settings = settings
@@ -57,16 +71,12 @@ class ReportService:
         kit: dict[str, Any],
         outcome: DetectionFlowOutcome,
         artifacts: DetectionArtifacts,
+        evaluation: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         detection = outcome.detection
         template = detection.template
         source_image = outcome.source_image
-        evaluation = {
-            "status": EVALUATION_NOT_AVAILABLE,
-            "reason": EVALUATION_COMPONENT_MODEL_UNAVAILABLE,
-            "message": "元件检测模型与标注尚未接入，本次仅输出板面处理与配准结果。",
-            "items": [],
-        }
+        evaluation = evaluation or _default_evaluation()
         return {
             "report_version": 1,
             "generated_at": now_iso(),

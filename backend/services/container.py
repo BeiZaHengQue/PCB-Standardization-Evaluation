@@ -8,6 +8,7 @@ from backend.services.artifact_service import ArtifactService
 from backend.services.camera_service import CameraService
 from backend.services.capabilities_service import CapabilitiesService
 from backend.services.detection_service import DetectionService
+from backend.services.evaluation_service import EvaluationService
 from backend.services.image_service import ImageService
 from backend.services.job_service import JobService
 from backend.services.kit_service import KitService
@@ -22,6 +23,7 @@ from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
 from backend.vision.camera import CameraBackend
 from backend.vision.detector import YoloDetector, first_detector_weights
+from backend.vision.region_evaluator import RegionEvalOptions
 
 
 @dataclass(slots=True)
@@ -37,6 +39,7 @@ class Container:
     template_service: TemplateService
     detection_service: DetectionService
     annotation_service: AnnotationService
+    evaluation_service: EvaluationService
     processing_pipeline: ProcessingPipeline
     report_service: ReportService
     camera_store: CameraStore
@@ -96,6 +99,15 @@ class Container:
         annotation_service = AnnotationService(
             kit_service, kit_store, image_service, detector
         )
+        evaluation_service = EvaluationService(
+            annotation_service,
+            enabled=settings.region_eval_enabled,
+            options=RegionEvalOptions(
+                pass_score=settings.region_pass_score,
+                shift_px=settings.region_shift_px,
+                min_region_px=settings.region_min_size_px,
+            ),
+        )
         processing_pipeline = ProcessingPipeline(
             kit_service,
             image_service,
@@ -119,6 +131,7 @@ class Container:
             report_service,
             artifact_service,
             annotation_service,
+            evaluation_service,
         )
         return cls(
             settings=settings,
@@ -132,6 +145,7 @@ class Container:
             template_service=template_service,
             detection_service=detection_service,
             annotation_service=annotation_service,
+            evaluation_service=evaluation_service,
             processing_pipeline=processing_pipeline,
             report_service=report_service,
             camera_store=camera_store,

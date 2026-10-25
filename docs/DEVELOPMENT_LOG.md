@@ -3,6 +3,90 @@
 > 本文件按时间倒序记录。每条记录反映当时状态；当前测试数字、已实现模块和未实现清单
 > 以顶部最新记录、README、TODO 和 API_CONTRACT 为准。
 
+## 2026-10-25：阶段 B 板面提取/矫正验证
+
+### 背景
+
+- 五阶段验证计划里，阶段 A（拼接冻结）已完成，阶段 B（板面提取/矫正单独验证）
+  一直没做；而自动标注的候选框落在模板矫正图坐标系里，阶段 B 是框稳定性的前提。
+- 相机不在身边，只能用已落盘的六个真实会话 + 合成真值做无相机验证。
+
+### 本次完成
+
+- 新增 `tools/board_selftest.py`：六个会话 → 拼接 → 固化到
+  `data/test_runs/board_v1/inputs/`（`inputs/manifest.json` 记录来源），
+  对每张图跑 `extract_board`，输出矫正图、轮廓叠加图、mask 与 `metrics.json`；
+  合成真值场景输出 `synthetic.json` 与 `summary.md`；默认与
+  `tools/baselines/board_v1.json` 逐项比对。
+- 新增合成场景 `make_glare_board_scene`（板面强反光）与
+  `make_occluded_board_scene`（圆形遮挡物从板角侵入，真值扣除遮挡区域），
+  并补 `test_strong_glare_is_not_treated_as_background`、
+  `test_occluded_board_extracts_visible_silhouette` 两个用例。
+- 收紧旋转板量化断言：角度误差 ≤0.5°、矫正尺寸误差 ≤1%、mask IoU >0.98
+  （旧断言只要求角度落在 8–16°，无法发现偏差）。
+
+### 发现并修复
+
+`_segment_board` 的候选评分 `solidity + contrast/255 + area_ratio` 里，`contrast`
+由各通道自己的均值差计算，跨通道不可比。`ab71723d`（绿板 + 大面积白色丝印）
+的 `saturation` 候选把低饱和丝印判成背景，轮廓内凹，却因 contrast 高而胜出；
+`_apply_mask` 按该轮廓把板面压黑，矫正图出现大量黑色锯齿。
+
+改为 `2.0 * solidity + area_ratio + 0.1 * min(contrast,255)/255`。修复后
+`ab71723d` 面积比 0.8100→0.8976、实心度 0.9037→0.9975，矫正图黑块消失；
+`0ced4a7e` 面积比 0.8473→0.8787、实心度 0.9633→0.9974；合成场景结果与排序不变。
+
+### 第二轮修复（北子目视复核后）
+
+第一轮结果被否，指出三个问题，逐条量化后修复：
+
+1. **`be2a9a67` 顶部把背景并进板面**：轮廓出现 `y=0` 尖刺。实测顶部背景带与
+   板面饱和度几乎相同（81.8/133 vs 81.2/83.3），亮度可分开（49.5 vs 90.8）；
+   `shape = saturation | value` 把饱和度通道的误检放大。修复：亮度掩码作为
+   独立候选 `value` 参与评分，`be2a9a67` 上得分 2.9019 > `shape` 2.8633，
+   轮廓贴顶点数 27→0。
+2. **`40d777e3` / `d5bae9eb` 切边**：`contour_epsilon_ratio=0.003` 按周长取容差，
+   原图坐标下 21px 左右，圆弧轮廓只剩 17–18 点、最大弦高 14.3/17.1px，
+   `_polygon_mask` 沿弦填充，弦外板面被压黑。修复：掩码改用未简化轮廓
+   （`_scale_outline`），`contour` 单独轻量简化（`_simplify_outline`，
+   弦高上限 `contour_max_deviation_px=1.5`）。
+3. **圆边被切成多边形**：同 2，是同一根因的视觉效果。
+
+新增合成场景 `make_round_board_scene`（圆形板）与 `make_background_band_scene`
+（板贴画布顶边 + 饱和度相近的背景带）及对应测试；旧行为下圆板 IoU 0.9888
+（门槛 0.99）、背景带轮廓 top=0（门槛 ≥54），新断言能抓住这两类回归。
+
+### 实际执行与结果
+
+```powershell
+.\.venv\Scripts\python.exe tools\board_selftest.py --rebuild --write-baseline
+.\.venv\Scripts\python.exe tools\board_selftest.py
+.\.venv\Scripts\python.exe tools\run_tests.py --label stage-b-board-fix2
+.\.venv\Scripts\python.exe tools\product_flow_selftest.py
+```
+
+- 真实图：6/6 提取通过，六张 overlay/rectified 已逐张目视确认贴合，
+  `be2a9a67` 的 `board_touches_edge` 消失
+- 合成：9/9 达标，最差角度误差 0.08°、尺寸误差 0.38%、掩码 IoU 0.9948
+- 全量测试：`196 passed`，留存 `data/test_runs/20261025_200650_stage-b-board-fix2/`
+- 产品全流程（六会话拼接 → 板面处理 → 自动标注）通过
+- 两次自测逐项一致，基线比对通过
+
+### 复核与冻结
+
+- 北子目视复核六张 `*_overlay.jpg` / `*_rectified.jpg` 确认通过，顶部背景带、
+  圆弧切边与圆边多边形化均已修复。
+- 收尾复跑：`196 passed`，60.96s，留存
+  `data/test_runs/20261026_072559_stage-b-board-commit/`。
+- `tools/board_selftest.py` 复跑与基线逐项一致（真实 6/6、合成 9/9）。
+- 阶段 B 冻结为 tag `board-v1.0.0`；后续板面提取行为改动必须重跑基线并打新 tag。
+
+### 未做 / 待确认
+
+- 评分与简化参数只回归六张真实图与九个合成场景；换板/换背景/换镜头必须
+  `--rebuild --write-baseline` 重新确认。
+- 拼接行为未改动，`stitch-v1.0.0` 基线不受影响。
+
 ## 2026-10-25：自动标注接口（检测模型接入第一步）
 
 ### 背景

@@ -25,12 +25,12 @@ import urllib.error
 import urllib.request
 import uuid
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-OUTPUT_DIR = PROJECT_ROOT / "data" / "selftest"
+OUTPUT_DIR = PROJECT_ROOT / "data" / "test_runs"
 TERMINAL_STATUSES = {"succeeded", "failed", "cancelled"}
 
 
@@ -229,13 +229,16 @@ def main() -> int:
         "--output-dir",
         type=Path,
         default=OUTPUT_DIR,
-        help="结果图保存目录（默认 data/selftest）",
+        help="结果图根目录（默认 data/test_runs，每次自动创建 detection_<时间> 子目录）",
     )
     parser.add_argument(
         "--keep-kit", action="store_true", help="结束后保留临时套件"
     )
     args = parser.parse_args()
     base_url = args.base_url.rstrip("/")
+    beijing = timezone(timedelta(hours=8))
+    args.output_dir = args.output_dir / f"detection_{datetime.now(beijing):%Y%m%d_%H%M%S}"
+    args.output_dir.mkdir(parents=True, exist_ok=True)
 
     for label, path in (("标准图", args.standard), ("待测图", args.moving)):
         if not path.is_file():

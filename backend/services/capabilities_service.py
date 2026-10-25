@@ -14,10 +14,10 @@ import cv2
 
 from backend.config.settings import Settings
 from backend.services.camera_service import CameraService
+from backend.vision.detector import first_detector_weights
 
 logger = logging.getLogger(__name__)
 
-_DETECTOR_WEIGHT_SUFFIXES = {".pt", ".pth", ".onnx", ".engine", ".ckpt"}
 # 只检查 requirements.txt 中的固定版本条目（package==version）；
 # 可选依赖、路径安装和环境标记不在这里展开。
 _REQUIREMENT_PATTERN = re.compile(
@@ -93,17 +93,27 @@ class CapabilitiesService:
                 )
 
     def _probe_detector(self) -> dict[str, Any]:
-        weights = _find_detector_weights(self.settings.project_root / "models")
+        weights = first_detector_weights(self.settings.detector_weight_candidates)
         if weights is None:
             return {
                 "status": "not_ready",
                 "reason_code": "weights_missing",
                 "message": "未找到本地模型权重",
             }
+        if importlib.util.find_spec("ultralytics") is None:
+            return {
+                "status": "not_ready",
+                "reason_code": "detector_dependency_missing",
+                "message": f"已找到模型权重 {weights.name}，但 ultralytics 未安装",
+            }
+        # 推理在首次任务里才加载权重；这里只确认可加载的前提，不占显存。
         return {
-            "status": "not_ready",
-            "reason_code": "detector_not_implemented",
-            "message": f"已找到模型权重 {weights.name}，但检测模块尚未接入",
+            "status": "available",
+            "reason_code": None,
+            "message": f"检测模型可用：{weights.name}",
+            "weights": weights.name,
+            "imgsz": self.settings.detector_imgsz,
+            "device": _probe_runtime().get("gpu_name") or "cpu",
         }
 
     def _probe_camera(self) -> dict[str, Any]:
@@ -223,18 +233,6 @@ def _installed_version(package: str) -> str | None:
     except Exception:
         logger.exception("读取依赖版本失败 package=%s", package)
         return None
-
-
-def _find_detector_weights(models_dir: Path) -> Path | None:
-    try:
-        if not models_dir.is_dir():
-            return None
-        for path in models_dir.iterdir():
-            if path.is_file() and path.suffix.lower() in _DETECTOR_WEIGHT_SUFFIXES:
-                return path
-    except OSError:
-        logger.exception("扫描模型权重目录失败 models_dir=%s", models_dir)
-    return None
 
 
 @lru_cache(maxsize=1)

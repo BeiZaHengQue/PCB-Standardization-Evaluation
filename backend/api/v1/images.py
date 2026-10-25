@@ -55,8 +55,19 @@ async def upload_standard_image(
         str(kit_id),
         filename=file.filename,
         data=data,
-        auto_annotate=auto_annotate,
     )
+    if auto_annotate:
+        try:
+            result["annotation_job"] = (
+                container.job_service.create_auto_annotation_job(
+                    str(kit_id), image_id=result["image"]["id"]
+                )
+            )
+        except AppError as exc:
+            # 标准图已保存成功；自动标注启动失败只提示，不回滚上传。
+            result["warnings"].append(
+                {"code": exc.code, "message": exc.message}
+            )
     return SingleResponse[StandardImageUploadData](
         data=StandardImageUploadData(**result), request_id=request_id
     )

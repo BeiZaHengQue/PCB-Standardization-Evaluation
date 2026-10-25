@@ -22,12 +22,12 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-OUTPUT_DIR = PROJECT_ROOT / "data" / "selftest"
+OUTPUT_DIR = PROJECT_ROOT / "data" / "test_runs"
 TERMINAL_STATUSES = {"succeeded", "failed", "cancelled"}
 
 
@@ -409,7 +409,7 @@ def main() -> int:
         "--output-dir",
         type=Path,
         default=OUTPUT_DIR,
-        help="预览页和结果图保存目录（默认 data/selftest）",
+        help="预览页和结果图根目录（默认 data/test_runs，每次自动创建 stitching_<时间> 子目录）",
     )
     parser.add_argument(
         "--process",
@@ -421,6 +421,9 @@ def main() -> int:
     )
     args = parser.parse_args()
     base_url = args.base_url.rstrip("/")
+    beijing = timezone(timedelta(hours=8))
+    args.output_dir = args.output_dir / f"stitching_{datetime.now(beijing):%Y%m%d_%H%M%S}"
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     if (args.width is None) != (args.height is None):
         parser.error("--width 和 --height 必须同时提供")
 

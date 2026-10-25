@@ -165,6 +165,15 @@ class StandardTemplateData(BaseModel):
     warnings: list[Issue] = Field(default_factory=list)
 
 
+class AutoAnnotationResultData(BaseModel):
+    image_id: str
+    detector: str
+    created: int
+    kept: int
+    replaced: int
+    bom_warning: str | None = None
+
+
 class ReportData(BaseModel):
     report: dict[str, Any]
 
@@ -177,7 +186,11 @@ class JobData(BaseModel):
     stage: str
     message: str
     result: (
-        StitchingResultData | ProcessingResultData | DetectionResultData | None
+        StitchingResultData
+        | ProcessingResultData
+        | DetectionResultData
+        | AutoAnnotationResultData
+        | None
     )
     error: JobErrorData | None
 

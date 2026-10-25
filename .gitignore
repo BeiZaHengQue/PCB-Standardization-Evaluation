@@ -24,8 +24,9 @@ docs/adr/
 # Runtime data (legacy PyQt data/ and new app data)
 #data/
 
-# Model weights (do not commit)
-models/
+# Model weights (do not commit); keep the layout/class notes.
+models/*
+!models/README.md
 
 # Logs and generated artifacts
 #logs/

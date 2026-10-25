@@ -63,6 +63,13 @@ class Settings:
     # chain_drift 单独按最大闭环残差判定：告警码不分强弱，而真实会话中
     # 16px 级残差已出现肉眼可见错位，7.9px 及以下未见错位。0 表示不按残差复核。
     chain_drift_review_px: float = 10.0
+    # 检测权重文件或目录；None 表示扫描 project_root/models。
+    # 用 PCB_DETECTOR_WEIGHTS 指向同事交付的 checkpoint，避免写死路径。
+    detector_weights: Path | None = None
+    # 推理输入边长与置信度阈值。矫正图分辨率高（实测 2707x1103），
+    # imgsz 过小会把小元件压缩到几乎没有像素，导致漏检。
+    detector_imgsz: int = 1920
+    detector_conf: float = 0.25
 
     @property
     def kits_dir(self) -> Path:
@@ -79,6 +86,22 @@ class Settings:
     @property
     def jobs_dir(self) -> Path:
         return self.data_dir / "jobs"
+
+    @property
+    def detector_weight_candidates(self) -> tuple[Path, ...]:
+        """按顺序扫描的权重位置。
+
+        显式配置 `PCB_DETECTOR_WEIGHTS` 时只查该处；否则依次查 `models/`
+        （本地放权重的习惯路径）与 `mode/checkpoint/`（同事在仓库里交付的路径），
+        避免换个环境就“权重缺失”。
+        """
+
+        if self.detector_weights is not None:
+            return (self.detector_weights,)
+        return (
+            self.project_root / "models",
+            self.project_root / "mode",
+        )
 
     def ensure_directories(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -105,6 +128,9 @@ def load_settings(
     - PCB_REVIEW_WARNING_CODES：触发人工复核的告警码，逗号分隔；设为空字符串表示
       只有质量未通过时才需要复核
     - PCB_CHAIN_DRIFT_REVIEW_PX：闭环残差超过该像素值即需要复核（默认 10，0 关闭）
+    - PCB_DETECTOR_WEIGHTS：检测权重文件或目录；未设置时扫描 project_root/models
+    - PCB_DETECTOR_IMGSZ：检测推理输入边长（默认 1920）
+    - PCB_DETECTOR_CONF：检测置信度阈值（默认 0.25）
     """
 
     resolved_data_dir = data_dir or Path(
@@ -125,7 +151,17 @@ def load_settings(
         max_capture_frames=_env_int("PCB_MAX_CAPTURE_FRAMES", 500),
         review_warning_codes=_env_codes("PCB_REVIEW_WARNING_CODES"),
         chain_drift_review_px=_env_float("PCB_CHAIN_DRIFT_REVIEW_PX", 10.0),
+        detector_weights=_env_optional_path("PCB_DETECTOR_WEIGHTS"),
+        detector_imgsz=_env_int("PCB_DETECTOR_IMGSZ", 1920),
+        detector_conf=_env_float("PCB_DETECTOR_CONF", 0.25),
     )
+
+
+def _env_optional_path(name: str) -> Path | None:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return None
+    return Path(value).expanduser().resolve()
 
 
 def _env_codes(name: str) -> frozenset[str]:

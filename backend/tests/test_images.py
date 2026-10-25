@@ -38,11 +38,9 @@ def test_upload_png_saves_file_and_updates_kit(
     assert (image["width"], image["height"]) == (80, 60)
     assert image["relative_url"] == f"/api/v1/files/{image['id']}"
     assert data["annotation_job"] is None
-    assert data["warnings"] == [
-        {
-            "code": "auto_annotation_unavailable",
-            "message": "自动标注尚未接入，本次仅保存标准图",
-        }
+    # 测试环境的 project_root 下没有模型权重，自动标注启动失败只提示。
+    assert [warning["code"] for warning in data["warnings"]] == [
+        "model_not_ready"
     ]
 
     downloaded = client.get(image["relative_url"])

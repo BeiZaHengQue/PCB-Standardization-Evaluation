@@ -102,6 +102,53 @@
 - [x] 取消 `capture_ids` 的 200 帧硬上限，改为 `PCB_MAX_CAPTURE_FRAMES`（默认 500），
       超限返回 `422 capture_limit_exceeded`（全量 162 passed）
 
+## 已完成（2026-10-25，自动标注接口）
+
+- [x] 检测适配层 `backend/vision/detector.py`：YOLO 权重延迟加载、CUDA 可用走 GPU、
+      推理失败抛 `DetectorError`，不返回假框
+- [x] 标注契约 `backend/schemas/annotation.py`：`bbox_norm` 越界校验、PATCH 空对象与
+      显式 null 拒绝、批量复核入参校验
+- [x] `AnnotationService`：list（支持 `image_id`/`status`/`source` 过滤）/create/
+      update/delete/bulk_review/auto_annotate
+- [x] 自动标注合并规则：`confirmed` 永不覆盖、`rejected` 重跑不复活、默认只替换旧
+      `source=detector` 候选；图片优先模板矫正图，其次标准图
+- [x] `POST /kits/{id}/annotations/auto` 返回 `202` 与 `auto_annotation` 任务；
+      `GET/POST/PATCH/DELETE /annotations`、`POST /annotations/bulk-review`
+- [x] 上传标准图 / 拼接图设为标准图时，`auto_annotate=true` 真正创建自动标注任务；
+      模型不可用只返回 `model_not_ready` 警告，标准图仍保存成功
+- [x] 能力自检 `detector` 改为反映真实状态（权重 + ultralytics）；
+      `PCB_DETECTOR_WEIGHTS` / `PCB_DETECTOR_IMGSZ` / `PCB_DETECTOR_CONF`
+- [x] 标注测试 9 个用例：CRUD、越界、部分更新、批量复核、假检测器自动标注与合并规则
+- [x] GPU 环境：torch 2.14.1+cu126、torchvision 0.29.1+cu126，CUDA 12.6，
+      RTX 4050 Laptop 6GB；`torch.cuda.is_available()` 为 True
+- [x] imgsz 实测对比（同张 2707×1103 图）：896→7 框、1280→11、1600→42、
+      1920→69、2560→163；显存峰值 1920→0.75GB、2560→1.96GB。默认改为 `1920`
+- [x] 真实权重 + GPU 端到端验证：`product_flow_selftest.py` 全流程通过，
+      自动标注 0.54s 产出 69 个候选框（SolderJoint 47、ComponentBody 8、
+      MountingHole 7、Lead 7），bbox 全在 `[0,1]`，留存
+      `data/test_runs/product_flow_20261025_142131/`
+- [ ] 切片推理（SAHI）二阶段优化：大图小目标漏检
+- [ ] 元件评估接入：`RegionEvaluator` 模板比对作为备用引擎，报告标记 `engine`
+- [ ] 最小静态标注页：画布上增删、拖动、缩放候选框并确认
+
+## 已完成（2026-10-25，测试留存规范）
+
+- [x] 新增 `tools/run_tests.py`：每次测试创建 `data/test_runs/<时间>_<label>/`，
+      留存 `meta.json`（分支/提交/脏文件/Python/命令/耗时/退出码）、`stdout.log`、`junit.xml`
+- [x] 三个自测工具（拼接/检测/全流程）默认输出统一到 `data/test_runs/`，每次自动建子目录
+- [x] 首次留存：180 passed，40.40s，commit `d2c7864`
+- [x] `data/` 为本地运行数据，留存记录不入库
+
+## 已完成（2026-10-24，拼接冻结与全流程自测）
+
+- [x] 接入 ECC 边精修、全量 BA20、接缝 mesh 位移场与光度补偿硬选渲染（`aa76cfb`）
+- [x] 新增无相机全流程自测 `tools/product_flow_selftest.py` 与拼接基线
+      `tools/baselines/stitching_v1.json`（`d2c7864`）
+- [x] 六会话 HTTP 回归连续两次结果一致；`40d777e3` 接缝 3.75→0.73px / 9.21→3.75px，
+      全图 p90 3.17→0.98px；下游板面提取 6/6
+- [x] 冻结 `stitch-v1.0.0`；规则：拼接行为改动必须重跑基线并打新 tag
+- [x] 全量 180 passed
+
 ## 已完成（2026-10-23，拼接 P0：确定性、并行与弱边告警）
 
 - [x] 每个帧对固定 RANSAC 随机种子，同一输入多次运行结果完全一致
@@ -112,20 +159,29 @@
 - [x] 复审结论与 P1 方案落 `docs/plans/拼接方向复审_20261022.md`
 - [x] 全量 167 passed
 
+## 当前阶段：阶段 B（板面提取/矫正单独验证）
+
+- [ ] 固定六会话拼接图样本集到 `data/test_runs/board_v1/`，逐张人工复核
+- [ ] 合成真值量化：已知 quad/角度，断言矫正后角度与边长比例误差
+- [ ] 边界用例：板贴边、低饱和、强反光、非矩形遮挡
+- [ ] 产出阶段 B 基线与报告，供阶段 C 联调复用
+
 ## P0 剩余（建议顺序）
 
-- [ ] 标注 CRUD：
-  - [ ] `POST/GET/PATCH/DELETE /kits/{kit_id}/annotations`
-  - [ ] 归一化坐标校验、边界检查
-  - [ ] `GET annotations` 增加可选 `image_id` 过滤（需前端同步）
-  - [ ] `POST /annotations/auto`：检测器未就绪时明确失败，不造假框
-  - [ ] `POST /annotations/bulk-review`
 - [ ] `POST /kits/{kit_id}/publish`：按 `publish_check` 规则阻塞或发布，返回风险
 - [ ] 标准图重传后 `ready → annotating` 的前端提示与重新发布流程
 - [ ] 删除套件时检查运行中任务（`409 kit_has_running_jobs`）
 - [ ] 前端实际联调，确认 CORS、错误码、字段结构
 
 ## 延后（本轮交付不做）
+
+### 位号识别（2026-10-25 决策）
+
+不做。现有条件只能靠先拍一张空板、用丝印判断位号位置，再和贴装板比对；
+这会显著增加采集流程与对齐复杂度，而当前目标只是**稳定框住元器件**。
+标注里的 `reference_designator` 保留字段，人工可填，模型不产出。
+
+### BOM 关联
 
 BOM 自动关联按 2026-10-22 决策移出近期目标，不依赖 BOM 完成检测主流程；
 原 P0 内容保留备查，需要时再排期：

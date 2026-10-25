@@ -122,6 +122,11 @@ class KitStore:
             raise ValueError("annotations.json 格式错误")
         return data
 
+    def save_annotations(
+        self, kit_id: str, annotations: list[dict[str, Any]]
+    ) -> None:
+        self._annotations_file(kit_id).write(annotations)
+
     def list_preparations(self, kit_id: str) -> list[dict[str, Any]]:
         data = self._preparations_file(kit_id).read([])
         if not isinstance(data, list):

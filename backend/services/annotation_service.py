@@ -1,0 +1,328 @@
+"""标注 CRUD 与自动标注。
+
+标注坐标统一使用归一化 ``bbox_norm``，相对 ``image_id`` 对应的图片。
+自动标注默认在冻结模板的矫正图上推理，这样标注坐标系与待测板对齐后的
+坐标系一致，可直接用于后续逐元件评估。
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+from uuid import uuid4
+
+from backend.core.errors import (
+    ANNOTATION_NOT_FOUND,
+    FILE_NOT_FOUND,
+    INFERENCE_FAILED,
+    KIT_NOT_READY,
+    MODEL_NOT_READY,
+    VALIDATION_ERROR,
+    AppError,
+)
+from backend.schemas.annotation import AnnotationCreate, AnnotationPatch
+from backend.services.image_service import ImageService
+from backend.services.kit_service import KitService
+from backend.storage.kit_store import KitStore
+from backend.utils.time import now_iso
+from backend.vision.detector import DetectorAdapter, DetectorError
+
+logger = logging.getLogger(__name__)
+
+_REVIEW_ACTIONS = {
+    "confirm": "confirmed",
+    "reject": "rejected",
+    "needs_review": "needs_review",
+}
+
+
+class AnnotationService:
+    def __init__(
+        self,
+        kit_service: KitService,
+        kit_store: KitStore,
+        image_service: ImageService,
+        detector: DetectorAdapter | None,
+    ) -> None:
+        self.kit_service = kit_service
+        self.kit_store = kit_store
+        self.image_service = image_service
+        self.detector = detector
+
+    def list(
+        self,
+        kit_id: str,
+        *,
+        image_id: str | None = None,
+        status: str | None = None,
+        source: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        kit = self.kit_service.get(kit_id)
+        records = self.kit_store.list_annotations(kit["id"])
+        filtered = [
+            record
+            for record in records
+            if (image_id is None or record.get("image_id") == image_id)
+            and (status is None or record.get("status") == status)
+            and (source is None or record.get("source") == source)
+        ]
+        return filtered[offset : offset + limit], len(filtered)
+
+    def create(self, kit_id: str, payload: AnnotationCreate) -> dict[str, Any]:
+        kit = self.kit_service.get(kit_id)
+        image_id = str(payload.image_id)
+        self._require_kit_image(kit["id"], image_id)
+
+        timestamp = now_iso()
+        record = {
+            "id": str(uuid4()),
+            "kit_id": kit["id"],
+            "image_id": image_id,
+            "component_name": payload.component_name,
+            "reference_designator": payload.reference_designator,
+            "value": payload.value,
+            "package": payload.package,
+            "bbox_norm": payload.bbox_norm.model_dump(),
+            "source": "manual",
+            "status": payload.status,
+            "confidence": None,
+            "class_id": None,
+            "bom_match": None,
+            "review_notes": [],
+            "created_at": timestamp,
+            "updated_at": timestamp,
+        }
+        records = self.kit_store.list_annotations(kit["id"])
+        records.append(record)
+        self.kit_store.save_annotations(kit["id"], records)
+        self._touch_kit(kit)
+        return record
+
+    def update(
+        self, kit_id: str, annotation_id: str, payload: AnnotationPatch
+    ) -> dict[str, Any]:
+        kit = self.kit_service.get(kit_id)
+        records = self.kit_store.list_annotations(kit["id"])
+        record = next(
+            (item for item in records if item.get("id") == annotation_id), None
+        )
+        if record is None:
+            raise AppError(404, ANNOTATION_NOT_FOUND, "未找到该标注")
+
+        fields = payload.model_fields_set
+        for name in (
+            "component_name",
+            "reference_designator",
+            "value",
+            "package",
+            "status",
+        ):
+            if name in fields:
+                record[name] = getattr(payload, name)
+        if "review_notes" in fields:
+            # 显式 null 归一化为空列表，避免存储里出现 null 破坏读取模型。
+            record["review_notes"] = list(payload.review_notes or [])
+        if "bbox_norm" in fields:
+            assert payload.bbox_norm is not None
+            record["bbox_norm"] = payload.bbox_norm.model_dump()
+        record["updated_at"] = now_iso()
+        self.kit_store.save_annotations(kit["id"], records)
+        self._touch_kit(kit)
+        return record
+
+    def delete(self, kit_id: str, annotation_id: str) -> dict[str, Any]:
+        kit = self.kit_service.get(kit_id)
+        records = self.kit_store.list_annotations(kit["id"])
+        remaining = [
+            item for item in records if item.get("id") != annotation_id
+        ]
+        if len(remaining) == len(records):
+            raise AppError(404, ANNOTATION_NOT_FOUND, "未找到该标注")
+        self.kit_store.save_annotations(kit["id"], remaining)
+        self._touch_kit(kit)
+        return {"deleted": True, "annotation_id": annotation_id}
+
+    def bulk_review(
+        self, kit_id: str, annotation_ids: list[str], action: str
+    ) -> dict[str, Any]:
+        status = _REVIEW_ACTIONS.get(action)
+        if status is None:
+            raise AppError(
+                422, VALIDATION_ERROR, "action 只支持 confirm/reject/needs_review"
+            )
+        kit = self.kit_service.get(kit_id)
+        records = self.kit_store.list_annotations(kit["id"])
+        by_id = {str(item.get("id")): item for item in records}
+        updated = 0
+        failed: list[dict[str, str]] = []
+        for annotation_id in annotation_ids:
+            record = by_id.get(annotation_id)
+            if record is None:
+                failed.append(
+                    {"annotation_id": annotation_id, "reason": "not_found"}
+                )
+                continue
+            record["status"] = status
+            record["updated_at"] = now_iso()
+            updated += 1
+        if updated:
+            self.kit_store.save_annotations(kit["id"], records)
+            self._touch_kit(kit)
+        return {"updated": updated, "failed": failed}
+
+    def resolve_target_image(
+        self, kit_id: str, image_id: str | None = None
+    ) -> str:
+        """返回本次自动标注实际使用的图片 ID，并校验归属。"""
+
+        kit = self.kit_service.get(kit_id)
+        return self._resolve_auto_image(kit, image_id)
+
+    def auto_annotate(
+        self,
+        kit_id: str,
+        *,
+        image_id: str | None = None,
+        use_bom: bool = False,
+        replace_existing_candidates: bool = False,
+    ) -> dict[str, Any]:
+        """在标准侧图片上跑检测器，把结果写成 candidate 标注。
+
+        confirmed 标注永不覆盖；默认只替换旧的检测器候选，保留人工草稿和
+        用户已拒绝的记录。``use_bom`` 暂未接入 BOM，传 True 只记录告警，
+        不伪造关联结果。
+        """
+
+        kit = self.kit_service.get(kit_id)
+        if self.detector is None or not self.detector.available():
+            raise AppError(
+                503,
+                MODEL_NOT_READY,
+                "检测模型不可用：请检查权重与推理依赖",
+            )
+
+        resolved_image_id = self._resolve_auto_image(kit, image_id)
+        image = self.image_service.load_image(resolved_image_id)
+        height, width = image.shape[:2]
+        if width <= 0 or height <= 0:
+            raise AppError(422, VALIDATION_ERROR, "标注图片尺寸非法")
+
+        try:
+            boxes = self.detector.detect(image)
+        except DetectorError as exc:
+            logger.exception("自动标注推理失败 kit_id=%s", kit["id"])
+            raise AppError(500, INFERENCE_FAILED, str(exc)) from exc
+
+        timestamp = now_iso()
+        created: list[dict[str, Any]] = []
+        for box in boxes:
+            bbox = _bbox_norm(box.x1, box.y1, box.x2, box.y2, width, height)
+            if bbox is None:
+                continue
+            created.append(
+                {
+                    "id": str(uuid4()),
+                    "kit_id": kit["id"],
+                    "image_id": resolved_image_id,
+                    "component_name": box.class_name,
+                    "reference_designator": None,
+                    "value": None,
+                    "package": None,
+                    "bbox_norm": bbox,
+                    "source": "detector",
+                    "status": "candidate",
+                    "confidence": round(float(box.confidence), 4),
+                    "class_id": int(box.class_id),
+                    "bom_match": None,
+                    "review_notes": [],
+                    "created_at": timestamp,
+                    "updated_at": timestamp,
+                }
+            )
+
+        existing = self.kit_store.list_annotations(kit["id"])
+        kept = self._keep_after_auto(existing, replace_existing_candidates)
+        self.kit_store.save_annotations(kit["id"], kept + created)
+        self._touch_kit(kit)
+
+        result: dict[str, Any] = {
+            "image_id": resolved_image_id,
+            "detector": self.detector.name,
+            "created": len(created),
+            "kept": len(kept),
+            "replaced": len(existing) - len(kept),
+        }
+        if use_bom:
+            result["bom_warning"] = "BOM 关联尚未接入，本次未做位号匹配"
+        return result
+
+    @staticmethod
+    def _keep_after_auto(
+        existing: list[dict[str, Any]], replace_existing_candidates: bool
+    ) -> list[dict[str, Any]]:
+        kept: list[dict[str, Any]] = []
+        for record in existing:
+            if record.get("status") == "confirmed":
+                kept.append(record)
+                continue
+            if record.get("status") == "rejected":
+                kept.append(record)
+                continue
+            if not replace_existing_candidates:
+                if record.get("source") != "detector":
+                    kept.append(record)
+                # 旧检测器候选由本次结果替换
+            # replace_existing_candidates=True：所有未确认候选都被替换
+        return kept
+
+    def _resolve_auto_image(
+        self, kit: dict[str, Any], image_id: str | None
+    ) -> str:
+        if image_id:
+            self._require_kit_image(kit["id"], image_id)
+            return image_id
+        template = kit.get("standard_template") or {}
+        rectified_id = template.get("rectified_image_id")
+        if isinstance(rectified_id, str) and rectified_id:
+            return rectified_id
+        standard = kit.get("standard_image") or {}
+        standard_id = standard.get("id")
+        if isinstance(standard_id, str) and standard_id:
+            return standard_id
+        raise AppError(409, KIT_NOT_READY, "套件尚未准备标准图或标准模板")
+
+    def _require_kit_image(self, kit_id: str, image_id: str) -> None:
+        asset = self.image_service.get_image_asset(kit_id, image_id)
+        if asset is not None:
+            return
+        # 冻结模板的矫正图不在 images.json 中，但仍是本套件的登记产物。
+        kit = self.kit_service.get(kit_id)
+        template = kit.get("standard_template") or {}
+        if template.get("rectified_image_id") == image_id:
+            return
+        raise AppError(404, FILE_NOT_FOUND, "图片不属于该套件")
+
+    def _touch_kit(self, kit: dict[str, Any]) -> None:
+        if kit.get("status") == "draft":
+            kit["status"] = "annotating"
+        kit["updated_at"] = now_iso()
+        self.kit_store.save(kit)
+
+
+def _bbox_norm(
+    x1: float, y1: float, x2: float, y2: float, width: int, height: int
+) -> dict[str, float] | None:
+    left = min(max(x1, 0.0), float(width))
+    top = min(max(y1, 0.0), float(height))
+    right = min(max(x2, 0.0), float(width))
+    bottom = min(max(y2, 0.0), float(height))
+    if right <= left or bottom <= top:
+        return None
+    return {
+        "x": round(left / width, 6),
+        "y": round(top / height, 6),
+        "width": round((right - left) / width, 6),
+        "height": round((bottom - top) / height, 6),
+    }

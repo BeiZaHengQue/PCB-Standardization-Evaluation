@@ -23,8 +23,6 @@ from backend.vision.image_ops import load_bgr_image
 
 logger = logging.getLogger(__name__)
 
-AUTO_ANNOTATION_UNAVAILABLE = "auto_annotation_unavailable"
-
 # 上传图按用途分目录：标准图与待测图互不干扰，也不改对方的套件引用。
 _STANDARD_UPLOAD_SUBDIR = "standard/uploads"
 _DETECTION_UPLOAD_SUBDIR = "detection/uploads"
@@ -51,8 +49,11 @@ class ImageService:
         *,
         filename: str | None,
         data: bytes,
-        auto_annotate: bool,
     ) -> dict[str, Any]:
+        """保存标准图并设为套件标准图。
+
+        自动标注任务由 API 层在成功后创建，``ImageService`` 不依赖任务服务。
+        """
         kit = self.kit_service.get(kit_id)
         asset, absolute_path = self._store_uploaded_image(
             kit["id"],
@@ -68,14 +69,8 @@ class ImageService:
             self._rollback_upload(kit["id"], asset["id"], absolute_path)
             raise
 
-        warnings = []
-        if auto_annotate:
-            warnings.append(
-                {
-                    "code": AUTO_ANNOTATION_UNAVAILABLE,
-                    "message": "自动标注尚未接入，本次仅保存标准图",
-                }
-            )
+        # 自动标注任务由 API 层在保存成功后创建；这里只负责图片本身。
+        warnings: list[dict[str, str]] = []
 
         logger.info(
             "上传标准图 kit_id=%s file_id=%s size=%sx%s",

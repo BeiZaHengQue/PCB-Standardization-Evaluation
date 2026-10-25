@@ -3,6 +3,45 @@
 > 本文件按时间倒序记录。每条记录反映当时状态；当前测试数字、已实现模块和未实现清单
 > 以顶部最新记录、README、TODO 和 API_CONTRACT 为准。
 
+## 2026-10-26：阶段 C 拼接与提取矫正联调
+
+### 本次完成
+
+- 两条输入路径对比：`POST /stitching-jobs` → `POST /processing-jobs {image_id}`
+  与直接 `POST /processing-jobs {capture_ids}`。两者最终都走
+  `ProcessingPipeline.run_standard` → `PreparationService.prepare`，差异只来自
+  `image_id` 路径读取拼接产物（JPEG q95）的往返。
+- 新增 HTTP 单测 `test_processing_from_stitched_image_matches_capture_path`：
+  同一组 4 张合成采集帧走两条路径，断言拼接图逐字节一致、两路径成功、
+  矫正尺寸/角度/通道/面积比/实心度/quad 在容差内。
+- 新增 `tools/stage_c_selftest.py`：六个真实会话复跑，比较内存拼接图与
+  JPEG 往返图的 `extract_board` 结果，输出 `data/test_runs/stage_c/`。
+- 抽出 `capture_tiles` / `make_overlapping_tiles` 测试辅助，原
+  `test_processing_from_captures_stitches_before_extracting` 同步复用。
+- 阶段记录：`docs/plans/阶段C_两条输入路径一致性_20261026.md`。
+
+### 实测结果
+
+- 六会话全部达标：角度差 ≤0.16°、quad 最大差 ≤5.41px、mask IoU ≥0.99916、
+  面积比差 ≤0.0003、实心度差 ≤0.0003；两路径 `passed` 与告警列表一致。
+- 拼接图两次独立产出逐字节一致（拼接确定性）。
+- 系统性差异：`image_id` 路径多一次 JPEG q95 往返，两个真实会话矫正尺寸差
+  1px；合成锐边场景最多差 5px、实心度差 0.0069。下游配准坐标系由模板决定，
+  不影响对齐，但报告 `width`/`height` 不应被前端假设为两路径相同。
+- 全量测试：`197 passed`，41.98s，留存
+  `data/test_runs/20261026_073540_stage-c-consistency/`。
+
+### 未做
+
+- 真实六会话没有走完整 HTTP 两条路径（策略与理由见阶段记录）；任务编排
+  改动后需要补一次。
+- 检测任务的三条输入（`image_id` / `preparation_id` / `capture_ids`）属于阶段 D。
+- 阶段 C 未改动拼接与板面提取行为，`stitch-v1.0.0` / `board-v1.0.0` 基线不受影响。
+
+### 下一步
+
+阶段 D 产品全流程：三种检测输入、报告字段、异常与重启、并发与取消。
+
 ## 2026-10-25：阶段 B 板面提取/矫正验证
 
 ### 背景

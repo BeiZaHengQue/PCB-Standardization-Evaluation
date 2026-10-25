@@ -185,6 +185,19 @@
 - [x] 冻结 `board-v1.0.0`：基线 `tools/baselines/board_v1.json`；板面提取行为
       改动必须重跑 `tools/board_selftest.py` 并打新 tag
 
+## 阶段 C（拼接与提取矫正联调，2026-10-26 完成）
+
+- [x] 定义两条输入路径：先拼接 + `image_id`，与 `capture_ids` 一步走；
+      确认两者最终走同一个 `PreparationService.prepare`
+- [x] HTTP 单测：同一组 4 帧合成采集走两条路径，拼接图逐字节一致，
+      矫正尺寸/角度/通道/面积比/实心度/quad 在容差内（197 passed）
+- [x] 真实六会话自测 `tools/stage_c_selftest.py`：角度差 ≤0.16°、
+      quad 差 ≤5.41px、mask IoU ≥0.99916，六会话全部达标
+- [x] 明确验收口径为“语义一致”：JPEG 往返会让矫正尺寸最多差 1px（真实）/
+      5px（合成锐边），不要求像素级相同
+- [ ] 真实六会话走完整 HTTP 两条路径（当前真实数据只到 vision 层，
+      任务编排改动后补）
+
 ## P0 剩余（建议顺序）
 
 - [ ] `POST /kits/{kit_id}/publish`：按 `publish_check` 规则阻塞或发布，返回风险

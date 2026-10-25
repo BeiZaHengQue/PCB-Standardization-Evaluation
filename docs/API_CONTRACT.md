@@ -768,7 +768,9 @@ GET /api/v1/detection-jobs/{job_id}/report
 - 任务 `type=detection`；`stage` 依次为 `queued`、`loading`、`loading_template`、
   `stitching`（多帧输入时）、`preparing`、`aligning`、`saving`、`completed` / `failed`。
 - 检测先加载标准模板，再处理待测板；模板失败时仍返回标准侧质量。
-- **不执行元件检查**；成功消息为“检测完成；元件检查尚未接入”。
+- 元件评估为模板逐框比对（MVP）；成功消息在 `evaluation.status=available` 时为
+  “检测完成；已按 N 个已确认标注输出逐框结论，未计算总分。”，否则为
+  “检测完成；本次未输出元件结论。”。逐框结论不等于装配合格。
 
 成功结果：
 
@@ -791,10 +793,25 @@ GET /api/v1/detection-jobs/{job_id}/report
   "height": 519,
   "reference_cache_hit": true,
   "evaluation": {
-    "status": "not_available",
-    "reason": "component_inspection_unavailable",
-    "message": "元件检测模型与标注尚未接入，本次仅输出板面处理与配准结果。",
-    "items": []
+    "status": "available",
+    "engine": "template_compare",
+    "reason": null,
+    "message": "按已确认标注逐框比对；只输出状态与分数，不计算总分。",
+    "summary": {"total": 1, "pass": 1, "shifted": 0, "changed": 0, "unknown": 0},
+    "items": [
+      {
+        "annotation_id": "uuid",
+        "reference_designator": "R1",
+        "component_name": "resistor",
+        "bbox_norm": {"x": 0.3, "y": 0.3, "width": 0.2, "height": 0.2},
+        "bbox_px": [215, 156, 144, 104],
+        "status": "pass",
+        "score": 0.9251,
+        "offset_px": 0.0,
+        "reason": null
+      }
+    ],
+    "skipped": 0
   },
   "quality": {
     "passed": true,
@@ -811,7 +828,18 @@ GET /api/v1/detection-jobs/{job_id}/report
 - 对齐图、叠加图、矫正图、报告均单独登记，**不**追加到套件图片列表。
 - `reference_cache_hit` 表示是否复用模板矫正图与 SIFT 特征。
 - `quality.warnings` 每条带 `stage`（`reference_board` / `moving_board`）。
-- `evaluation` 明确标记元件评估未接入；前端不能把检测成功当成装配合格。
+- `evaluation` 为元件评估 MVP 结果（模板逐框比对）：
+  - `status=available`：有可评估标注，`items` 为逐框结论；
+  - `status=no_annotations`：没有 `confirmed` 标注；或标注不在模板矫正图坐标系，
+    此时 `reason=annotations_not_in_template_coordinates`，`skipped` 为被跳过的条数；
+  - `status=not_available`：评估关闭（`reason=region_evaluation_disabled`）或模板无矫正图；
+  - `status=error`：评估过程异常，任务本身仍成功，但本次不出结论；
+  - 逐项 `status`：`pass`（外观相似且位移在阈值内）、`shifted`（外观相似但位移超限）、
+    `changed`（外观对不上）、`unknown`（框太小或纹理太少，不硬判）；
+  - 只评估 `annotation.image_id` 等于 `standard_template.rectified_image_id` 的 `confirmed` 标注；
+  - 只输出逐项状态与分数，**不计算总分**；前端不能把检测成功当成装配合格。
+  - 阈值可用 `PCB_REGION_EVAL_ENABLED`、`PCB_REGION_PASS_SCORE`、`PCB_REGION_SHIFT_PX`、
+    `PCB_REGION_MIN_SIZE_PX` 调整；当前默认值只经过合成场景验证。
 
 失败时 `error`：
 
@@ -876,7 +904,15 @@ GET /api/v1/detection-jobs/{job_id}/report
     "aligned_image_url": "/api/v1/files/uuid",
     "overlay_image_url": "/api/v1/files/uuid"
   },
-  "evaluation": {"status": "not_available", "reason": "component_inspection_unavailable", "items": []},
+  "evaluation": {
+    "status": "available",
+    "engine": "template_compare",
+    "reason": null,
+    "message": "按已确认标注逐框比对；只输出状态与分数，不计算总分。",
+    "summary": {"total": 1, "pass": 1, "shifted": 0, "changed": 0, "unknown": 0},
+    "items": [{"annotation_id": "uuid", "status": "pass", "score": 0.9251, "offset_px": 0.0, "bbox_px": [215, 156, 144, 104], "reason": null}],
+    "skipped": 0
+  },
   "review_required": false,
   "warnings": []
 }
@@ -1036,7 +1072,8 @@ Query：`image_id`、`status`、`source`、`limit`（1–500，默认 200）、`
 
 - BOM 上传/读取/修改
 - 发布接口
-- 元件检测与逐项评估（报告已实现，但 `evaluation` 固定为 `not_available`）
+- 元件检测与逐项评估：MVP 已接入模板逐框比对（见第 10 节 `evaluation`），
+  但只覆盖模板坐标系下的 `confirmed` 标注，不识别元件类型，不出总分
 - 任务取消、优先级、并发配置
 
 ## 14. 开发期 CORS
@@ -1060,5 +1097,5 @@ Query：`image_id`、`status`、`source`、`limit`（1–500，默认 200）、`
 11. 检测任务接口（本文第 10 节）：`POST /kits/{id}/detection-jobs` 返回 `202`，需要轮询；成功结果是板面处理/配准/报告，不是完整评估结论。来源三选一：`preparation_id`、`image_id`、`capture_ids`。新增 `kit_not_ready`（409）、`preparation_not_found`（404）、阶段码 `normalize_reference_board_failed` / `normalize_moving_board_failed` / `normalize_alignment_failed` 和运行失败码 `detection_failed`（均在任务 `error.code`）。结果新增 `template_id`、`preparation_id`、`rectified_image_url`、`stitched_image_url`、`report_file_id`、`report_url`、`evaluation`。
 12. 板面处理任务（本文第 9 节）：`POST /kits/{id}/processing-jobs` 返回 `202`，支持 `image_id` 或 `capture_ids`；新增 `GET /processing-jobs/{job_id}`、`processing_board_failed`、`processing_failed`。
 13. 标准模板冻结：`POST /kits/{id}/standard-template`，请求 `{"preparation_id": "uuid"}`，返回 201 与 `template`/`image`/`warnings`；`KitSummary`/`KitDetail` 新增 `standard_template` 字段。
-14. 检测报告：`GET /detection-jobs/{job_id}/report` 返回 `{"report": {...}}`；任务失败/未完成返回 `report_not_found`。当前 `evaluation.status=not_available`，不能展示为合格结论。
+14. 检测报告：`GET /detection-jobs/{job_id}/report` 返回 `{"report": {...}}`；任务失败/未完成返回 `report_not_found`。`evaluation.status=available` 时按逐项状态展示，但它只是模板比对，不等于装配合格结论。
 15. 标注接口（本文第 11 节）：`POST /kits/{id}/annotations/auto` 返回 `202` 与 `auto_annotation` 任务；新增 `annotation_not_found`（404）、`model_not_ready`（503）、`inference_failed`（500/任务状态）。`GET annotations` 支持 `image_id` 过滤。`AnnotationView` 含 `class_id`（模型类别序号，人工标注为 null）。

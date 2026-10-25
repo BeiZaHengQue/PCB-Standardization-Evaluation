@@ -243,9 +243,11 @@ data/jobs/{job_id}.json              任务状态、进度、结果/错误
   返回 `legacy:<标准图ID>` 模板 ID 和 `legacy=true` 报告标记。
 - 成功时保存对齐图（JPEG 95）、叠加图（JPEG 90）到 `detection/runs/{运行目录}/processed/`，
   报告 JSON 写入同一任务的 `report/`；派生图/报告只登记文件表，不追加 `images.json`。
-- `ReportService` 输出模板版本、阶段质量、产物 URL 和
-  `evaluation.status=not_available`；在标注与元件模型接入前不生成任何元件结论。
-- 检测只做板面处理、配准与报告，不调用 `RegionEvaluator`；消息明确写“元件检查尚未接入”。
+- `ReportService` 输出模板版本、阶段质量、产物 URL 和 `evaluation`；
+  `EvaluationService` 调 `RegionEvaluator` 对模板坐标系下的 `confirmed` 标注逐框比对，
+  只出 `pass` / `shifted` / `changed` / `unknown` 与分数，不出总分。
+- 模板逐框比对是 MVP 备用引擎（`engine=template_compare`），不做元件识别，
+  阈值只经合成场景验证；标注不在模板坐标系时只计数跳过。
 
 ## 旧代码边界
 
@@ -264,8 +266,8 @@ data/jobs/{job_id}.json              任务状态、进度、结果/错误
 
 ## 尚未决策/未实现
 
-- 检测任务已产出板面处理/配准结果与报告，但尚未调用 `RegionEvaluator`，
-  报告中的 `evaluation` 固定为 `not_available`；批量检测与结果汇总尚未实现。
+- 检测任务已产出板面处理/配准结果、报告与模板逐框评估（MVP）；
+  批量检测与结果汇总尚未实现，评估阈值仍需真实板样本标定。
 - 标注必须绑定标准模板 ID/版本；标注 CRUD 与模板变更后的失效提示尚未实现。
 - BOM 解析与逐位号展开（已确认方向：`R1-R6` 展开为 6 条 Item）。
 - 标注 CRUD、发布接口、标注任务持久化与重启恢复。

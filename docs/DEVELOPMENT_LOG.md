@@ -3,6 +3,32 @@
 > 本文件按时间倒序记录。每条记录反映当时状态；当前测试数字、已实现模块和未实现清单
 > 以顶部最新记录、README、TODO 和 API_CONTRACT 为准。
 
+## 2026-10-26：元件评估 MVP（模板逐框比对）
+
+### 本次完成
+
+- 新增 `RegionEvaluator`（`backend/vision/region_evaluator.py`）：
+  - 灰度 SSIM 自实现，不引入 scikit-image；
+  - `cv2.matchTemplate(TM_CCOEFF_NORMED)` 在小窗口内找最佳位移；
+  - 输出 `pass` / `shifted` / `changed` / `unknown`，带分数、位移与像素框；
+  - 框太小或参考区纹理太少时判 `unknown`，不硬判通过。
+- 新增 `EvaluationService`：只评估 `confirmed` 标注，且要求
+  `annotation.image_id == template.rectified_image_id`；坐标系不符的只计入 `skipped`。
+- 报告 `evaluation` 从固定 `not_available` 变为四态：
+  `available` / `no_annotations` / `not_available` / `error`；
+  输出 `summary` 与逐项 `items`，**不出总分**。
+- 新增配置：`PCB_REGION_EVAL_ENABLED`、`PCB_REGION_PASS_SCORE`（默认 0.85）、
+  `PCB_REGION_SHIFT_PX`（默认 3）、`PCB_REGION_MIN_SIZE_PX`（默认 8）。
+- 测试：6 个纯函数用例 + 3 个端到端用例（正常板、涂改区域、标注坐标系不符）。
+  合成场景实测：正常板 `score=0.9251, offset=0px`；涂改区域 `score=0.1964`。
+- 全量测试：`207 passed`，47.57s。
+
+### 已知边界
+
+- 阈值只在合成场景验证过，真实板需要用同板样本标定。
+- 不识别元件类型、不做位号识别、不计算总分。
+- 标注必须落在模板矫正图坐标系；标在标准原图上的标注当前不评估。
+
 ## 2026-10-26：阶段 D（第一项）三种检测输入与报告同构
 
 ### 本次完成

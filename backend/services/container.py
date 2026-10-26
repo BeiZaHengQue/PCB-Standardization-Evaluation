@@ -104,8 +104,12 @@ class Container:
             enabled=settings.region_eval_enabled,
             options=RegionEvalOptions(
                 pass_score=settings.region_pass_score,
+                category_pass_scores=dict(
+                    settings.region_category_pass_scores
+                ),
                 shift_px=settings.region_shift_px,
                 min_region_px=settings.region_min_size_px,
+                outside_dark_ratio=settings.region_outside_dark_ratio,
             ),
         )
         processing_pipeline = ProcessingPipeline(

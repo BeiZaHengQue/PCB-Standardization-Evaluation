@@ -5,15 +5,22 @@
 - 先在小窗口内做归一化互相关，找最佳位移；
 - 再在最佳位移处算灰度 SSIM，作为外观相似度；
 - 外观够像且位移小 → ``pass``；外观像但位移大 → ``shifted``；
-  外观对不上 → ``changed``；框太小或纹理太少 → ``unknown``。
+  外观对不上 → ``changed``；框太小、纹理太少或落在板外 → ``unknown``。
 
-阈值只经过合成场景验证，真实阈值需要用同板样本调；未知一律 ``unknown``，
-不把“看不清”写成“通过”。
+阈值分两档：默认 ``pass_score`` 与按元件类别覆盖的 ``category_pass_scores``。
+真实同板样本显示焊点高光与金属件反光会把 SSIM 压到 0.8 以下；而把参考框和
+别的位置（相当于元件缺失/错件）比对时 SSIM 最高只有 0.69，因此按类别放宽
+仍保留大变化的检出。``shift_px`` 按全局重投影误差（实测 1~1.5px）与局部
+形变余量取 5px。板外区域（矫正图黑边）不参与结论，一律 ``unknown``。
+
+阈值来自两块真实板的同板重拍（138 个框、无已知缺陷），只能算初步标定：
+真实缺陷样本与更多板型仍需补测；未知一律 ``unknown``，不把“看不清”写成“通过”。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 import cv2
@@ -29,18 +36,28 @@ STATUS_UNKNOWN = "unknown"
 class RegionEvalOptions:
     """阈值与搜索范围。
 
-    ``pass_score`` 是灰度 SSIM 门槛；``shift_px`` 是允许的位移。
+    ``pass_score`` 是灰度 SSIM 门槛；``category_pass_scores`` 按
+    ``component_name`` 覆盖默认门槛（未命中的类别用 ``pass_score``）。
+    ``shift_px`` 是允许的位移。
+
     搜索窗口按框尺寸的 ``search_padding_ratio`` 外扩，并夹在
     ``search_min_px`` / ``search_max_px`` 之间，避免大框搜到远处同名结构。
+
+    参考图里近黑像素（``< dark_pixel_level``）占比达到
+    ``outside_dark_ratio`` 时判为板外区域：矫正图的黑边没有可比对的板面，
+    不参与通过/不通过结论。
     """
 
     pass_score: float = 0.85
-    shift_px: float = 3.0
+    category_pass_scores: Mapping[str, float] = field(default_factory=dict)
+    shift_px: float = 5.0
     min_region_px: int = 8
     min_detail_std: float = 6.0
     search_padding_ratio: float = 0.15
     search_min_px: int = 6
     search_max_px: int = 24
+    dark_pixel_level: int = 25
+    outside_dark_ratio: float = 0.3
 
 
 @dataclass(slots=True)
@@ -102,6 +119,11 @@ def _evaluate_one(
         )
 
     reference_patch = reference[y0:y1, x0:x1]
+    dark_ratio = float(
+        (reference_patch < options.dark_pixel_level).mean()
+    )
+    if dark_ratio >= options.outside_dark_ratio:
+        return _unknown(annotation_id, bbox_px, None, "region_outside_board")
     if float(reference_patch.std()) < options.min_detail_std:
         return _unknown(
             annotation_id, bbox_px, None, "reference_region_has_low_detail"
@@ -140,7 +162,11 @@ def _evaluate_one(
 
     score = _ssim(reference_patch, moving_patch)
     offset = float(np.hypot(offset_x, offset_y))
-    if score >= options.pass_score:
+    category = str(record.get("component_name") or "")
+    pass_score = float(
+        options.category_pass_scores.get(category, options.pass_score)
+    )
+    if score >= pass_score:
         if offset > options.shift_px:
             return RegionEvaluation(
                 annotation_id=annotation_id,

@@ -71,11 +71,22 @@ class Settings:
     detector_imgsz: int = 1920
     detector_conf: float = 0.25
     # 元件评估（模板逐框比对）MVP：只输出状态与分数，不出总分。
-    # 阈值只在合成场景验证过，真实板需要按同板样本调；关闭后退回 not_available。
+    # 金属/反光类别按同板重拍的 10% 分位向下取整（SolderJoint 0.72、
+    # ComponentBody 0.82、Lead 0.83），其余保持 0.85；真实缺陷样本与更多
+    # 板型仍需补测，默认值只保证“元件缺失/错件”这类大变化能检出。
     region_eval_enabled: bool = True
     region_pass_score: float = 0.85
-    region_shift_px: float = 3.0
+    # 按 component_name 覆盖 pass_score，未命中的类别用 region_pass_score。
+    region_category_pass_scores: tuple[tuple[str, float], ...] = (
+        ("SolderJoint", 0.72),
+        ("ComponentBody", 0.82),
+        ("Lead", 0.83),
+    )
+    region_shift_px: float = 5.0
     region_min_size_px: int = 8
+    # 参考框内近黑像素占比达到该比例即判为板外黑边，不参与结论。
+    # 实测板内框 0~0.03，板边/四角框 0.49~0.77，取 0.3 留出余量。
+    region_outside_dark_ratio: float = 0.3
 
     @property
     def kits_dir(self) -> Path:
@@ -139,8 +150,11 @@ def load_settings(
     - PCB_DETECTOR_CONF：检测置信度阈值（默认 0.25）
     - PCB_REGION_EVAL_ENABLED：是否启用模板逐框元件评估（默认 true）
     - PCB_REGION_PASS_SCORE：SSIM 通过门槛（默认 0.85）
-    - PCB_REGION_SHIFT_PX：允许位移像素（默认 3）
+    - PCB_REGION_CATEGORY_PASS_SCORES：按类别覆盖门槛，格式
+      ``SolderJoint=0.72,ComponentBody=0.82``；空字符串表示不覆盖
+    - PCB_REGION_SHIFT_PX：允许位移像素（默认 5；全局重投影误差实测 1~1.5px）
     - PCB_REGION_MIN_SIZE_PX：可评估框的最小边长（默认 8）
+    - PCB_REGION_OUTSIDE_DARK_RATIO：参考框近黑像素占比达到该值判板外（默认 0.3）
     """
 
     resolved_data_dir = data_dir or Path(
@@ -166,8 +180,19 @@ def load_settings(
         detector_conf=_env_float("PCB_DETECTOR_CONF", 0.25),
         region_eval_enabled=_env_bool("PCB_REGION_EVAL_ENABLED", True),
         region_pass_score=_env_float("PCB_REGION_PASS_SCORE", 0.85),
-        region_shift_px=_env_float("PCB_REGION_SHIFT_PX", 3.0),
+        region_category_pass_scores=_env_category_scores(
+            "PCB_REGION_CATEGORY_PASS_SCORES",
+            (
+                ("SolderJoint", 0.72),
+                ("ComponentBody", 0.82),
+                ("Lead", 0.83),
+            ),
+        ),
+        region_shift_px=_env_float("PCB_REGION_SHIFT_PX", 5.0),
         region_min_size_px=_env_int("PCB_REGION_MIN_SIZE_PX", 8),
+        region_outside_dark_ratio=_env_float(
+            "PCB_REGION_OUTSIDE_DARK_RATIO", 0.3
+        ),
     )
 
 
@@ -194,6 +219,27 @@ def _env_float(name: str, default: float) -> float:
     except ValueError:
         return default
     return parsed if parsed >= 0 else default
+
+
+def _env_category_scores(
+    name: str, default: tuple[tuple[str, float], ...]
+) -> tuple[tuple[str, float], ...]:
+    """解析 ``类别=分数,类别=分数``；未设置用默认，设为空字符串则清空覆盖。"""
+
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    scores: list[tuple[str, float]] = []
+    for part in value.split(","):
+        category, _, raw_score = part.partition("=")
+        category = category.strip()
+        try:
+            score = float(raw_score)
+        except ValueError:
+            continue
+        if category and 0.0 < score <= 1.0:
+            scores.append((category, score))
+    return tuple(scores)
 
 
 def _env_bool(name: str, default: bool) -> bool:

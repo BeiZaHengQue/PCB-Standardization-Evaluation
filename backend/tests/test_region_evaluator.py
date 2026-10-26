@@ -9,6 +9,7 @@ from backend.vision.region_evaluator import (
     STATUS_PASS,
     STATUS_SHIFTED,
     STATUS_UNKNOWN,
+    RegionEvalOptions,
     evaluate_regions,
 )
 
@@ -16,9 +17,14 @@ BBOX = {"x": 0.3, "y": 0.3, "width": 0.2, "height": 0.2}
 
 
 def _annotation(
-    bbox: dict | None = None, annotation_id: str = "annotation-1"
+    bbox: dict | None = None,
+    annotation_id: str = "annotation-1",
+    component_name: str | None = None,
 ) -> dict:
-    return {"id": annotation_id, "bbox_norm": bbox or BBOX}
+    record = {"id": annotation_id, "bbox_norm": bbox or BBOX}
+    if component_name is not None:
+        record["component_name"] = component_name
+    return record
 
 
 def test_identical_region_passes() -> None:
@@ -82,6 +88,47 @@ def test_tiny_region_is_unknown() -> None:
 
     assert result.status == STATUS_UNKNOWN
     assert result.reason == "region_too_small"
+
+
+def test_region_outside_board_is_unknown() -> None:
+    image = make_pcb_canvas(320, 240)
+    height, width = image.shape[:2]
+    y0 = int(BBOX["y"] * height)
+    y1 = int((BBOX["y"] + BBOX["height"]) * height)
+    x0 = int(BBOX["x"] * width)
+    x1 = int((BBOX["x"] + BBOX["width"]) * width)
+    image[y0:y1, x0:x1] = 0
+
+    [result] = evaluate_regions(image, image.copy(), [_annotation()])
+
+    assert result.status == STATUS_UNKNOWN
+    assert result.reason == "region_outside_board"
+
+
+def test_category_pass_score_relaxes_solder_joint() -> None:
+    image = make_pcb_canvas(320, 240)
+    blurred = cv2.GaussianBlur(image, (3, 3), 0)
+    options = RegionEvalOptions(
+        pass_score=0.85, category_pass_scores={"SolderJoint": 0.72}
+    )
+
+    [solder_joint] = evaluate_regions(
+        image,
+        blurred,
+        [_annotation(component_name="SolderJoint")],
+        options,
+    )
+    assert solder_joint.status == STATUS_PASS
+    assert solder_joint.score is not None
+    assert 0.72 <= solder_joint.score < 0.85
+
+    # 未配置的类别（以及没有 component_name 的标注）仍用默认门槛。
+    [other] = evaluate_regions(
+        image, blurred, [_annotation(component_name="Resistor")], options
+    )
+    assert other.status == STATUS_CHANGED
+    [unnamed] = evaluate_regions(image, blurred, [_annotation()], options)
+    assert unnamed.status == STATUS_CHANGED
 
 
 def test_moving_image_is_resized_to_reference() -> None:

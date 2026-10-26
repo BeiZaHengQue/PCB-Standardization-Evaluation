@@ -914,14 +914,20 @@ GET /api/v1/detection-jobs/{job_id}/report
   - `status=not_available`：评估关闭（`reason=region_evaluation_disabled`）或模板无矫正图；
   - `status=error`：评估过程异常，任务本身仍成功，但本次不出结论；
   - 逐项 `status`：`pass`（外观相似且位移在阈值内）、`shifted`（外观相似但位移超限）、
-    `changed`（外观对不上）、`unknown`（框太小或纹理太少，不硬判）；
+    `changed`（外观对不上）、`unknown`（框太小、纹理太少或落在板外黑边，不硬判）；
+    板外项的 `reason=region_outside_board`，`score`/`offset_px` 为 `null`。
   - 只评估 `annotation.image_id` 等于 `standard_template.rectified_image_id` 的 `confirmed` 标注；
   - 只输出逐项状态与分数，**不计算总分**；前端不能把检测成功当成装配合格。
   - 证据图：`overlay_image_url` 为总览图（模板矫正图上按状态着色画框）；
     逐项 `evidence_image_url` 仅非 `pass` 项生成（参考/待测 patch 左右并排），
     `pass` 项与不可评估时为 `null`；图保存失败时也为 `null`，不影响任务成功。
-  - 阈值可用 `PCB_REGION_EVAL_ENABLED`、`PCB_REGION_PASS_SCORE`、`PCB_REGION_SHIFT_PX`、
-    `PCB_REGION_MIN_SIZE_PX` 调整；当前默认值只经过合成场景验证。
+  - 阈值可用 `PCB_REGION_EVAL_ENABLED`、`PCB_REGION_PASS_SCORE`（默认 0.85）、
+    `PCB_REGION_CATEGORY_PASS_SCORES`（默认
+    `SolderJoint=0.72,ComponentBody=0.82,Lead=0.83`，按 `component_name` 覆盖）、
+    `PCB_REGION_SHIFT_PX`（默认 5）、`PCB_REGION_MIN_SIZE_PX`（默认 8）、
+    `PCB_REGION_OUTSIDE_DARK_RATIO`（默认 0.3）调整。默认值来自两块真实板的
+    同板重拍初步标定，只保证“元件缺失/错件”这类大变化可检出；没有真实缺陷
+    样本，不能当作漏检率验收依据。
 
 失败时 `error`：
 

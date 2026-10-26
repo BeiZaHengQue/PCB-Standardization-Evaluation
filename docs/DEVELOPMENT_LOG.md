@@ -3,6 +3,30 @@
 > 本文件按时间倒序记录。每条记录反映当时状态；当前测试数字、已实现模块和未实现清单
 > 以顶部最新记录、README、TODO 和 API_CONTRACT 为准。
 
+## 2026-10-26：简易前端改版（套件命名 / 摄像头拍照拼接 / 图片竖排）
+
+按北子的要求重写 `frontend/mvp/index.html`：
+
+- **套件**：必须人工输入名字才能创建；页面只显示名字，不显示 `id`；
+  日志里写 `id` 与保存路径 `data/kits/{kit_id}/kit.json`。
+- **两条输入路径**（标准板、待测板各一套）：
+  - 本地选文件上传；
+  - 打开摄像头（`device_index=1`）→ 预览（`/camera/sessions/{id}/preview` 轮询）
+    → 拍多张（`captures`）→ 拼接（`stitching-jobs`，标准板带
+    `set_as_standard=true`）→ 关闭会话。
+- **图片竖行排列**：拼接图 → 提取矫正图 → 标注框图（标准板）/ 评估总览（待测板）。
+  标注框在前端 canvas 上按 `bbox_norm` 画，`candidate` 橙色、`confirmed` 绿色，
+  不额外落盘。
+- 两条路径在“得到图片 id”之后复用同一段流程：标准板走
+  `processing-jobs → standard-template → annotations/auto`；待测板走
+  `detection-jobs → report`。
+- 日志增加拼接图 URL、评估报告 URL、拍照的 `capture_id` 与图片路径，便于排查。
+
+验证：本地文件路径按同一调用序列冒烟通过（91 框、确认 91、
+`evaluation=available` 37/0/30/24）；页面脚本 `node --check` 通过；
+`GET /` 返回新版页面。摄像头链路只按现有接口顺序接线，未在真实摄像头上验证
+（硬件由北子操作）。
+
 ## 2026-10-26：简易前端（一次性验证版）与全流程闭环
 
 北子要求 1.5 小时内把“按钮点得通”的闭环做出来，布局不讲究。

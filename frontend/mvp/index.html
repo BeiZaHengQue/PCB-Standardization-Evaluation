@@ -2,48 +2,70 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>PCB 评估全流程（简易版）</title>
+<title>PCB 评估全流程</title>
 <style>
   body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 16px; color: #222; }
   h1 { font-size: 18px; }
-  fieldset { margin: 12px 0; padding: 10px 12px; border: 1px solid #ccc; }
+  fieldset { margin: 12px 0; padding: 10px 12px; border: 1px solid #ccc; max-width: 980px; }
   legend { font-weight: 600; padding: 0 6px; }
-  button { margin-right: 6px; padding: 3px 10px; }
+  button { margin: 2px 6px 2px 0; padding: 3px 10px; }
   input[type=file] { margin-right: 6px; }
-  table { border-collapse: collapse; font-size: 13px; }
+  input[type=text] { padding: 3px 6px; width: 220px; }
+  table { border-collapse: collapse; font-size: 13px; margin-top: 8px; }
   td, th { border: 1px solid #ddd; padding: 2px 6px; text-align: left; }
   #log { font-family: Consolas, monospace; font-size: 12px; background: #f6f6f6;
-         padding: 8px; height: 180px; overflow: auto; white-space: pre-wrap; }
+         padding: 8px; height: 200px; overflow: auto; white-space: pre-wrap; }
   .pass { color: #1a7f37; } .changed { color: #b42318; font-weight: 600; }
   .unknown { color: #888; } .shifted { color: #b54708; }
   .muted { color: #666; font-size: 12px; }
+  .shots { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+  .shots figure { margin: 0; }
+  .shots img, .shots canvas { display: block; max-width: 100%; border: 1px solid #ddd; }
+  .shots figcaption { font-size: 12px; color: #555; margin-bottom: 4px; }
 </style>
 </head>
 <body>
-<h1>PCB 评估全流程（简易版，一次性验证用）</h1>
-<p class="muted">后端状态：<span id="health">检测中…</span></p>
+<h1>PCB 评估全流程</h1>
+<p class="muted">后端：<span id="health">检测中…</span></p>
 
 <fieldset>
   <legend>1. 套件</legend>
+  <input type="text" id="kit-name" placeholder="输入套件名字，例如：TJ-56-310 红板" />
   <button id="btn-kit">创建套件</button>
-  <span>kit_id：<code id="kit">（未创建）</code></span>
+  <div>当前套件：<b id="kit-view">（未创建）</b></div>
 </fieldset>
 
 <fieldset>
   <legend>2. 标准板</legend>
   <input type="file" id="standard-file" accept="image/*" />
-  <button id="btn-standard">上传标准图并建立模板</button>
-  <div id="standard-info" class="muted"></div>
-  <button id="btn-confirm" disabled>全部确认标注</button>
-  <span id="annotation-info" class="muted"></span>
+  <button id="btn-standard-file">用本地图片建立模板</button>
+  <button id="btn-standard-camera">打开摄像头（设备 1）</button>
+  <button id="btn-standard-shot" disabled>拍一张</button>
+  <button id="btn-standard-stitch" disabled>拼接并建立模板</button>
+  <button id="btn-standard-close" disabled>关闭摄像头</button>
+  <span class="muted" id="standard-camera-info"></span>
+  <div id="standard-preview"></div>
+  <div class="shots" id="standard-shots"></div>
+  <div class="muted" id="standard-info"></div>
+  <div style="margin-top:8px">
+    <button id="btn-confirm" disabled>全部确认标注</button>
+    <span class="muted" id="annotation-info"></span>
+  </div>
   <div id="annotations"></div>
 </fieldset>
 
 <fieldset>
   <legend>3. 待测板</legend>
   <input type="file" id="moving-file" accept="image/*" />
-  <button id="btn-detect">上传待测图并检测</button>
-  <div id="detection-info" class="muted"></div>
+  <button id="btn-moving-file">用本地图片检测</button>
+  <button id="btn-moving-camera">打开摄像头（设备 1）</button>
+  <button id="btn-moving-shot" disabled>拍一张</button>
+  <button id="btn-moving-stitch" disabled>拼接并检测</button>
+  <button id="btn-moving-close" disabled>关闭摄像头</button>
+  <span class="muted" id="moving-camera-info"></span>
+  <div id="moving-preview"></div>
+  <div class="shots" id="moving-shots"></div>
+  <div class="muted" id="detection-info"></div>
   <div id="evaluation"></div>
 </fieldset>
 
@@ -53,13 +75,20 @@
 </fieldset>
 
 <script>
-const state = { kitId: null, template: null, annotations: [] };
+const CAMERA_INDEX = 1;
+const state = {
+  kitId: null,
+  kitName: null,
+  annotations: [],
+  lastRectifiedUrl: null,
+  camera: { sessionId: null, target: null, captures: [], timer: null },
+};
 
 const $ = (id) => document.getElementById(id);
+
 function log(message) {
-  const line = `[${new Date().toLocaleTimeString()}] ${message}\n`;
   const box = $("log");
-  box.textContent += line;
+  box.textContent += `[${new Date().toLocaleTimeString()}] ${message}\n`;
   box.scrollTop = box.scrollHeight;
 }
 
@@ -84,7 +113,7 @@ function postJson(path, body) {
 }
 
 async function waitJob(path, jobId, label) {
-  const deadline = Date.now() + 600000;
+  const deadline = Date.now() + 900000;
   for (;;) {
     const job = await api(`${path}/${jobId}`);
     if (job.status === "succeeded") return job;
@@ -101,77 +130,151 @@ function requireKit() {
   return state.kitId;
 }
 
+/* ---------- 图片竖排展示 ---------- */
+
+function showImage(containerId, key, url, caption) {
+  const box = $(containerId);
+  let figure = box.querySelector(`figure[data-key="${key}"]`);
+  if (!figure) {
+    figure = document.createElement("figure");
+    figure.dataset.key = key;
+    const cap = document.createElement("figcaption");
+    cap.textContent = caption;
+    const img = document.createElement("img");
+    figure.append(cap, img);
+    box.appendChild(figure);
+  }
+  figure.querySelector("figcaption").textContent = caption;
+  const img = figure.querySelector("img");
+  img.src = url;
+}
+
+function showObjectUrl(containerId, key, file, caption) {
+  const box = $(containerId);
+  let figure = box.querySelector(`figure[data-key="${key}"]`);
+  if (!figure) {
+    figure = document.createElement("figure");
+    figure.dataset.key = key;
+    const cap = document.createElement("figcaption");
+    cap.textContent = caption;
+    const img = document.createElement("img");
+    figure.append(cap, img);
+    box.appendChild(figure);
+  }
+  const img = figure.querySelector("img");
+  if (img.dataset.objectUrl) URL.revokeObjectURL(img.dataset.objectUrl);
+  const url = URL.createObjectURL(file);
+  img.dataset.objectUrl = url;
+  img.src = url;
+  figure.querySelector("figcaption").textContent = caption;
+}
+
+async function showAnnotated(containerId, key, url, annotations, caption) {
+  if (!url) return;
+  const box = $(containerId);
+  let figure = box.querySelector(`figure[data-key="${key}"]`);
+  if (!figure) {
+    figure = document.createElement("figure");
+    figure.dataset.key = key;
+    const cap = document.createElement("figcaption");
+    cap.textContent = caption;
+    const canvas = document.createElement("canvas");
+    figure.append(cap, canvas);
+    box.appendChild(figure);
+  }
+  figure.querySelector("figcaption").textContent =
+    `${caption}（${annotations.length} 个框）`;
+  const canvas = figure.querySelector("canvas");
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(image, 0, 0);
+  const lineWidth = Math.max(2, Math.round(canvas.width / 700));
+  ctx.lineWidth = lineWidth;
+  ctx.font = `${Math.max(12, Math.round(canvas.width / 70))}px sans-serif`;
+  ctx.textBaseline = "bottom";
+  for (const item of annotations) {
+    const { x, y, width, height } = item.bbox_norm;
+    const px = x * canvas.width;
+    const py = y * canvas.height;
+    const pw = width * canvas.width;
+    const ph = height * canvas.height;
+    ctx.strokeStyle = item.status === "confirmed" ? "#00c853" : "#ff9800";
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.strokeRect(px, py, pw, ph);
+    ctx.fillText(item.component_name || "", px, Math.max(11, py - 2));
+  }
+}
+
+/* ---------- 套件 ---------- */
+
 $("btn-kit").onclick = async () => {
   try {
-    const kit = await postJson("/api/v1/kits", { name: `简易前端 ${new Date().toLocaleString()}` });
+    const name = $("kit-name").value.trim();
+    if (!name) throw new Error("请先输入套件名字");
+    const kit = await postJson("/api/v1/kits", { name });
     state.kitId = kit.id;
-    state.template = null;
+    state.kitName = kit.name;
     state.annotations = [];
-    $("kit").textContent = kit.id;
+    $("kit-view").textContent = kit.name;
     $("btn-confirm").disabled = true;
     $("annotations").innerHTML = "";
+    $("standard-shots").innerHTML = "";
+    $("moving-shots").innerHTML = "";
     $("evaluation").innerHTML = "";
     $("standard-info").textContent = "";
     $("detection-info").textContent = "";
-    log(`套件已创建 ${kit.id}`);
+    log(`套件已创建 name=${kit.name} id=${kit.id}`);
+    log(`套件配置保存路径：data/kits/${kit.id}/kit.json`);
   } catch (error) { log(`创建套件失败：${error.message}`); }
 };
 
-$("btn-standard").onclick = async () => {
+/* ---------- 标准板：两条输入路径 ---------- */
+
+$("btn-standard-file").onclick = async () => {
   try {
     const kitId = requireKit();
     const file = $("standard-file").files[0];
     if (!file) throw new Error("请选择标准图");
-    $("standard-info").innerHTML = "";
-    $("annotations").innerHTML = "";
-
+    showObjectUrl("standard-shots", "stitched", file, "原图");
     const form = new FormData();
     form.append("file", file);
     form.append("auto_annotate", "false");
-    log(`上传标准图 ${file.name} …`);
     const uploaded = await api(`/api/v1/kits/${kitId}/standard-image`, { method: "POST", body: form });
-    log(`标准图已保存 image_id=${uploaded.image.id}`);
-
-    const created = await postJson(`/api/v1/kits/${kitId}/processing-jobs`, { image_id: uploaded.image.id });
-    const job = await waitJob("/api/v1/processing-jobs", created.job_id, "板面处理");
-    const prepared = job.result;
-    $("standard-info").textContent =
-      `矫正图 ${prepared.width}x${prepared.height}，板面质量通过=${!!(prepared.board && prepared.board.quality && prepared.board.quality.passed)}`;
-    log(`板面处理完成 ${prepared.width}x${prepared.height}`);
-
-    const frozen = await postJson(`/api/v1/kits/${kitId}/standard-template`, { preparation_id: prepared.preparation_id });
-    state.template = frozen.template;
-    log(`模板已冻结 v${frozen.template.version}`);
-    preview(prepared.rectified_image_url, "standard-info");
-
-    log("自动标注中…");
-    const autoJob = await postJson(`/api/v1/kits/${kitId}/annotations/auto`, {});
-    const auto = await waitJob("/api/v1/jobs", autoJob.job_id, "自动标注");
-    log(`自动标注完成 created=${auto.result.created} kept=${auto.result.kept} replaced=${auto.result.replaced}`);
-    await loadAnnotations(auto.result.image_id);
+    log(`标准图已上传 ${file.name} image_id=${uploaded.image.id}`);
+    await buildStandardTemplate(uploaded.image.id);
   } catch (error) { log(`标准板流程失败：${error.message}`); }
 };
 
-function imageUrl(url) {
-  if (!url) return null;
-  return url.startsWith("/") ? url : `/${url}`;
-}
-
-function preview(url, targetId) {
-  const box = $(targetId);
-  const img = document.createElement("img");
-  img.src = imageUrl(url);
-  img.style.maxWidth = "100%";
-  img.style.marginTop = "8px";
-  img.style.display = "block";
-  box.appendChild(img);
-}
-
-async function loadAnnotations(imageId) {
+async function buildStandardTemplate(imageId) {
   const kitId = requireKit();
-  const envelope = await fetch(
-    `/api/v1/kits/${kitId}/annotations?image_id=${imageId}&limit=500`
-  ).then((response) => response.json());
+  const created = await postJson(`/api/v1/kits/${kitId}/processing-jobs`, { image_id: imageId });
+  const job = await waitJob("/api/v1/processing-jobs", created.job_id, "板面处理");
+  const prepared = job.result;
+  $("standard-info").textContent =
+    `矫正图 ${prepared.width}x${prepared.height}，板面质量通过=` +
+    `${!!(prepared.board && prepared.board.quality && prepared.board.quality.passed)}`;
+  state.lastRectifiedUrl = prepared.rectified_image_url;
+  showImage("standard-shots", "rectified", prepared.rectified_image_url, "提取矫正图");
+  log(`板面处理完成 ${prepared.width}x${prepared.height}，矫正图 ${prepared.rectified_image_url}`);
+
+  const frozen = await postJson(`/api/v1/kits/${kitId}/standard-template`, { preparation_id: prepared.preparation_id });
+  log(`模板已冻结 version=${frozen.template.version}`);
+
+  log("自动标注中…");
+  const autoJob = await postJson(`/api/v1/kits/${kitId}/annotations/auto`, {});
+  const auto = await waitJob("/api/v1/jobs", autoJob.job_id, "自动标注");
+  log(`自动标注完成 created=${auto.result.created} kept=${auto.result.kept} replaced=${auto.result.replaced}`);
+  await loadAnnotations(auto.result.image_id, prepared.rectified_image_url);
+}
+
+async function loadAnnotations(imageId, rectifiedUrl) {
+  const kitId = requireKit();
+  const envelope = await fetch(`/api/v1/kits/${kitId}/annotations?image_id=${imageId}&limit=500`)
+    .then((response) => response.json());
   const items = envelope.data || [];
   state.annotations = items;
   const counts = items.reduce((acc, item) => {
@@ -179,12 +282,14 @@ async function loadAnnotations(imageId) {
     return acc;
   }, {});
   $("annotation-info").textContent = `标注 ${items.length} 条：` +
-    Object.entries(counts).map(([k, v]) => `${k}=${v}`).join(" ");
+    Object.entries(counts).map(([key, value]) => `${key}=${value}`).join(" ");
   $("btn-confirm").disabled = items.length === 0;
   const rows = items.slice(0, 200).map((item) =>
-    `<tr><td>${item.component_name}</td><td>${item.status}</td>` +
-    `<td>${item.confidence ?? ""}</td></tr>`).join("");
-  $("annotations").innerHTML = `<table><tr><th>类别</th><th>状态</th><th>置信度</th></tr>${rows}</table>`;
+    `<tr><td>${item.component_name}</td><td>${item.status}</td><td>${item.confidence ?? ""}</td></tr>`
+  ).join("");
+  $("annotations").innerHTML =
+    `<table><tr><th>类别</th><th>状态</th><th>置信度</th></tr>${rows}</table>`;
+  await showAnnotated("standard-shots", "annotated", rectifiedUrl, items, "标注框");
 }
 
 $("btn-confirm").onclick = async () => {
@@ -192,34 +297,50 @@ $("btn-confirm").onclick = async () => {
     const kitId = requireKit();
     const ids = state.annotations.map((item) => item.id);
     if (!ids.length) throw new Error("没有可确认的标注");
-    const result = await postJson(`/api/v1/kits/${kitId}/annotations/bulk-review`, { annotation_ids: ids, action: "confirm" });
+    const result = await postJson(`/api/v1/kits/${kitId}/annotations/bulk-review`, {
+      annotation_ids: ids,
+      action: "confirm",
+    });
     log(`已确认 ${result.updated} 条标注`);
-    await loadAnnotations(state.annotations[0].image_id);
+    await loadAnnotations(state.annotations[0].image_id, state.lastRectifiedUrl);
   } catch (error) { log(`确认标注失败：${error.message}`); }
 };
 
-$("btn-detect").onclick = async () => {
+/* ---------- 待测板：两条输入路径 ---------- */
+
+$("btn-moving-file").onclick = async () => {
   try {
     const kitId = requireKit();
     const file = $("moving-file").files[0];
     if (!file) throw new Error("请选择待测图");
+    showObjectUrl("moving-shots", "stitched", file, "原图");
     const form = new FormData();
     form.append("file", file);
-    log(`上传待测图 ${file.name} …`);
     const uploaded = await api(`/api/v1/kits/${kitId}/images`, { method: "POST", body: form });
-    const created = await postJson(`/api/v1/kits/${kitId}/detection-jobs`, { image_id: uploaded.image.id });
-    log(`检测中 job=${created.job_id} …`);
-    const job = await waitJob("/api/v1/detection-jobs", created.job_id, "检测");
-    const report = (await api(`/api/v1/detection-jobs/${created.job_id}/report`)) || {};
-    const evaluation = (report.report ? report.report.evaluation : report.evaluation) || job.result.evaluation || {};
-    const summary = evaluation.summary || {};
-    $("detection-info").textContent =
-      `检测完成 ${job.result.width}x${job.result.height}，评估状态=${evaluation.status}`;
-    renderEvaluation(evaluation, summary);
-    log(`评估 ${evaluation.status} total=${summary.total ?? 0} pass=${summary.pass ?? 0} ` +
-        `shifted=${summary.shifted ?? 0} changed=${summary.changed ?? 0} unknown=${summary.unknown ?? 0}`);
-  } catch (error) { log(`检测失败：${error.message}`); }
+    log(`待测图已上传 ${file.name} image_id=${uploaded.image.id}`);
+    await runDetection(uploaded.image.id);
+  } catch (error) { log(`待测板流程失败：${error.message}`); }
 };
+
+async function runDetection(imageId) {
+  const kitId = requireKit();
+  const created = await postJson(`/api/v1/kits/${kitId}/detection-jobs`, { image_id: imageId });
+  log(`检测中 job=${created.job_id}`);
+  const job = await waitJob("/api/v1/detection-jobs", created.job_id, "检测");
+  const detected = job.result;
+  if (detected.rectified_image_url) {
+    showImage("moving-shots", "rectified", detected.rectified_image_url, "提取矫正图");
+  }
+  const payload = await api(`/api/v1/detection-jobs/${created.job_id}/report`);
+  const evaluation = ((payload && payload.report) || payload || {}).evaluation || detected.evaluation || {};
+  const summary = evaluation.summary || {};
+  $("detection-info").textContent =
+    `检测完成 ${detected.width}x${detected.height}，评估状态=${evaluation.status}`;
+  renderEvaluation(evaluation, summary);
+  log(`评估 ${evaluation.status} total=${summary.total ?? 0} pass=${summary.pass ?? 0} ` +
+      `shifted=${summary.shifted ?? 0} changed=${summary.changed ?? 0} unknown=${summary.unknown ?? 0}`);
+  log(`检测报告：/api/v1/detection-jobs/${created.job_id}/report`);
+}
 
 function renderEvaluation(evaluation, summary) {
   const box = $("evaluation");
@@ -229,23 +350,134 @@ function renderEvaluation(evaluation, summary) {
     return;
   }
   const head = document.createElement("div");
-  head.textContent = `总计 ${summary.total ?? 0}：pass ${summary.pass ?? 0} / shifted ${summary.shifted ?? 0} / ` +
-    `changed ${summary.changed ?? 0} / unknown ${summary.unknown ?? 0}`;
+  head.textContent = `总计 ${summary.total ?? 0}：pass ${summary.pass ?? 0} / ` +
+    `shifted ${summary.shifted ?? 0} / changed ${summary.changed ?? 0} / unknown ${summary.unknown ?? 0}`;
   box.appendChild(head);
-  if (evaluation.overlay_image_url) preview(evaluation.overlay_image_url, "evaluation");
-  const items = evaluation.items || [];
-  const rows = items.filter((item) => item.status !== "pass").map((item) =>
+  if (evaluation.overlay_image_url) {
+    showImage("moving-shots", "overlay", evaluation.overlay_image_url, "评估总览");
+  }
+  const rows = (evaluation.items || []).filter((item) => item.status !== "pass").map((item) =>
     `<tr><td class="${item.status}">${item.status}</td><td>${item.component_name || ""}</td>` +
     `<td>${item.score ?? ""}</td><td>${item.offset_px ?? ""}</td><td>${item.reason || ""}</td>` +
     `<td>${item.evidence_image_url ? `<a href="${item.evidence_image_url}" target="_blank">证据图</a>` : ""}</td></tr>`
   ).join("");
   const table = document.createElement("table");
-  table.innerHTML = `<tr><th>状态</th><th>类别</th><th>分数</th><th>偏移px</th><th>原因</th><th>证据</th></tr>${rows}`;
+  table.innerHTML =
+    `<tr><th>状态</th><th>类别</th><th>分数</th><th>偏移px</th><th>原因</th><th>证据</th></tr>${rows}`;
   box.appendChild(table);
 }
 
+/* ---------- 摄像头（设备 1）：拍照 → 拼接 ---------- */
+
+function cameraUi(target) {
+  const prefix = target === "standard" ? "standard" : "moving";
+  return {
+    open: $(`btn-${prefix}-camera`),
+    shot: $(`btn-${prefix}-shot`),
+    stitch: $(`btn-${prefix}-stitch`),
+    close: $(`btn-${prefix}-close`),
+    info: $(`${prefix}-camera-info`),
+  };
+}
+
+function setCameraButtons() {
+  const active = state.camera.sessionId !== null;
+  for (const target of ["standard", "moving"]) {
+    const ui = cameraUi(target);
+    const mine = active && state.camera.target === target;
+    ui.shot.disabled = !mine;
+    ui.stitch.disabled = !mine || state.camera.captures.length === 0;
+    ui.close.disabled = !mine;
+    ui.open.disabled = active;
+  }
+}
+
+async function openCamera(target) {
+  if (state.camera.sessionId) await closeCamera();
+  const session = await postJson("/api/v1/camera/sessions", { device_index: CAMERA_INDEX });
+  state.camera = { sessionId: session.session_id, target, captures: [], timer: null };
+  const ui = cameraUi(target);
+  const previewBox = $(`${target === "standard" ? "standard" : "moving"}-preview`);
+  previewBox.innerHTML = "";
+  const preview = document.createElement("img");
+  preview.id = "camera-preview";
+  preview.style.cssText = "max-width:480px;border:1px solid #ddd;margin-top:6px";
+  previewBox.appendChild(preview);
+  ui.info.textContent =
+    `已打开：${session.actual_width}x${session.actual_height} @${session.read_fps ?? "?"}fps，已拍 0 张`;
+  state.camera.timer = setInterval(() => {
+    if (preview.isConnected) {
+      preview.src = `/api/v1/camera/sessions/${state.camera.sessionId}/preview` +
+        `?width=960&t=${Date.now()}`;
+    }
+  }, 500);
+  log(`摄像头已打开 device_index=${CAMERA_INDEX} session=${session.session_id} ` +
+      `${session.actual_width}x${session.actual_height}`);
+  setCameraButtons();
+}
+
+async function takeShot() {
+  const ui = cameraUi(state.camera.target);
+  const capture = await postJson(`/api/v1/camera/sessions/${state.camera.sessionId}/captures`, {});
+  state.camera.captures.push(capture.capture_id);
+  ui.info.textContent = ui.info.textContent.replace(/，已拍 \d+ 张$/, "") +
+    `，已拍 ${state.camera.captures.length} 张`;
+  log(`拍照 #${capture.sequence} capture_id=${capture.capture_id} ` +
+      `图片=${capture.image.relative_path || capture.image.relative_url || ""}`);
+  setCameraButtons();
+}
+
+async function closeCamera() {
+  if (!state.camera.sessionId) return;
+  clearInterval(state.camera.timer);
+  const sessionId = state.camera.sessionId;
+  state.camera = { sessionId: null, target: null, captures: [], timer: null };
+  try { await api(`/api/v1/camera/sessions/${sessionId}`, { method: "DELETE" }); } catch (error) {
+    log(`关闭摄像头失败：${error.message}`);
+  }
+  for (const target of ["standard", "moving"]) {
+    cameraUi(target).info.textContent = "";
+  }
+  const preview = $("camera-preview");
+  if (preview) preview.remove();
+  log(`摄像头会话已关闭 ${sessionId}`);
+  setCameraButtons();
+}
+
+async function stitchAndContinue(target) {
+  const kitId = requireKit();
+  const created = await postJson(`/api/v1/kits/${kitId}/stitching-jobs`, {
+    capture_ids: state.camera.captures,
+    set_as_standard: target === "standard",
+  });
+  log(`拼接中 job=${created.job_id}（${state.camera.captures.length} 张）`);
+  const job = await waitJob("/api/v1/stitching-jobs", created.job_id, "拼接");
+  const stitched = job.result;
+  const container = target === "standard" ? "standard-shots" : "moving-shots";
+  showImage(container, "stitched", stitched.relative_url, `拼接图 ${stitched.width}x${stitched.height}`);
+  log(`拼接完成 ${stitched.width}x${stitched.height} image_id=${stitched.image_id}`);
+  log(`拼接图路径：${stitched.relative_url}`);
+  await closeCamera();
+  if (target === "standard") {
+    await buildStandardTemplate(stitched.image_id);
+  } else {
+    await runDetection(stitched.image_id);
+  }
+}
+
+$("btn-standard-camera").onclick = () => openCamera("standard").catch((error) => log(`打开摄像头失败：${error.message}`));
+$("btn-moving-camera").onclick = () => openCamera("moving").catch((error) => log(`打开摄像头失败：${error.message}`));
+$("btn-standard-shot").onclick = () => takeShot().catch((error) => log(`拍照失败：${error.message}`));
+$("btn-moving-shot").onclick = () => takeShot().catch((error) => log(`拍照失败：${error.message}`));
+$("btn-standard-stitch").onclick = () => stitchAndContinue("standard").catch((error) => log(`标准板拼接失败：${error.message}`));
+$("btn-moving-stitch").onclick = () => stitchAndContinue("moving").catch((error) => log(`待测板拼接失败：${error.message}`));
+$("btn-standard-close").onclick = () => closeCamera();
+$("btn-moving-close").onclick = () => closeCamera();
+
+setCameraButtons();
+
 fetch("/api/v1/health")
-  .then((r) => r.json())
+  .then((response) => response.json())
   .then((payload) => { $("health").textContent = `ok（${payload.data.app_version}）`; })
   .catch(() => { $("health").textContent = "连接失败"; });
 </script>

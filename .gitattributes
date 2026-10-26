@@ -1,0 +1,12 @@
+# 模型权重走 Git LFS：几十 MB 的二进制不进普通对象历史。
+# 未安装 git-lfs 时 clone 只拿到几十字节的指针文件，后端会判定 weights_missing，
+# 不会把指针当权重加载。
+*.pt          filter=lfs diff=lfs merge=lfs -text
+*.pth         filter=lfs diff=lfs merge=lfs -text
+*.onnx        filter=lfs diff=lfs merge=lfs -text
+*.engine      filter=lfs diff=lfs merge=lfs -text
+*.ckpt        filter=lfs diff=lfs merge=lfs -text
+*.safetensors filter=lfs diff=lfs merge=lfs -text
+*.h5          filter=lfs diff=lfs merge=lfs -text
+*.tflite      filter=lfs diff=lfs merge=lfs -text
+*.pb          filter=lfs diff=lfs merge=lfs -text

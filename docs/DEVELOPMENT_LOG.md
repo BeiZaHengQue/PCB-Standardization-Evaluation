@@ -3,6 +3,37 @@
 > 本文件按时间倒序记录。每条记录反映当时状态；当前测试数字、已实现模块和未实现清单
 > 以顶部最新记录、README、TODO 和 API_CONTRACT 为准。
 
+## 2026-10-26：阶段 D 剩余（任务列表、取消、删除套件保护）
+
+### 本次完成
+
+- `GET /api/v1/jobs` 任务列表：`kit_id` / `type` / `status` 过滤，`limit`（1–100，默认 50）
+  与 `offset` 分页，按 `created_at` 倒序、`id` 兜底排序。列表项用 `JobSummary`，
+  不含 `result`，另带 `kit_id` / `created_at` / `updated_at`，避免列表被图像链接和报告撑大。
+- `POST /api/v1/jobs/{job_id}/cancel`：
+  - 只允许取消 `queued` 任务，返回与查询接口相同的 `JobData`；
+  - 已取消的任务重复取消幂等返回 `200`；
+  - `running` 或终态返回 `409 job_not_cancellable`（新增稳定码）。
+  - `ThreadPoolExecutor` 无法从队列摘除已提交任务，因此取消只改状态；
+    新增 `JobService._begin_run`，四个 `_run_*` 入口统一用它，在服务锁内复核状态，
+    已取消则直接返回，不执行也不覆盖状态。
+- `DELETE /api/v1/kits/{kit_id}` 在套件存在 `queued`/`running` 任务时返回
+  `409 kit_has_running_jobs`，`details` 为 `{"count": n, "jobs": [...]}`（最多 5 条）。
+  检查放在路由层调用 `JobService.assert_kit_idle`，避免 `KitService` 反向依赖 `JobService`。
+- 新增错误码常量 `job_not_cancellable`、`kit_has_running_jobs`，同步 `errors.py` 注释约定。
+- 测试：`backend/tests/test_jobs_api.py` 10 个用例——列表排序/过滤/分页/非法 type、
+  取消排队任务及幂等、取消运行中/已完成 409、取消不存在任务 404、
+  已取消任务被工作线程跳过、删除套件拦截与任务结束后可删。
+- 全量测试：`222 passed`，49.65s，留存
+  `data/test_runs/20261026_081155_stage-d-jobs/`。
+
+### 已知边界
+
+- 运行中任务不支持中断取消，只能等它结束。
+- 创建幂等未实现：同样的输入重复提交仍会创建多个任务。
+- 优先级与并发数配置未做，仍是单工作线程串行。
+- 真实板端到端仍未验证（相机与真实板不在当前环境）。
+
 ## 2026-10-26：元件评估 MVP（模板逐框比对）
 
 ### 本次完成

@@ -62,7 +62,7 @@
 | POST | `/api/v1/kits` | 201 | 创建套件 |
 | GET | `/api/v1/kits/{kit_id}` | 200 | 详情 |
 | PATCH | `/api/v1/kits/{kit_id}` | 200 | 修改名称/描述/检查项 |
-| DELETE | `/api/v1/kits/{kit_id}` | 200 | 删除套件及其数据 |
+| DELETE | `/api/v1/kits/{kit_id}` | 200 | 删除套件及其数据；存在排队/运行中任务时 409 |
 | POST | `/api/v1/kits/{kit_id}/standard-image` | 201 | 上传标准图 |
 | POST | `/api/v1/kits/{kit_id}/images` | 201 | 上传待测图（新增） |
 | GET | `/api/v1/kits/{kit_id}/images` | 200 | 图片列表 |
@@ -75,7 +75,9 @@
 | DELETE | `/api/v1/camera/sessions/{session_id}/captures/{capture_id}` | 200 | 删除单帧 |
 | GET | `/api/v1/camera/sessions/{session_id}/preview` | 200 | 原始 JPEG 预览（新增） |
 | DELETE | `/api/v1/camera/sessions/{session_id}` | 200 | 关闭会话 |
+| GET | `/api/v1/jobs` | 200 | 任务列表（新增） |
 | GET | `/api/v1/jobs/{job_id}` | 200 | 通用任务查询 |
+| POST | `/api/v1/jobs/{job_id}/cancel` | 200 | 取消排队中的任务（新增） |
 | POST | `/api/v1/kits/{kit_id}/stitching-jobs` | 202 | 创建异步拼接任务 |
 | GET | `/api/v1/stitching-jobs/{job_id}` | 200 | 查询拼接任务 |
 | POST | `/api/v1/kits/{kit_id}/standard-image/from-stitch` | 201 | 把成功拼接图设为标准图 |
@@ -501,10 +503,72 @@ GET /api/v1/jobs/{job_id}
 }
 ```
 
-- `status`：`queued`、`running`、`succeeded`、`failed`、`cancelled`。当前没有取消接口，不会返回 `cancelled`。
-- `progress` 为 0–1；`stage` 依次为 `queued`、`loading`、`matching`、`saving`、`completed` / `failed`。
+- `status`：`queued`、`running`、`succeeded`、`failed`、`cancelled`。排队中的任务可取消（见下节）。
+- `progress` 为 0–1；`stage` 依次为 `queued`、`loading`、`matching`、`saving`、`completed` / `failed`；取消后 `stage=cancelled`。
 - 任务串行执行（默认 1 个工作线程），建议前端每 500 ms 左右轮询一次。
 - 任务持久化在 `data/jobs/{job_id}.json`。服务重启后，遗留 `queued`/`running` 统一变为 `failed`，`error.code=job_interrupted`，需重新提交。
+
+### 任务列表
+
+```text
+GET /api/v1/jobs?kit_id={uuid}&type={type}&status={status}&limit=50&offset=0
+```
+
+- 全部参数可选。`type` 取值 `stitching`、`processing`、`detection`、`auto_annotation`，其他值返回 `422`；
+  `status` 取值同任务状态枚举；`kit_id` 非 UUID 返回 `422 validation_error`。
+- 按 `created_at` 倒序，同一时间戳用 `id` 兜底；`limit` 默认 50、范围 1–100，`offset` ≥ 0。
+- 列表项不含 `result`，需要图像链接或报告时再调 `GET /api/v1/jobs/{job_id}`：
+
+```json
+{
+  "data": [
+    {
+      "id": "uuid",
+      "type": "detection",
+      "status": "running",
+      "progress": 0.4,
+      "stage": "matching",
+      "message": "标准板与待测板对齐",
+      "kit_id": "uuid",
+      "created_at": "2026-10-25T20:00:00.000000+08:00",
+      "updated_at": "2026-10-25T20:00:05.000000+08:00",
+      "error": null
+    }
+  ],
+  "meta": {"total": 1, "limit": 50, "offset": 0},
+  "request_id": "uuid"
+}
+```
+
+### 取消任务
+
+```text
+POST /api/v1/jobs/{job_id}/cancel
+```
+
+- `queued` → `cancelled`，返回与查询接口相同结构的 `JobData`；任务不会真正开始执行。
+  工作线程从队列取出时会再检查一次状态，已取消则直接跳过。
+- 已取消的任务重复取消按幂等处理，仍返回 `200` 与 `cancelled` 状态。
+- `running` 或已进入终态（`succeeded`/`failed`）的任务返回 `409 job_not_cancellable`，原因是当前实现不做执行中中断。
+- 任务不存在返回 `404 job_not_found`。
+
+### 删除套件的前置检查
+
+`DELETE /api/v1/kits/{kit_id}` 在该套件存在 `queued` 或 `running` 任务时返回 `409 kit_has_running_jobs`：
+
+```json
+{
+  "error": {
+    "code": "kit_has_running_jobs",
+    "message": "套件存在排队或运行中的任务，请等待完成或取消后再删除",
+    "details": {"count": 2, "jobs": [{"job_id": "uuid", "type": "detection", "status": "running"}]},
+    "request_id": "uuid"
+  }
+}
+```
+
+`details.jobs` 最多列出 5 条，`details.count` 是实际数量。先取消排队任务或等运行任务结束即可删除。
+
 
 成功时：
 
@@ -1050,6 +1114,8 @@ Query：`image_id`、`status`、`source`、`limit`（1–500，默认 200）、`
 | `camera_session_not_found` | 404 | 会话不存在（新增稳定码） |
 | `camera_session_closed` | 409 | 会话已关闭（新增稳定码） |
 | `job_not_found` | 404 | 任务不存在 |
+| `job_not_cancellable` | 409 | 任务正在执行或已结束，无法取消（新增稳定码） |
+| `kit_has_running_jobs` | 409 | 删除套件时存在排队/运行中的任务（新增稳定码） |
 | `stitching_insufficient_images` | 422 | 创建拼接任务时少于 2 帧 |
 | `capture_limit_exceeded` | 422 | 采集帧数超过 `PCB_MAX_CAPTURE_FRAMES`（拼接/处理/检测共用） |
 | `image_quality_rejected` | 422 | `from-stitch` 的图片不是本套件成功拼接结果 |
@@ -1080,7 +1146,7 @@ Query：`image_id`、`status`、`source`、`limit`（1–500，默认 200）、`
 - 发布接口
 - 元件检测与逐项评估：MVP 已接入模板逐框比对（见第 10 节 `evaluation`），
   但只覆盖模板坐标系下的 `confirmed` 标注，不识别元件类型，不出总分
-- 任务取消、优先级、并发配置
+- 运行中任务的中断取消（当前只支持取消排队任务）、任务优先级、并发配置
 
 ## 14. 开发期 CORS
 
@@ -1105,3 +1171,4 @@ Query：`image_id`、`status`、`source`、`limit`（1–500，默认 200）、`
 13. 标准模板冻结：`POST /kits/{id}/standard-template`，请求 `{"preparation_id": "uuid"}`，返回 201 与 `template`/`image`/`warnings`；`KitSummary`/`KitDetail` 新增 `standard_template` 字段。
 14. 检测报告：`GET /detection-jobs/{job_id}/report` 返回 `{"report": {...}}`；任务失败/未完成返回 `report_not_found`。`evaluation.status=available` 时按逐项状态展示，但它只是模板比对，不等于装配合格结论。
 15. 标注接口（本文第 11 节）：`POST /kits/{id}/annotations/auto` 返回 `202` 与 `auto_annotation` 任务；新增 `annotation_not_found`（404）、`model_not_ready`（503）、`inference_failed`（500/任务状态）。`GET annotations` 支持 `image_id` 过滤。`AnnotationView` 含 `class_id`（模型类别序号，人工标注为 null）。
+16. 任务管理（本文第 8 节）：新增 `GET /jobs`（`kit_id`/`type`/`status` 过滤，列表项不返回 `result`，含 `kit_id`/`created_at`/`updated_at`）、`POST /jobs/{job_id}/cancel`（仅 `queued` 可取消，其余返回 `409 job_not_cancellable`），以及删除套件的 `409 kit_has_running_jobs`。

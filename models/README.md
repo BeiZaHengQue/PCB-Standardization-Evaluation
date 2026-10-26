@@ -1,12 +1,65 @@
 # 检测模型
 
+## 文件怎么放
+
+权重统一放在 `models/checkpoint/`，一个模型一个文件：
+
+```text
+models/
+├── README.md                          # 本文件
+└── checkpoint/
+    └── YoloV12-Medium-160-FineTuned.pt
+```
+
+五条规则：
+
+1. **只放权重**。数据集、训练脚本、实验输出、临时文件都不要放进来。
+2. **文件名写清楚**：`<模型>-<规格>-<训练轮次>.pt`，一眼能看出是什么、训了多少轮。
+3. **必须走 Git LFS**。根目录 `.gitattributes` 已按后缀配好
+   （`.pt`/`.pth`/`.onnx`/`.engine`/`.ckpt`/`.safetensors`/`.h5`/`.tflite`/`.pb`），
+   直接 `git add` 就行；不要用 `git add -f` 绕开，也不要把权重复制到别的目录。
+4. **换了权重就更新下面的表格**：文件、大小、SHA256、来源、用途。
+5. **一个权重只留一份**。仓库里的路径就是运行时加载的路径，不再额外拷一份。
+
+克隆后如果权重只有几十字节，是没拉 LFS：
+
+```powershell
+git lfs install
+git lfs pull
+```
+
+后端会跳过这种指针文件（`backend/vision/detector.py`），能力自检显示
+`weights_missing`，不会误报可用。
+
+## 除了权重还要放什么
+
+当前**不需要任何额外文件**，一个 `.pt` 就够了：
+
+| 需要的信息 | 来源 |
+|---|---|
+| 类别 id → 名称 | 权重内嵌的 `model.names`（`backend/vision/detector.py:190`） |
+| 推理输入尺寸 | `PCB_DETECTOR_IMGSZ`，默认 1920 |
+| 置信度阈值 | `PCB_DETECTOR_CONF`，默认 0.15 |
+| 预处理 / NMS | Ultralytics 默认流程，代码不额外配置 |
+
+以后换成不带元数据的格式（ONNX、TensorRT engine 都不携带类别名）时，才需要同伴文件。
+那时在 `models/` 下建 `<模型名>/` 子目录，把权重、类别表、输入尺寸、归一化参数放在一起，
+并在本 README 补一段加载说明。不要把这些散放进 `checkpoint/`，那里只放单文件权重。
+
 ## 当前权重
 
-- 文件：`checkpoint/YoloV12-Medium-160-FineTuned.pt`
-- 大小：40,820,590 字节
-- SHA256：`ed31d287a1428ec644a9b7c0a558fcd44c61d85c76d7de1b96fec0a7f0a86ed5`
-- 来源：`origin/main` 的 Git LFS 对象（`mode/checkpoint/`，2026-10-25 拉取）
+| 文件 | 大小 | SHA256 前 12 位 | 用途 |
+|---|---|---|---|
+| `checkpoint/YoloV12-Medium-160-FineTuned.pt` | 40,820,590 B | `ed31d287a142` | 默认检测权重 |
+
+- 来源：上游 PCBInspect-AI 交付的 Git LFS 对象（2026-10-25 拉取）
 - 框架：Ultralytics YOLO（`.pt`）
+- 训练：两阶段微调共 160 轮（100 轮 640px + 60 轮 896px）
+- 上游报告指标：mAP@0.5 0.839、mAP@0.5:0.95 0.741、Precision 0.974、Recall 0.779
+
+上游还交付过 RF-DETR Medium（368 MB，Precision 0.991 / Recall 0.700）。
+当前适配层只支持 YOLO 且优先 `.pt`，它从未被加载过，已从仓库移除。
+以后要用，下载后放进 `checkpoint/` 并同步更新本表。
 
 ## 类别
 
@@ -19,12 +72,12 @@
 | 2 | SolderJoint |
 | 3 | Lead |
 
-早期说明里写的 `0: Background` 是错的，以权重里的 `model.names` 为准。
-自动标注直接使用这些英文类别名作为 `component_name`，人工再改成中文名。
+上游 README 写的 `0: Background ... 4: Lead` 是错的，以权重里的 `model.names` 为准。
+自动标注直接用这些英文名作为 `component_name`，人工再改成中文名。
 
 ## 运行依赖
 
-推理依赖不在 `backend/requirements.txt` 里（体积大、按机器选择 CPU/GPU）：
+推理依赖不在 `backend/requirements.txt` 里（体积大、按机器选 CPU/GPU）：
 
 ```powershell
 # GPU（RTX 4050 Laptop 6GB，CUDA 12.6）
@@ -42,13 +95,12 @@ CPU 版把 `--index-url` 换成默认索引即可。验证：
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
-| `PCB_DETECTOR_WEIGHTS` | 依次扫描 `models/`、`mode/` | 权重文件或目录 |
+| `PCB_DETECTOR_WEIGHTS` | 扫描 `models/` | 权重文件或目录 |
 | `PCB_DETECTOR_IMGSZ` | `1920` | 推理输入边长 |
-| `PCB_DETECTOR_CONF` | `0.15` | 置信度阈值（自动标注产候选框，漏检代价高于误检） |
+| `PCB_DETECTOR_CONF` | `0.15` | 置信度阈值（产候选框，漏检代价高于误检） |
 
-未设置 `PCB_DETECTOR_WEIGHTS` 时按 `models/` → `mode/` 顺序查找：`mode/checkpoint/`
-是同事在仓库里用 LFS 交付的路径，`models/` 是本地存放的习惯路径。LFS 未拉取时
-权重只是指针文件，会被跳过，能力自检显示 `weights_missing` 而不是误报可用。
+未设置 `PCB_DETECTOR_WEIGHTS` 时递归扫描 `models/`，多个权重优先 `.pt`，
+并按路径排序保证结果稳定。
 
 ## 推理尺寸实测
 
@@ -69,7 +121,6 @@ MountingHole（误检明显上升），暂不作为默认。
 
 ## 已知限制
 
-- 切片推理（SAHI 等）尚未接入。若后续要更高的召回率，应先切片再合并，
-  而不是继续放大 `imgsz`。
+- 切片推理（SAHI 等）尚未接入。若要更高召回率，应先切片再合并，而不是继续放大 `imgsz`。
 - 权重只训练了 4 个结构类别，没有电阻/电容等具体元件类别，也没有位号；
   候选框需要人工改名与增删。

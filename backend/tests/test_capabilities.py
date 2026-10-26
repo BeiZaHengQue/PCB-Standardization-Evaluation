@@ -149,8 +149,8 @@ def test_detector_ignores_git_lfs_pointer(settings: Settings) -> None:
     assert detector["reason_code"] == "weights_missing"
 
 
-def test_detector_falls_back_to_mode_directory(settings: Settings) -> None:
-    checkpoint = settings.project_root / "mode" / "checkpoint"
+def test_detector_finds_weights_in_checkpoint_subdirectory(settings: Settings) -> None:
+    checkpoint = settings.project_root / "models" / "checkpoint"
     checkpoint.mkdir(parents=True)
     (checkpoint / "detector.pt").write_bytes(b"not-a-real-model")
 

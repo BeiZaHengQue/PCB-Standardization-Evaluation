@@ -142,17 +142,14 @@ class Settings:
     def detector_weight_candidates(self) -> tuple[Path, ...]:
         """按顺序扫描的权重位置。
 
-        显式配置 `PCB_DETECTOR_WEIGHTS` 时只查该处；否则依次查 `models/`
-        （本地放权重的习惯路径）与 `mode/checkpoint/`（同事在仓库里交付的路径），
-        避免换个环境就“权重缺失”。
+        显式配置 `PCB_DETECTOR_WEIGHTS` 时只查该处；否则查 `models/`。
+        权重统一放在 ``models/checkpoint/``，由 Git LFS 跟踪，放置规范见
+        ``models/README.md``。
         """
 
         if self.detector_weights is not None:
             return (self.detector_weights,)
-        return (
-            self.project_root / "models",
-            self.project_root / "mode",
-        )
+        return (self.project_root / "models",)
 
     def ensure_directories(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)

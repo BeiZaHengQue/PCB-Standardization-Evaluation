@@ -33,9 +33,8 @@ docs/后端接口规范与前后端联调契约.md
 # Runtime data (legacy PyQt data/ and new app data)
 #data/
 
-# Model weights (do not commit); keep the layout/class notes.
-models/*
-!models/README.md
+# 模型权重由 Git LFS 跟踪（规则见根目录 .gitattributes），不再整目录忽略。
+# 放置规范见 models/README.md；非 LFS 格式的大文件不要放进 models/。
 
 # Logs and generated artifacts
 #logs/

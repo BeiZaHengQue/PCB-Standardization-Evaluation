@@ -17,6 +17,12 @@
         --sessions 0ced4a7e,ab71723d `
         --processing-session 0ced4a7e --detection-session ab71723d
 
+已有拼接结果做评估对比时，用 ``--standard-image`` 跳过拼接：
+
+    .\\.venv\\Scripts\\python.exe tools\\product_flow_selftest.py `
+        --standard-image data\\test_runs\\stitching_x\\stitched_x.jpg `
+        --moving-image data\\test_runs\\stitching_y\\stitched_y.jpg
+
 自动标注产出的是 ``candidate``，脚本默认用 ``bulk-review`` 全部确认为
 ``confirmed``，这样检测报告里的 ``evaluation`` 才会是 ``available``；
 ``--skip-annotations`` 跳过标注与确认，此时只要求 ``evaluation`` 不为
@@ -136,26 +142,41 @@ def download(
     }
 
 
-def upload_image(base_url: str, kit_id: str, path: Path) -> dict[str, Any]:
+def upload_image(
+    base_url: str, kit_id: str, path: Path, *, standard: bool = False
+) -> dict[str, Any]:
+    """上传图片；``standard=True`` 走标准图接口（不自动标注，由用例自己触发）。
+
+    标准图与待测图是两个接口，后者上传的图片带 ``kind=detection``，不能再
+    作为标准模板来源。
+    """
+
     boundary = f"----pcbFlow{uuid.uuid4().hex}"
-    body = b"".join(
-        [
-            f"--{boundary}\r\n".encode("ascii"),
-            (
-                'Content-Disposition: form-data; name="file"; '
-                f'filename="{path.name}"\r\n'
-            ).encode("utf-8"),
-            b"Content-Type: application/octet-stream\r\n\r\n",
-            path.read_bytes(),
-            b"\r\n",
-            f"--{boundary}--\r\n".encode("ascii"),
-        ]
-    )
+    parts = [
+        f"--{boundary}\r\n".encode("ascii"),
+        (
+            'Content-Disposition: form-data; name="file"; '
+            f'filename="{path.name}"\r\n'
+        ).encode("utf-8"),
+        b"Content-Type: application/octet-stream\r\n\r\n",
+        path.read_bytes(),
+        b"\r\n",
+    ]
+    if standard:
+        parts.extend(
+            [
+                f"--{boundary}\r\n".encode("ascii"),
+                b'Content-Disposition: form-data; name="auto_annotate"\r\n\r\n',
+                b"false\r\n",
+            ]
+        )
+    parts.append(f"--{boundary}--\r\n".encode("ascii"))
+    endpoint = "standard-image" if standard else "images"
     data, _ = request(
         base_url,
         "POST",
-        f"/api/v1/kits/{kit_id}/images",
-        body=body,
+        f"/api/v1/kits/{kit_id}/{endpoint}",
+        body=b"".join(parts),
         content_type=f"multipart/form-data; boundary={boundary}",
     )
     return data["image"]
@@ -424,6 +445,12 @@ def main() -> int:
         default="40d777e3",
         help="用于板面处理与检测的会话前缀",
     )
+    parser.add_argument(
+        "--standard-image",
+        type=Path,
+        default=None,
+        help="跳过拼接，直接上传该图片作为标准图（配合 --moving-image 做评估对比）",
+    )
     detection_input = parser.add_mutually_exclusive_group()
     detection_input.add_argument(
         "--moving-image",
@@ -473,7 +500,7 @@ def main() -> int:
     problems: list[str] = []
     kept: list[tuple[str, dict[str, Any]]] = []
     try:
-        for target in targets:
+        for target in targets if args.standard_image is None else []:
             session_id, capture_ids = load_session(target)
             started = time.perf_counter()
             created, _ = request(
@@ -528,9 +555,18 @@ def main() -> int:
             )
             print(f"基线已写入 {args.write_baseline}")
 
-        selected = next(
-            (item for item in kept if item[0] == args.processing_session), None
-        )
+        if args.standard_image is not None:
+            uploaded = upload_image(
+                base_url, kit_id, args.standard_image, standard=True
+            )
+            selected: tuple[str, dict[str, Any]] | None = (
+                "standard",
+                {"image_id": uploaded["id"]},
+            )
+        else:
+            selected = next(
+                (item for item in kept if item[0] == args.processing_session), None
+            )
         if selected is None:
             problems.append(f"会话 {args.processing_session} 没有成功拼接结果")
         else:

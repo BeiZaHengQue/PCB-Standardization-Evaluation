@@ -4,14 +4,15 @@
 
 > 本文件描述**真实已实现状态**。计划中的能力会明确标注为未实现，不会把接口占位当作功能完成。
 
-## 当前状态（2026-10-22）
+## 当前状态（2026-10-26）
 
 已实现：
 
-- FastAPI 单一启动入口
+- FastAPI 单一启动入口，默认监听 `0.0.0.0:8765`，手机与电脑同网段即可访问
 - 统一 `request_id`、成功响应包裹和错误响应
 - 套件创建、列表、详情、修改、删除
-- 标准 PCB 图片上传（JPEG/PNG，真实解码校验、大小/像素限制）
+- 图片上传（JPEG/PNG/HEIC；HEIC 服务端转 JPEG，本地运行不限制大小与像素）
+- 手机端未分配池：手机上传原图 → 池中按 7 天保留 → 电脑端挑选分配给套件
 - 套件图片列表、已登记文件访问
 - 本地 JSON + 目录持久化，重启后数据仍在
 - 相机设备枚举、采集会话、JPEG 快照预览、逐帧保存、单帧删除与关闭释放
@@ -24,21 +25,25 @@
 - 板面处理任务：单张图片或多帧采集 → 可选拼接 → 提取/矫正板面，保存可复用准备结果
 - 标准模板冻结：从板面准备结果生成带版本的模板，检测只消费已冻结模板
 - 异步检测任务：加载标准模板 → 处理待测板 → 对齐，输出对齐图、叠加图与 JSON 报告
-- 检测报告：记录来源、模板版本、各阶段质量和产物；元件评估明确标记为未接入
+- 检测报告：记录来源、模板版本、各阶段质量、产物与逐框元件评估结论
+- 元件评估：按已确认标注逐一做归一化互相关比对，输出 `pass/shifted/changed/unknown`
+  与分数，只给逐框结论、不计算总分
 - 自动标注：YOLO 权重检测元器件，产出 `candidate` 候选框；支持人工增删、移动、缩放与批量复核
 - 标注 CRUD 与按图片/状态/来源过滤
-- pytest 自动化测试（192 个用例）
+- pytest 自动化测试（248 个用例，2026-10-26 全量通过）
 
-**未实现**：BOM 解析、发布接口、元件检测与逐项评估。接口契约中的其余部分见 `docs/TODO.md`。
+**未实现**：BOM 解析、发布接口、元件类型识别。面向前端的完整接口说明见
+`docs/前端接口文档.md`（含未实现清单）。
 
 ### 业务流程（当前实现）
 
-标准模板和待测图都可以来自同一台相机，也都可以是多帧拼接结果：
+拼接能力保留，但当前流程不再使用它。手机拍照后上传到未分配池，电脑端挑图分配：
 
 ```text
-标准套件：拍照/采集 → 拼接（可选）→ 板面处理 → 冻结标准模板
-          → 自动标注候选框 → 人工增删/移动/缩放 → 确认标注
-检测：    选择套件 → 拍照/采集 → 拼接（可选）→ 板面处理 → 对齐 → 报告
+手机：   拍照 → 本地预览确认 → 上传到未分配池
+电脑：   创建套件 → 从未分配池挑图 → 分配为标准图 / 待测图
+标准套件：板面处理 → 冻结标准模板 → 自动标注候选框 → 人工增删/移动/缩放 → 确认标注
+检测：    板面处理 → 对齐标准板 → 逐框元件评估 → 报告
 ```
 
 标准模板冻结后，检测任务内部实际执行：
@@ -47,19 +52,19 @@
 标准模板：读取已保存的矫正图 → 计算 SIFT 特征（进程内缓存）
 待测图：  提取板面 → 透视/旋转矫正
 对齐：    待测板配准到标准板坐标系 → 输出对齐图 + 双色叠加图
-报告：    记录模板版本、各阶段质量、产物 URL；元件评估标记为 not_available
+报告：    记录模板版本、各阶段质量、产物 URL 与逐框评估结论
 ```
 
 当前边界：
 
 - 拼接任务只负责“多帧拼成一张完整图”，板面处理是独立的 `processing-job`；
-- 单张图片已覆盖整块板时可以跳过拼接，直接提交板面处理；
+- 单张图片若已覆盖整块板，直接提交板面处理，不需要拼接；
 - 标准模板是检测的坐标基准，检测不会重新提取标准图；
 - 自动标注只产出结构类别候选框（`MountingHole`/`ComponentBody`/`SolderJoint`/`Lead`），
   位号与参数留空，必须人工修正；
 - 位号识别不做：现有条件需要先拍空板读丝印再比对，复杂度不值得，位号由人工填；
-- 标注已保存，但把标注喂给元件评估引擎尚未接入，检测报告仍标记
-  `evaluation.status=not_available`；
+- 元件评估已接入（归一化互相关 + 分类别阈值），只输出逐框状态与分数，不计算总分；
+  `SolderJoint` 区分度不足，报告会要求人工复核；
 - BOM 解析已降级，等检测主流程稳定后再接。
 
 ## 环境
@@ -67,7 +72,8 @@
 - Windows
 - Python 3.11.9
 - 虚拟环境目录：`.venv/`
-- 默认只监听 `127.0.0.1:8765`，不向局域网开放
+- 默认监听 `0.0.0.0:8765`，手机与电脑在同一 Wi-Fi 下即可访问；不需要局域网访问时
+  设 `PCB_HOST=127.0.0.1`
 
 ## 安装
 
@@ -78,18 +84,27 @@
 ```
 
 `backend/requirements.txt` 中 PyQt5 相关依赖只用于运行旧桌面版参考代码，新 Web 后端不导入它们。
+`pillow-heif` 用于解码手机 HEIC 原图，缺失时上传 HEIC 会失败，JPEG/PNG 不受影响。
 
 ## 启动
 
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
-```
-
-或：
-
-```powershell
 .\.venv\Scripts\python.exe -m backend.main
 ```
+
+启动后会打印本机地址和可用的局域网地址，手机浏览器直接打开局域网地址即可：
+
+```text
+本机访问：http://127.0.0.1:8765
+手机访问（同一 Wi-Fi，逐个试）：
+  http://192.168.1.23:8765
+  http://192.168.152.1:8765
+```
+
+虚拟网卡（VMware/Hyper-V/TUN）无法零依赖识别，会一并列出，以手机能打开的那个为准。
+端口与监听地址可用 `PCB_PORT`、`PCB_HOST` 覆盖。
+
+> 手机拍的照片必须保持原图上传，不要经过微信等应用的压缩转发，否则板面细节会丢失。
 
 健康检查：
 
@@ -118,7 +133,9 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 
 - Prefix：`/api/v1`
 - OpenAPI：`http://127.0.0.1:8765/openapi.json`
-- Swagger UI 已禁用：FastAPI 默认页面依赖 CDN，与断网运行要求冲突。当前请以 `docs/后端接口规范与前后端联调契约.md` 和 `/openapi.json` 为准。
+- Swagger UI 已禁用：FastAPI 默认页面依赖 CDN，与断网运行要求冲突。
+- **面向前端的完整接口文档：`docs/前端接口文档.md`**（响应格式、字段结构、错误码、
+  前端实现注意都在这里）。
 
 已实现接口：
 
@@ -132,8 +149,14 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | PATCH | `/api/v1/kits/{kit_id}` |
 | DELETE | `/api/v1/kits/{kit_id}` |
 | POST | `/api/v1/kits/{kit_id}/standard-image` |
+| POST | `/api/v1/kits/{kit_id}/images` |
 | GET | `/api/v1/kits/{kit_id}/images` |
 | GET | `/api/v1/files/{file_id}` |
+| POST | `/api/v1/inbox/images` |
+| GET | `/api/v1/inbox/images` |
+| GET | `/api/v1/inbox/images/{file_id}/thumbnail` |
+| DELETE | `/api/v1/inbox/images/{file_id}` |
+| POST | `/api/v1/kits/{kit_id}/inbox-images` |
 | GET | `/api/v1/camera/devices` |
 | POST | `/api/v1/camera/sessions` |
 | GET | `/api/v1/camera/sessions/{session_id}` |
@@ -142,7 +165,9 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | DELETE | `/api/v1/camera/sessions/{session_id}/captures/{capture_id}` |
 | GET | `/api/v1/camera/sessions/{session_id}/preview` |
 | DELETE | `/api/v1/camera/sessions/{session_id}` |
+| GET | `/api/v1/jobs` |
 | GET | `/api/v1/jobs/{job_id}` |
+| POST | `/api/v1/jobs/{job_id}/cancel` |
 | POST | `/api/v1/kits/{kit_id}/stitching-jobs` |
 | GET | `/api/v1/stitching-jobs/{job_id}` |
 | POST | `/api/v1/kits/{kit_id}/standard-image/from-stitch` |
@@ -152,8 +177,26 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | POST | `/api/v1/kits/{kit_id}/detection-jobs` |
 | GET | `/api/v1/detection-jobs/{job_id}` |
 | GET | `/api/v1/detection-jobs/{job_id}/report` |
+| POST | `/api/v1/kits/{kit_id}/annotations/auto` |
+| GET | `/api/v1/kits/{kit_id}/annotations` |
+| POST | `/api/v1/kits/{kit_id}/annotations` |
+| PATCH | `/api/v1/kits/{kit_id}/annotations/{annotation_id}` |
+| DELETE | `/api/v1/kits/{kit_id}/annotations/{annotation_id}` |
+| POST | `/api/v1/kits/{kit_id}/annotations/bulk-review` |
 
-响应包裹、字段结构和实现口径见 `docs/API_CONTRACT.md`。
+相机与拼接接口后端保留，但当前业务流程不使用，前端不再加入口。
+
+### 手机上传与未分配池
+
+- `POST /api/v1/inbox/images`（multipart，可选 `intended_role=standard|detection`）
+  接收 JPEG/PNG/HEIC 原图，原样保存不缩放；HEIC 转 JPEG（质量 95，分辨率不变）。
+  服务端按 EXIF 方向校正宽高。
+- 未分配图记录在 `data/inbox/index.json`，与套件无关；`file_registry.json` 里 `kit_id=None`。
+- `GET /api/v1/inbox/images` 列缩略图，`GET .../thumbnail` 返回长边 480 的 JPEG。
+- 超过 `PCB_INBOX_RETENTION_DAYS`（默认 7 天）的图在下次访问时惰性清理。
+- `POST /api/v1/kits/{kit_id}/inbox-images` 把选中的图移入套件；`role=standard`
+  必须恰好 1 张，会切换标准图并清空模板，需要重新走板面处理 → 冻结 → 自动标注。
+  任一张失败整体回滚。
 
 ### 环境与依赖自检
 
@@ -254,7 +297,7 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
 用 `tools/stitching_selftest.py` 直接驱动相机与拼接接口。终端 1 启动后端：
 
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
+.\.venv\Scripts\python.exe -m backend.main
 ```
 
 终端 2 运行自测（脚本默认请求 1280×720；本机显微镜是 `USB Camera`，即 index 1）：
@@ -345,9 +388,13 @@ GET  /api/v1/jobs/{job_id}
 
 - 报告保存为 `data/kits/{kit_id}/detection/runs/{时间}_{任务短ID}/report/detection_report_*.json`，也通过 `report_url` 访问。
 - 报告记录套件、模板版本、检测来源、各阶段质量、产物 URL 与告警。
-- `evaluation.status=not_available`、
-  `evaluation.reason=component_inspection_unavailable`：元件级评估（比对标准标注判断
-  缺件/错件/偏移）尚未接入，报告不输出元件级结论或分数；自动标注本身已可用。
+- `evaluation.status=available` 时 `items` 给出逐框结论（`pass`/`shifted`/`changed`/
+  `unknown`）、归一化互相关分数与偏移量；只输出状态与分数，不计算总分、不判定整板合格。
+- `evaluation.status=no_annotations`：没有 `confirmed` 标注可评估，先补齐标注。
+  标注不在模板坐标系时 `reason=annotations_not_in_template_coordinates`。
+- `evaluation.status=not_available`：评估被关闭，或模板没有矫正图；任务本身仍成功。
+- `SolderJoint` 的逐框结论区分度不足，报告会带 `region_solder_joint_unreliable` 告警，
+  界面应提示人工复核。
 
 ### 自动标注与人工微调
 
@@ -363,10 +410,12 @@ GET  /api/v1/jobs/{job_id}
   坐标是相对 `image_id` 原图的归一化 `bbox_norm`，越界返回 `422 validation_error`。
 - 模型不可用返回 `503 model_not_ready`；上传标准图时自动标注失败只给 warning，
   标准图本身仍保存成功。
-- 推理默认 `imgsz=1920`、`conf=0.25`，可用 `PCB_DETECTOR_IMGSZ` /
+- 推理默认 `imgsz=1920`、`conf=0.15`，可用 `PCB_DETECTOR_IMGSZ` /
   `PCB_DETECTOR_CONF` 覆盖；GPU 可用时自动走 CUDA。实测同一张 2707×1103 矫正图
   在 896/1280/1600/1920/2560 下分别出 7/11/42/69/163 个框，小元件漏检是
-  整图推理的主要问题。
+  整图推理的主要问题。阈值从 0.25 降到 0.15 后，红/绿/蓝板矫正图出框数
+  分别为 6→15、94→120、26→45，新增框目视多数落在真实元件上；再降到 0.10
+  开始出现重复框和偏移，降阈值救不了红板这类域偏移（见下方已知限制）。
 - 权重、类别顺序、GPU 安装与尺寸对比见 `models/README.md`。
 
 ### 标准模板特征缓存
@@ -383,7 +432,7 @@ GET  /api/v1/jobs/{job_id}
 终端 1 启动后端：
 
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
+.\.venv\Scripts\python.exe -m backend.main
 ```
 
 终端 2 指定两张同一块板的图运行自测：
@@ -404,7 +453,7 @@ GET  /api/v1/jobs/{job_id}
 6. 默认结束删除临时套件；`--keep-kit` 保留，`--no-browser` 不自动打开图片，
    `--wait` 调整超时，`--help` 查看全部参数。
 
-> 当前检测只做板提取、矫正、配准和报告，不执行元件检查，因此报告没有元件级结论。
+> 元件评估依赖套件里已有 `confirmed` 标注；未标注时报告 `evaluation.status=no_annotations`。
 
 ### 纯视觉模块用法
 
@@ -459,6 +508,10 @@ data/
 │               └── {序号}_{采集短ID}.jpg  # 每帧独立保存，JPEG 质量 95
 ├── jobs/
 │   └── {job_id}.json                 # 异步任务状态、进度、结果或失败原因
+├── inbox/
+│   ├── index.json                    # 未分配图元数据（含 uploaded_at、intended_role）
+│   ├── images/                       # 手机上传原图（HEIC 已转 JPEG）
+│   └── thumbnails/                   # 列表用的长边 480 缩略图
 └── file_registry.json
 logs/
 └── backend.log
@@ -490,33 +543,36 @@ backend/
 ├── main_student.py      # 旧学生端入口（仅参考）
 └── requirements.txt
 docs/
-├── 后端工程交接说明.txt
-├── 后端接口规范与前后端联调契约.md
-├── 开发记录与 Git 管理规则.txt
-├── API_CONTRACT.md      # 实现口径与契约补充
-├── ARCHITECTURE.md
-├── DEVELOPMENT_LOG.md
-└── TODO.md
+├── 前端接口文档.md        # 面向前端同事的唯一接口文档
+└── ARCHITECTURE.md
 tools/
 ├── stitching_selftest.py  # 无前端时的手动拼接自测脚本（相机）
 └── detection_selftest.py  # 无前端时的手动检测自测脚本（不需要相机）
 ```
 
+其余开发记录（`DEVELOPMENT_LOG.md`、`TODO.md`、交接说明、计划文档）只保留在本机，
+已被 `.gitignore` 排除，不进仓库。
+
 ## 已知限制
 
 - 自动标注已接入现成权重，但整图推理只有 4 个结构类别、没有位号，小元件仍会漏检；
-  切片推理与前端标注画布未做，人工微调目前只能通过接口。
-- 拼接质量门槛已用 8 组真实 PCB 采集会话复调，但样本仍只有两块板；换板、换镜头或改变拍摄距离后需重新验证。
+  切片推理未做。简易前端已支持标注框增删、拖边改大小、双击后拖动移框，
+  正式版画布仍由前端同事的 Vue 工程负责。
+- 拼接质量门槛已用 18 组真实 PCB 采集会话复调（15 组通过），但样本仍只有两块板；
+  换板、换镜头或改变拍摄距离后需重新验证。
 - 拼接任务只有单工作线程，没有取消、优先级或并发配置接口。
 - “拍全 PCB”不能仅凭拼接自动保证；当前依赖质量门槛、拼接结果预览和人工确认。
 - 相机采集只支持当前机器的普通 UVC 摄像头；不保证所有相机都支持分辨率、曝光/对焦锁定。
 - 不要再以 640×480 采集拼接素材：16:9 相机可能非等比压缩画面，导致拼接结果纵向拉长；后端默认请求 1280×720，必要时用 `PCB_CAMERA_WIDTH`/`PCB_CAMERA_HEIGHT` 覆盖。
 - OpenCV 不提供设备友好名称，`name` 返回 `null`，不伪造设备名。
 - 没有 BOM 解析；标注的 `bom_match` 字段保留但始终为空，不伪造位号匹配。
-- 检测报告已能输出，但元件评估尚未接入：`evaluation.status=not_available`，
-  没有 `score` 或逐项元件结论。
+- 检测报告已接入元件评估（归一化互相关 + 分类别阈值），但 `SolderJoint` 在跨板上
+  区分度不足，结论会要求人工复核；评估结果强依赖标准模板的对齐质量。
 - 标准图缓存是进程内内存，重启或超出容量后需重新预热；多进程部署时每个进程各有一份。
 - 板面提取要求图片保留板外背景；已是紧裁板面图会提取失败。当前需上传/拍摄带背景的图片，检测的坐标基准来自冻结的标准模板。
 - 板面分割依赖饱和度/亮度差异；背景与板面颜色相近、或少见的多材质反光仍可能让轮廓局部内缩，需结合 `board.contour` 与告警人工确认。
-- 未安装 PyTorch，未验证 CUDA/模型；`capabilities` 会如实返回 torch/CUDA 状态。
+- YOLO 权重存在明显的板色域偏移：同一阈值下绿板 120 框、蓝板 27/34、红板 1/6，
+  红板基本检测不出。这不是分辨率问题，降阈值只会增加重复框和错位；需要补数据或换模型。
+- 手机上传不做去重，同一张图重复上传会得到两条记录。
+- 未分配池只在列表接口被调用时惰性清理过期图，长期不打开页面时旧图会一直占磁盘。
 - 旧 PyQt 代码保留用于参考，不得被新 API 导入。

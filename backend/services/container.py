@@ -8,7 +8,9 @@ from backend.services.artifact_service import ArtifactService
 from backend.services.camera_service import CameraService
 from backend.services.capabilities_service import CapabilitiesService
 from backend.services.detection_service import DetectionService
+from backend.services.evaluation_service import EvaluationService
 from backend.services.image_service import ImageService
+from backend.services.inbox_service import InboxService
 from backend.services.job_service import JobService
 from backend.services.kit_service import KitService
 from backend.services.preparation_service import PreparationService
@@ -18,10 +20,13 @@ from backend.services.stitching_service import StitchingService
 from backend.services.template_service import TemplateService
 from backend.storage.camera_store import CameraStore
 from backend.storage.file_registry import FileRegistry
+from backend.storage.inbox_store import InboxStore
 from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
+from backend.vision.alignment import AlignOptions
 from backend.vision.camera import CameraBackend
 from backend.vision.detector import YoloDetector, first_detector_weights
+from backend.vision.region_evaluator import RegionEvalOptions
 
 
 @dataclass(slots=True)
@@ -31,12 +36,15 @@ class Container:
     kit_store: KitStore
     kit_service: KitService
     image_service: ImageService
+    inbox_store: InboxStore
+    inbox_service: InboxService
     artifact_service: ArtifactService
     stitching_service: StitchingService
     preparation_service: PreparationService
     template_service: TemplateService
     detection_service: DetectionService
     annotation_service: AnnotationService
+    evaluation_service: EvaluationService
     processing_pipeline: ProcessingPipeline
     report_service: ReportService
     camera_store: CameraStore
@@ -55,6 +63,10 @@ class Container:
         kit_store = KitStore(settings)
         kit_service = KitService(kit_store, registry)
         image_service = ImageService(settings, kit_store, kit_service, registry)
+        inbox_store = InboxStore(settings)
+        inbox_service = InboxService(
+            settings, inbox_store, registry, image_service, kit_service
+        )
         artifact_service = ArtifactService(settings, kit_store, registry)
 
         camera_store = CameraStore(settings)
@@ -81,7 +93,12 @@ class Container:
             cache_size=settings.reference_cache_size,
         )
         detection_service = DetectionService(
-            kit_service, template_service, preparation_service
+            kit_service,
+            template_service,
+            preparation_service,
+            options=AlignOptions(
+                review_inlier_ratio=settings.align_review_inlier_ratio
+            ),
         )
         weights = first_detector_weights(settings.detector_weight_candidates)
         detector = (
@@ -95,6 +112,19 @@ class Container:
         )
         annotation_service = AnnotationService(
             kit_service, kit_store, image_service, detector
+        )
+        evaluation_service = EvaluationService(
+            annotation_service,
+            enabled=settings.region_eval_enabled,
+            options=RegionEvalOptions(
+                pass_score=settings.region_pass_score,
+                category_pass_scores=dict(
+                    settings.region_category_pass_scores
+                ),
+                shift_px=settings.region_shift_px,
+                min_region_px=settings.region_min_size_px,
+                outside_dark_ratio=settings.region_outside_dark_ratio,
+            ),
         )
         processing_pipeline = ProcessingPipeline(
             kit_service,
@@ -119,6 +149,7 @@ class Container:
             report_service,
             artifact_service,
             annotation_service,
+            evaluation_service,
         )
         return cls(
             settings=settings,
@@ -126,12 +157,15 @@ class Container:
             kit_store=kit_store,
             kit_service=kit_service,
             image_service=image_service,
+            inbox_store=inbox_store,
+            inbox_service=inbox_service,
             artifact_service=artifact_service,
             stitching_service=stitching_service,
             preparation_service=preparation_service,
             template_service=template_service,
             detection_service=detection_service,
             annotation_service=annotation_service,
+            evaluation_service=evaluation_service,
             processing_pipeline=processing_pipeline,
             report_service=report_service,
             camera_store=camera_store,

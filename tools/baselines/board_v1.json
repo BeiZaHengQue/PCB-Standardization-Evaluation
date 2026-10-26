@@ -1,0 +1,337 @@
+{
+  "version": 1,
+  "created_at": "2026-10-25T20:06:00+08:00",
+  "sessions": {
+    "be2a9a67": {
+      "passed": true,
+      "failure_code": null,
+      "angle": 0.0,
+      "area_ratio": 0.8857,
+      "solidity": 0.9982,
+      "contrast": 50.31,
+      "segmentation_channel": "value",
+      "touches_edge": false,
+      "warnings": [],
+      "canvas": [
+        2396,
+        1599
+      ],
+      "rectified": [
+        2286,
+        1502
+      ]
+    },
+    "ee181124": {
+      "passed": true,
+      "failure_code": null,
+      "angle": 0.0,
+      "area_ratio": 0.7565,
+      "solidity": 0.9939,
+      "contrast": 34.36,
+      "segmentation_channel": "shape",
+      "touches_edge": false,
+      "warnings": [],
+      "canvas": [
+        2849,
+        1186
+      ],
+      "rectified": [
+        2637,
+        1087
+      ]
+    },
+    "40d777e3": {
+      "passed": true,
+      "failure_code": null,
+      "angle": 0.47,
+      "area_ratio": 0.7748,
+      "solidity": 0.9976,
+      "contrast": 45.89,
+      "segmentation_channel": "value",
+      "touches_edge": false,
+      "warnings": [],
+      "canvas": [
+        2832,
+        1217
+      ],
+      "rectified": [
+        2702,
+        1096
+      ]
+    },
+    "d5bae9eb": {
+      "passed": true,
+      "failure_code": null,
+      "angle": 0.29,
+      "area_ratio": 0.7702,
+      "solidity": 0.9945,
+      "contrast": 32.43,
+      "segmentation_channel": "shape",
+      "touches_edge": false,
+      "warnings": [],
+      "canvas": [
+        2939,
+        1197
+      ],
+      "rectified": [
+        2757,
+        1082
+      ]
+    },
+    "ab71723d": {
+      "passed": true,
+      "failure_code": null,
+      "angle": 0.24,
+      "area_ratio": 0.8957,
+      "solidity": 0.9973,
+      "contrast": 55.33,
+      "segmentation_channel": "value",
+      "touches_edge": false,
+      "warnings": [],
+      "canvas": [
+        1646,
+        1585
+      ],
+      "rectified": [
+        1559,
+        1514
+      ]
+    },
+    "0ced4a7e": {
+      "passed": true,
+      "failure_code": null,
+      "angle": 0.21,
+      "area_ratio": 0.8765,
+      "solidity": 0.9975,
+      "contrast": 52.65,
+      "segmentation_channel": "value",
+      "touches_edge": false,
+      "warnings": [],
+      "canvas": [
+        1668,
+        1593
+      ],
+      "rectified": [
+        1559,
+        1508
+      ]
+    }
+  },
+  "synthetic": {
+    "upright": {
+      "passed": true,
+      "failure_code": null,
+      "angle": 0.0,
+      "area_ratio": 0.3769,
+      "solidity": 1.0,
+      "contrast": 125.2,
+      "segmentation_channel": "saturation",
+      "touches_edge": false,
+      "warnings": [],
+      "canvas": [
+        1100,
+        900
+      ],
+      "rectified": [
+        718,
+        519
+      ],
+      "iou": 0.99999,
+      "truth_angle": 0.0,
+      "angle_error": 0.0,
+      "truth_size": [
+        720,
+        520
+      ],
+      "size_error": 0.0028
+    },
+    "rotated-12": {
+      "passed": true,
+      "failure_code": null,
+      "angle": -12.0,
+      "area_ratio": 0.3767,
+      "solidity": 0.9962,
+      "contrast": 124.36,
+      "segmentation_channel": "saturation",
+      "touches_edge": false,
+      "warnings": [],
+      "canvas": [
+        1100,
+        900
+      ],
+      "rectified": [
+        720,
+        520
+      ],
+      "iou": 0.9994,
+      "truth_angle": 12.0,
+      "angle_error": 0.0,
+      "truth_size": [
+        720,
+        520
+      ],
+      "size_error": 0.0
+    },
+    "rotated-30": {
+      "passed": true,
+      "failure_code": null,
+      "angle": -30.0,
+      "area_ratio": 0.3768,
+      "solidity": 0.9965,
+      "contrast": 124.38,
+      "segmentation_channel": "saturation",
+      "touches_edge": false,
+      "warnings": [],
+      "canvas": [
+        1100,
+        900
+      ],
+      "rectified": [
+        720,
+        520
+      ],
+      "iou": 0.99925,
+      "truth_angle": 30.0,
+      "angle_error": 0.0,
+      "truth_size": [
+        720,
+        520
+      ],
+      "size_error": 0.0
+    },
+    "perspective": {
+      "passed": true,
+      "failure_code": null,
+      "angle": 3.37,
+      "area_ratio": 0.3086,
+      "solidity": 0.9962,
+      "contrast": 124.35,
+      "segmentation_channel": "saturation",
+      "touches_edge": false,
+      "warnings": [],
+      "canvas": [
+        1100,
+        900
+      ],
+      "rectified": [
+        683,
+        453
+      ],
+      "iou": 0.99976
+    },
+    "irregular": {
+      "passed": true,
+      "failure_code": null,
+      "angle": 0.0,
+      "area_ratio": 0.3349,
+      "solidity": 0.9405,
+      "contrast": 125.63,
+      "segmentation_channel": "saturation",
+      "touches_edge": false,
+      "warnings": [],
+      "canvas": [
+        1100,
+        900
+      ],
+      "rectified": [
+        719,
+        519
+      ],
+      "iou": 0.99846
+    },
+    "glare": {
+      "passed": true,
+      "failure_code": null,
+      "angle": 0.08,
+      "area_ratio": 0.3769,
+      "solidity": 1.0,
+      "contrast": 111.69,
+      "segmentation_channel": "saturation",
+      "touches_edge": false,
+      "warnings": [],
+      "canvas": [
+        1100,
+        900
+      ],
+      "rectified": [
+        718,
+        518
+      ],
+      "iou": 0.99999,
+      "truth_angle": 0.0,
+      "angle_error": 0.08,
+      "truth_size": [
+        720,
+        520
+      ],
+      "size_error": 0.0038
+    },
+    "occluded": {
+      "passed": true,
+      "failure_code": null,
+      "angle": 0.0,
+      "area_ratio": 0.3186,
+      "solidity": 0.9139,
+      "contrast": 125.5,
+      "segmentation_channel": "saturation",
+      "touches_edge": false,
+      "warnings": [],
+      "canvas": [
+        1100,
+        900
+      ],
+      "rectified": [
+        719,
+        519
+      ],
+      "iou": 0.99889,
+      "truth_angle": 0.0,
+      "angle_error": 0.0,
+      "truth_size": [
+        720,
+        520
+      ],
+      "size_error": 0.0019
+    },
+    "round": {
+      "passed": true,
+      "failure_code": null,
+      "angle": 3.58,
+      "area_ratio": 0.2959,
+      "solidity": 0.9955,
+      "contrast": 104.26,
+      "segmentation_channel": "value",
+      "touches_edge": false,
+      "warnings": [],
+      "canvas": [
+        900,
+        900
+      ],
+      "rectified": [
+        553,
+        552
+      ],
+      "iou": 0.99546
+    },
+    "background-band": {
+      "passed": true,
+      "failure_code": null,
+      "angle": 0.0,
+      "area_ratio": 0.5114,
+      "solidity": 0.9979,
+      "contrast": 93.81,
+      "segmentation_channel": "value",
+      "touches_edge": false,
+      "warnings": [],
+      "canvas": [
+        900,
+        620
+      ],
+      "rectified": [
+        717,
+        398
+      ],
+      "iou": 0.99476
+    }
+  }
+}

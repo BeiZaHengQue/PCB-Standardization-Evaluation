@@ -105,6 +105,7 @@ class DetectionService:
         warnings = [
             *with_stage(template.warnings, STAGE_REFERENCE_BOARD),
             *with_stage(moving.warnings, STAGE_MOVING_BOARD),
+            *with_stage(alignment.quality.warnings, STAGE_ALIGNMENT),
         ]
         if not alignment.quality.passed or alignment.image is None:
             quality = self._failure_quality(

@@ -16,6 +16,10 @@ DEFAULT_REVIEW_WARNING_CODES = frozenset(
         "board_small_in_frame",
         "board_low_contrast",
         "board_irregular_shape",
+        # 对齐内点比例刚过通过线、尚未到稳定线：结果可用但必须人工复核。
+        "align_marginally_stable",
+        # 焊点在跨板比对下与错件分布重叠，结论不可靠，必须人工复核。
+        "region_solder_joint_unreliable",
     }
 )
 
@@ -24,7 +28,8 @@ DEFAULT_REVIEW_WARNING_CODES = frozenset(
 class Settings:
     """集中管理路径、上传限制和服务参数。
 
-    默认只监听本机回环地址；测试通过构造 Settings 指向临时目录，
+    默认监听所有网卡，手机在同一局域网内可直接访问；只想本机用时把
+    ``PCB_HOST`` 设成 ``127.0.0.1``。测试通过构造 Settings 指向临时目录，
     避免污染真实运行数据。
     """
 
@@ -32,10 +37,14 @@ class Settings:
     data_dir: Path
     logs_dir: Path
     app_version: str = "0.1.0"
-    host: str = "127.0.0.1"
+    host: str = "0.0.0.0"
     port: int = 8765
-    max_upload_bytes: int = 20 * 1024 * 1024
-    max_image_pixels: int = 80_000_000
+    # 本地运行、本机即数据库，不设人为上传门槛；0 表示不限制。
+    # 误传超大文件会整块进内存，日志记录实际字节数便于排查。
+    max_upload_bytes: int = 0
+    max_image_pixels: int = 0
+    # 未分配池保留天数：超期的手机上传图连同缩略图与文件登记一起惰性清理。
+    inbox_retention_days: int = 7
     default_page_size: int = 50
     max_page_size: int = 100
     cors_origin_regex: str = r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$"
@@ -60,6 +69,9 @@ class Settings:
     reference_cache_size: int = 8
     # 触发 quality.review_required 的告警码，可用 PCB_REVIEW_WARNING_CODES 覆盖。
     review_warning_codes: frozenset[str] = DEFAULT_REVIEW_WARNING_CODES
+    # 对齐内点比例的稳定线：低于该值即使通过也要人工复核。实测同板重拍
+    # 0.79~0.90、同型号不同板 0.27~0.30，默认取中间偏保守的 0.55。
+    align_review_inlier_ratio: float = 0.55
     # chain_drift 单独按最大闭环残差判定：告警码不分强弱，而真实会话中
     # 16px 级残差已出现肉眼可见错位，7.9px 及以下未见错位。0 表示不按残差复核。
     chain_drift_review_px: float = 10.0
@@ -68,8 +80,37 @@ class Settings:
     detector_weights: Path | None = None
     # 推理输入边长与置信度阈值。矫正图分辨率高（实测 2707x1103），
     # imgsz 过小会把小元件压缩到几乎没有像素，导致漏检。
+    # conf 取 0.15：自动标注是「给候选框、人工删」，漏检比误检代价高。
+    # 实测矫正图 0.25→0.15 的出框数：红板 6→15、绿板 94→120、蓝板 26→45，
+    # 新增框目视多数落在真实元件上；再降到 0.10 开始出现重复框和偏移。
     detector_imgsz: int = 1920
-    detector_conf: float = 0.25
+    detector_conf: float = 0.15
+    # 元件评估（模板逐框比对）MVP：只输出状态与分数，不出总分。
+    # 分数是归一化互相关（TM_CCOEFF_NORMED 最高分），对亮度/对比度差异不敏感。
+    # 阈值取自两块真实板（标准板与同型号另一块板，34 个框）与“板面最远处
+    # 作为错件位置”的对照分布；ComponentBody 真实最低 0.407 对应错件最高
+    # 0.406，边界很窄，真实缺陷样本仍需补测。
+    region_eval_enabled: bool = True
+    region_pass_score: float = 0.45
+    # 按 component_name 覆盖 pass_score，未命中的类别用 region_pass_score。
+    # SolderJoint 在跨板下与错件分布完全重叠，0.40 只是落在真实分布中部，
+    # 结论不可靠，报告由 region_solder_joint_unreliable 告警要求人工复核。
+    region_category_pass_scores: tuple[tuple[str, float], ...] = (
+        ("SolderJoint", 0.40),
+        ("ComponentBody", 0.41),
+        ("Lead", 0.52),
+        ("MountingHole", 0.50),
+    )
+    # 跨板拼接与单应残差实测 0~14.32px（中位 5.1、p90 13.89），小于该量的位移
+    # 分不清是形变还是元件偏移，取 15 不报 shifted；同板重拍 3~4px 不受影响。
+    region_shift_px: float = 15.0
+    region_min_size_px: int = 8
+    # 参考框内近黑像素占比达到该比例即判为板外黑边，不参与结论。
+    # 实测板内框 0~0.03，板边/四角框 0.49~0.77，取 0.3 留出余量。
+    region_outside_dark_ratio: float = 0.3
+    # 一次性简易前端目录；存在时挂到根路径，和 API 同源。正式前端由
+    # 前端同事的 Vue 工程负责，这里只放能点通全流程的单页。
+    frontend_dir: Path | None = None
 
     @property
     def kits_dir(self) -> Path:
@@ -78,6 +119,16 @@ class Settings:
     @property
     def file_registry_path(self) -> Path:
         return self.data_dir / "file_registry.json"
+
+    @property
+    def inbox_dir(self) -> Path:
+        """未分配池：手机拍摄上传、尚未归属任何套件的原图。"""
+
+        return self.data_dir / "inbox"
+
+    @property
+    def inbox_index_path(self) -> Path:
+        return self.inbox_dir / "index.json"
 
     @property
     def camera_sessions_dir(self) -> Path:
@@ -106,6 +157,8 @@ class Settings:
     def ensure_directories(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.kits_dir.mkdir(parents=True, exist_ok=True)
+        (self.inbox_dir / "images").mkdir(parents=True, exist_ok=True)
+        (self.inbox_dir / "thumbnails").mkdir(parents=True, exist_ok=True)
         self.camera_sessions_dir.mkdir(parents=True, exist_ok=True)
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -120,6 +173,10 @@ def load_settings(
     可用环境变量：
     - PCB_DATA_DIR：运行数据目录
     - PCB_LOGS_DIR：日志目录
+    - PCB_HOST / PCB_PORT：监听地址与端口（默认 0.0.0.0:8765，手机可直连）
+    - PCB_MAX_UPLOAD_BYTES / PCB_MAX_IMAGE_PIXELS：上传大小与像素上限，
+      默认 0 表示不限制
+    - PCB_INBOX_RETENTION_DAYS：未分配池保留天数（默认 7）
     - PCB_CAMERA_WIDTH / PCB_CAMERA_HEIGHT：未指定分辨率时的请求值
     - PCB_CAMERA_FPS：请求的采集帧率
     - PCB_CAMERA_FOURCC：请求的像素格式（默认 MJPG；设为空字符串则不请求）
@@ -128,9 +185,19 @@ def load_settings(
     - PCB_REVIEW_WARNING_CODES：触发人工复核的告警码，逗号分隔；设为空字符串表示
       只有质量未通过时才需要复核
     - PCB_CHAIN_DRIFT_REVIEW_PX：闭环残差超过该像素值即需要复核（默认 10，0 关闭）
+    - PCB_ALIGN_REVIEW_INLIER_RATIO：对齐内点比例低于该值时即使通过也要人工复核
+      （默认 0.55）
     - PCB_DETECTOR_WEIGHTS：检测权重文件或目录；未设置时扫描 project_root/models
     - PCB_DETECTOR_IMGSZ：检测推理输入边长（默认 1920）
-    - PCB_DETECTOR_CONF：检测置信度阈值（默认 0.25）
+    - PCB_DETECTOR_CONF：检测置信度阈值（默认 0.15）
+    - PCB_REGION_EVAL_ENABLED：是否启用模板逐框元件评估（默认 true）
+    - PCB_REGION_PASS_SCORE：归一化互相关通过门槛（默认 0.45）
+    - PCB_REGION_CATEGORY_PASS_SCORES：按类别覆盖门槛，格式
+      ``SolderJoint=0.40,ComponentBody=0.41``；空字符串表示不覆盖
+    - PCB_REGION_SHIFT_PX：允许位移像素（默认 15；跨板形变实测 0~14.32px）
+    - PCB_REGION_MIN_SIZE_PX：可评估框的最小边长（默认 8）
+    - PCB_REGION_OUTSIDE_DARK_RATIO：参考框近黑像素占比达到该值判板外（默认 0.3）
+    - PCB_FRONTEND_DIR：简易前端静态目录（默认 ``frontend/mvp``；目录不存在则不挂载）
     """
 
     resolved_data_dir = data_dir or Path(
@@ -143,6 +210,11 @@ def load_settings(
         project_root=PROJECT_ROOT,
         data_dir=Path(resolved_data_dir).resolve(),
         logs_dir=Path(resolved_logs_dir).resolve(),
+        host=os.environ.get("PCB_HOST", "0.0.0.0").strip() or "0.0.0.0",
+        port=_env_int("PCB_PORT", 8765),
+        max_upload_bytes=_env_int("PCB_MAX_UPLOAD_BYTES", 0),
+        max_image_pixels=_env_int("PCB_MAX_IMAGE_PIXELS", 0),
+        inbox_retention_days=_env_int("PCB_INBOX_RETENTION_DAYS", 7),
         camera_default_width=_env_int("PCB_CAMERA_WIDTH", 1280),
         camera_default_height=_env_int("PCB_CAMERA_HEIGHT", 720),
         camera_target_fps=_env_int("PCB_CAMERA_FPS", 30),
@@ -151,9 +223,28 @@ def load_settings(
         max_capture_frames=_env_int("PCB_MAX_CAPTURE_FRAMES", 500),
         review_warning_codes=_env_codes("PCB_REVIEW_WARNING_CODES"),
         chain_drift_review_px=_env_float("PCB_CHAIN_DRIFT_REVIEW_PX", 10.0),
+        align_review_inlier_ratio=_env_float("PCB_ALIGN_REVIEW_INLIER_RATIO", 0.55),
         detector_weights=_env_optional_path("PCB_DETECTOR_WEIGHTS"),
         detector_imgsz=_env_int("PCB_DETECTOR_IMGSZ", 1920),
-        detector_conf=_env_float("PCB_DETECTOR_CONF", 0.25),
+        detector_conf=_env_float("PCB_DETECTOR_CONF", 0.15),
+        region_eval_enabled=_env_bool("PCB_REGION_EVAL_ENABLED", True),
+        region_pass_score=_env_float("PCB_REGION_PASS_SCORE", 0.45),
+        region_category_pass_scores=_env_category_scores(
+            "PCB_REGION_CATEGORY_PASS_SCORES",
+            (
+                ("SolderJoint", 0.40),
+                ("ComponentBody", 0.41),
+                ("Lead", 0.52),
+                ("MountingHole", 0.50),
+            ),
+        ),
+        region_shift_px=_env_float("PCB_REGION_SHIFT_PX", 15.0),
+        region_min_size_px=_env_int("PCB_REGION_MIN_SIZE_PX", 8),
+        region_outside_dark_ratio=_env_float(
+            "PCB_REGION_OUTSIDE_DARK_RATIO", 0.3
+        ),
+        frontend_dir=_env_optional_path("PCB_FRONTEND_DIR")
+        or (PROJECT_ROOT / "frontend" / "mvp"),
     )
 
 
@@ -180,6 +271,34 @@ def _env_float(name: str, default: float) -> float:
     except ValueError:
         return default
     return parsed if parsed >= 0 else default
+
+
+def _env_category_scores(
+    name: str, default: tuple[tuple[str, float], ...]
+) -> tuple[tuple[str, float], ...]:
+    """解析 ``类别=分数,类别=分数``；未设置用默认，设为空字符串则清空覆盖。"""
+
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    scores: list[tuple[str, float]] = []
+    for part in value.split(","):
+        category, _, raw_score = part.partition("=")
+        category = category.strip()
+        try:
+            score = float(raw_score)
+        except ValueError:
+            continue
+        if category and 0.0 < score <= 1.0:
+            scores.append((category, score))
+    return tuple(scores)
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _env_int(name: str, default: int) -> int:

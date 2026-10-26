@@ -102,6 +102,49 @@ def submit_detection_job(
     return response.json()["data"]
 
 
+def submit_stitching_job(
+    client: TestClient, kit_id: str, payload: dict
+) -> dict:
+    response = client.post(
+        f"/api/v1/kits/{kit_id}/stitching-jobs", json=payload
+    )
+    assert response.status_code == 202, response.text
+    return response.json()["data"]
+
+
+def make_overlapping_tiles() -> list[np.ndarray]:
+    """把一块 800×600 的板放在 1100×900 画布上，切成四张有重叠的 500×400。"""
+
+    scene, _ = make_board_scene(
+        board_width=800,
+        board_height=600,
+        canvas_width=1100,
+        canvas_height=900,
+    )
+    return [
+        scene[y : y + 400, x : x + 500].copy()
+        for x, y in ((0, 0), (400, 0), (400, 300), (0, 300))
+    ]
+
+
+def capture_tiles(
+    client: TestClient,
+    camera_backend: FakeCameraBackend,
+    session_id: str,
+    tiles: list[np.ndarray],
+) -> list[str]:
+    capture_ids = []
+    for tile in tiles:
+        camera_backend.camera.set_frame(tile)
+        time.sleep(0.08)
+        response = client.post(
+            f"/api/v1/camera/sessions/{session_id}/captures", json={}
+        )
+        assert response.status_code == 201, response.text
+        capture_ids.append(response.json()["data"]["capture_id"])
+    return capture_ids
+
+
 def test_image_processing_freezes_template_and_runs_detection_report(
     processing_client: TestClient,
 ) -> None:
@@ -168,7 +211,8 @@ def test_image_processing_freezes_template_and_runs_detection_report(
     assert detected["preparation_id"] == result["preparation_id"]
     assert detected["rectified_image_id"] == result["rectified_image_id"]
     assert detected["report_file_id"]
-    assert detected["evaluation"]["status"] == "not_available"
+    # 本用例没有标注，元件评估应明确返回 no_annotations。
+    assert detected["evaluation"]["status"] == "no_annotations"
     assert detected["evaluation"]["items"] == []
     assert detected["quality"]["passed"] is True
     assert detected["quality"]["review_required"] is False
@@ -185,7 +229,7 @@ def test_image_processing_freezes_template_and_runs_detection_report(
     assert report["report_version"] == 1
     assert report["standard_template"]["template_id"] == template["id"]
     assert report["detection"]["job_id"] == detection["id"]
-    assert report["evaluation"]["reason"] == "component_inspection_unavailable"
+    assert report["evaluation"]["reason"] == "no_confirmed_annotations"
     assert report["review_required"] is False
     assert report["warnings"] == detected["quality"]["warnings"]
     assert report["artifacts"]["rectified_image_url"] == result["rectified_image_url"]
@@ -278,25 +322,9 @@ def test_processing_from_captures_stitches_before_extracting(
         kit = create_kit(client)
         session_id = open_session(client)["session_id"]
 
-        scene, _ = make_board_scene(
-            board_width=800,
-            board_height=600,
-            canvas_width=1100,
-            canvas_height=900,
+        capture_ids = capture_tiles(
+            client, camera_backend, session_id, make_overlapping_tiles()
         )
-        tiles = [
-            scene[y : y + 400, x : x + 500].copy()
-            for x, y in ((0, 0), (400, 0), (400, 300), (0, 300))
-        ]
-        capture_ids = []
-        for tile in tiles:
-            camera_backend.camera.set_frame(tile)
-            time.sleep(0.08)
-            response = client.post(
-                f"/api/v1/camera/sessions/{session_id}/captures", json={}
-            )
-            assert response.status_code == 201, response.text
-            capture_ids.append(response.json()["data"]["capture_id"])
 
         processing = wait_for_job(
             client,
@@ -327,6 +355,114 @@ def test_processing_from_captures_stitches_before_extracting(
         frozen = freeze_template(client, kit["id"], result["preparation_id"])
         assert frozen["template"]["source_image_id"] == result["stitched_image_id"]
         assert frozen["image"]["kind"] == "standard_stitched"
+
+
+def test_processing_from_stitched_image_matches_capture_path(tmp_path) -> None:
+    """阶段 C：image_id（先拼接）与 capture_ids（拼接+处理一步）结果必须一致。
+
+    两条路径最终都调用 ``PreparationService.prepare``，唯一差别是前者读取
+    拼接产物（JPEG q95）再提取，后者直接用内存拼接图。JPEG 往返会改变边缘
+    像素，因此验收口径是“语义一致”而不是像素相同：
+
+    - 拼接图本身逐字节一致（拼接是确定性的）；
+    - 矫正尺寸、角度、分割通道、面积比、实心度、quad 在实测容差内。
+    """
+
+    camera_backend = FakeCameraBackend(make_frame(width=500, height=400))
+    settings = Settings(
+        project_root=tmp_path,
+        data_dir=tmp_path / "data",
+        logs_dir=tmp_path / "logs",
+        max_upload_bytes=5_000_000,
+        max_image_pixels=2_000_000,
+    )
+    with TestClient(
+        create_app(settings, camera_backend=camera_backend)
+    ) as client:
+        kit = create_kit(client)
+        session_id = open_session(client)["session_id"]
+        capture_ids = capture_tiles(
+            client, camera_backend, session_id, make_overlapping_tiles()
+        )
+
+        stitching = wait_for_job(
+            client,
+            "/api/v1/stitching-jobs",
+            submit_stitching_job(
+                client, kit["id"], {"capture_ids": capture_ids}
+            )["job_id"],
+        )
+        assert stitching["status"] == "succeeded", stitching
+        stitched_image_id = stitching["result"]["image_id"]
+
+        via_image = wait_for_job(
+            client,
+            "/api/v1/processing-jobs",
+            submit_processing_job(
+                client, kit["id"], {"image_id": stitched_image_id}
+            )["job_id"],
+        )
+        via_captures = wait_for_job(
+            client,
+            "/api/v1/processing-jobs",
+            submit_processing_job(
+                client, kit["id"], {"capture_ids": capture_ids}
+            )["job_id"],
+        )
+
+        assert via_image["status"] == "succeeded", via_image
+        assert via_captures["status"] == "succeeded", via_captures
+        image_result = via_image["result"]
+        capture_result = via_captures["result"]
+
+        assert image_result["source_image_id"] == stitched_image_id
+        assert image_result["stitched_image_id"] is None
+        assert capture_result["stitched_image_id"]
+        assert capture_result["stitched_image_id"] != stitched_image_id
+
+        # 拼接确定性：两次独立拼接的输出逐字节一致。
+        first = client.get(image_result["source_image_url"])
+        second = client.get(capture_result["stitched_image_url"])
+        assert first.status_code == 200
+        assert second.status_code == 200
+        assert first.content == second.content
+
+        # 合成锐边场景实测：尺寸差 ≤5px、角度差 0、实心度差 0.0069；
+        # 真实六会话实测：角度差 ≤0.16°、quad 差 ≤5.41px、面积比差 ≤0.0003。
+        # 下面门槛在实测基础上留余量，不放宽到失去判别力。
+        assert abs(image_result["width"] - capture_result["width"]) <= 8
+        assert abs(image_result["height"] - capture_result["height"]) <= 8
+        board_image = image_result["board"]
+        board_capture = capture_result["board"]
+        assert (
+            abs(board_image["angle"] - board_capture["angle"]) <= 0.3
+        )
+        quality_image = board_image["quality"]
+        quality_capture = board_capture["quality"]
+        assert (
+            quality_image["segmentation_channel"]
+            == quality_capture["segmentation_channel"]
+        )
+        assert (
+            abs(quality_image["area_ratio"] - quality_capture["area_ratio"])
+            <= 0.01
+        )
+        assert (
+            abs(quality_image["solidity"] - quality_capture["solidity"])
+            <= 0.01
+        )
+        quad_delta = np.abs(
+            np.asarray(board_image["quad"], dtype=np.float32)
+            - np.asarray(board_capture["quad"], dtype=np.float32)
+        )
+        assert float(quad_delta.max()) <= 8.0
+        assert image_result["quality"]["passed"] is True
+        assert capture_result["quality"]["passed"] is True
+        for url in (
+            image_result["rectified_image_url"],
+            capture_result["rectified_image_url"],
+        ):
+            assert client.get(url).status_code == 200
 
 
 def test_processing_and_detection_requests_are_validated(
@@ -388,3 +524,58 @@ def test_processing_and_detection_requests_are_validated(
     )
     assert unknown_report.status_code == 404
     assert unknown_report.json()["error"]["code"] == "job_not_found"
+
+
+def test_marginal_alignment_marks_detection_for_manual_review(tmp_path) -> None:
+    """内点比例落在通过线与稳定线之间时，结果仍可用但必须标记人工复核。"""
+
+    settings = Settings(
+        project_root=tmp_path,
+        data_dir=tmp_path / "data",
+        logs_dir=tmp_path / "logs",
+        max_upload_bytes=5_000_000,
+        max_image_pixels=2_000_000,
+        # 把稳定线抬到不可达，让正常对齐落进灰区。
+        align_review_inlier_ratio=1.01,
+    )
+    with TestClient(create_app(settings)) as client:
+        kit = create_kit(client)
+        standard = upload_scene(
+            client, kit["id"], make_board_scene()[0], "standard.png"
+        )
+        processing = wait_for_job(
+            client,
+            "/api/v1/processing-jobs",
+            submit_processing_job(
+                client, kit["id"], {"image_id": standard["image"]["id"]}
+            )["job_id"],
+        )
+        assert processing["status"] == "succeeded", processing
+        freeze_template(client, kit["id"], processing["result"]["preparation_id"])
+
+        detection = wait_for_job(
+            client,
+            "/api/v1/detection-jobs",
+            submit_detection_job(
+                client,
+                kit["id"],
+                {"preparation_id": processing["result"]["preparation_id"]},
+            )["job_id"],
+        )
+
+        assert detection["status"] == "succeeded", detection
+        quality = detection["result"]["quality"]
+        assert quality["passed"] is True
+        assert quality["review_required"] is True
+        warning = next(
+            item
+            for item in quality["warnings"]
+            if item["code"] == "align_marginally_stable"
+        )
+        assert warning["stage"] == "alignment"
+        assert quality["alignment"]["stability_runs"] == 3
+
+        report = client.get(
+            f"/api/v1/detection-jobs/{detection['id']}/report"
+        ).json()["data"]["report"]
+        assert report["review_required"] is True

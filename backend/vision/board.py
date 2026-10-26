@@ -27,7 +27,8 @@ class BoardOptions:
     分割在缩放到 ``max_working_dimension`` 的副本上完成，四边形和真实轮廓都换算
     回原图坐标后再对原图做透视矫正，因此输出保留原始细节。默认值面向
     720p/1080p 的拼接图。``approx_epsilon_ratio`` 只控制透视矫正四边形，
-    ``contour_epsilon_ratio`` 控制真实外轮廓的简化程度。
+    ``contour_epsilon_ratio`` 控制真实外轮廓的简化程度；``contour_max_deviation_px``
+    是简化后的最大弦高（原图像素），圆弧边不会因为按周长取容差而被切成折线。
     """
 
     max_working_dimension: int = 2000
@@ -36,6 +37,7 @@ class BoardOptions:
     min_solidity: float = 0.85
     approx_epsilon_ratio: float = 0.02
     contour_epsilon_ratio: float = 0.003
+    contour_max_deviation_px: float = 1.5
     quad_containment_tolerance_ratio: float = 0.001
     border_margin_ratio: float = 0.005
     min_contrast: float = 20.0
@@ -169,9 +171,12 @@ def extract_board(
         )
 
     # 真实外轮廓用于 mask 和矫正图，四边形只负责确定矫正坐标系。
-    contour = _scale_contour(
-        candidate.contour, 1.0 / scale, (height, width), opts
-    )
+    # mask 用未简化的轮廓填充：圆弧边一旦被简化成折线，弦外侧的板面会被
+    # 压黑，看起来就是切边。``contour`` 只保留轻度简化版本用于记录和绘制。
+    outline = _scale_outline(candidate.contour, 1.0 / scale, (height, width))
+    if outline is None:
+        outline = quad
+    contour = _simplify_outline(outline, opts)
     if contour is None:
         contour = quad
 
@@ -206,7 +211,7 @@ def extract_board(
             segmentation=candidate.channel,
         )
 
-    mask = _polygon_mask((height, width), contour)
+    mask = _polygon_mask((height, width), outline)
     rectified = cv2.warpPerspective(
         bgr,
         homography,
@@ -224,7 +229,7 @@ def extract_board(
         borderValue=0,
     )
     rectified = _apply_mask(rectified, rectified_mask)
-    bbox = _polygon_bbox(np.vstack([contour, quad]), width, height)
+    bbox = _polygon_bbox(np.vstack([outline, quad]), width, height)
     angle = _quad_angle(quad)
     touches_edge = _touches_edge(contour, (height, width), opts.border_margin_ratio)
     warnings = _collect_warnings(
@@ -271,7 +276,9 @@ def _segment_board(image: np.ndarray, opts: BoardOptions) -> _BoardCandidate | N
 
     只看饱和度会把焊盘、丝印、磨损等低饱和区域判成背景；只看亮度又容易被
     浅色背景干扰。把两者取并集可以补回板内低饱和区域，避免真实轮廓出现
-    大块缺口。灰度掩码继续作为深色/浅色场景的兜底。
+    大块缺口。并集同时也会放大误检：背景与板面的饱和度接近时（例如彩色桌面），
+    并集会把紧贴板边的背景带一起算进前景。因此亮度掩码单独作为候选参与评分，
+    由轮廓完整性决定取舍。
     """
 
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
@@ -289,6 +296,7 @@ def _segment_board(image: np.ndarray, opts: BoardOptions) -> _BoardCandidate | N
             cv2.bitwise_or(saturation_binary, value_binary),
             gray,
         ),
+        ("value", value_binary, value),
     )
 
     best: _BoardCandidate | None = None
@@ -301,10 +309,16 @@ def _segment_board(image: np.ndarray, opts: BoardOptions) -> _BoardCandidate | N
             # 前景覆盖接近整幅图说明没有可用的背景边界，不能当作板面。
             if candidate.area_ratio > opts.max_area_ratio:
                 continue
+            # 评分优先“轮廓完整”：实心度低说明轮廓被低饱和区域（丝印、焊盘、
+            # 磨痕）切出了内凹，这类缺口会在矫正时被当成板外压黑。
+            # contrast 来自不同通道（饱和度/灰度），尺度不可直接比较：饱和度
+            # 天然比灰度差异大，旧公式因此会让内凹的 saturation 候选胜出。
+            # 六张真实板图实测：实心度权重 2、contrast 权重 0.1 时，胜出的候选
+            # 都是轮廓完整的那一个（shape 或 value），其它场景排序不变。
             score = (
-                candidate.solidity
-                + min(candidate.contrast or 0.0, 255.0) / 255.0
+                2.0 * candidate.solidity
                 + candidate.area_ratio
+                + 0.1 * min(candidate.contrast or 0.0, 255.0) / 255.0
             )
             if score > best_score:
                 best = candidate
@@ -567,26 +581,40 @@ def _resize_for_analysis(image: np.ndarray, max_dimension: int) -> tuple[np.ndar
     return resized, scale
 
 
-def _scale_contour(
+def _scale_outline(
     contour: np.ndarray,
     factor: float,
     shape: tuple[int, int],
-    opts: BoardOptions,
 ) -> np.ndarray | None:
-    """把分析分辨率下的轮廓按 ``factor`` 换算坐标，裁剪并简化为多边形。"""
+    """把分析分辨率下的轮廓按 ``factor`` 换算坐标并裁剪到图像内。"""
 
     height, width = shape
     points = contour.reshape(-1, 2).astype(np.float32) * float(factor)
     points[:, 0] = np.clip(points[:, 0], 0.0, width - 1.0)
     points[:, 1] = np.clip(points[:, 1], 0.0, height - 1.0)
-    points = points.reshape(-1, 1, 2)
+    if len(points) < 3 or abs(float(cv2.contourArea(points))) <= 1.0:
+        return None
+    return points
 
+
+def _simplify_outline(
+    outline: np.ndarray, opts: BoardOptions
+) -> np.ndarray | None:
+    """轻量简化轮廓用于记录与绘制，弦高不超过 ``contour_max_deviation_px``。
+
+    容差取“周长比例”和“像素上限”的较小者：小图上按比例会得到更小的容差、
+    保留更多细节；正常尺寸（周长数千像素）时 1.5px 上限生效，圆弧边不会被
+    简化成折线。
+    """
+
+    points = outline.reshape(-1, 1, 2)
     perimeter = cv2.arcLength(points, True)
     if perimeter <= 0:
         return None
-    approx = cv2.approxPolyDP(
-        points, opts.contour_epsilon_ratio * perimeter, True
+    epsilon = min(
+        opts.contour_epsilon_ratio * perimeter, opts.contour_max_deviation_px
     )
+    approx = cv2.approxPolyDP(points, epsilon, True)
     polygon = approx.reshape(-1, 2).astype(np.float32)
     if len(polygon) < 3 or abs(float(cv2.contourArea(polygon))) <= 1.0:
         return None

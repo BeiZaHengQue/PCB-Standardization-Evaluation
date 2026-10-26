@@ -4,6 +4,8 @@ uvicorn==0.54.0
 pydantic==2.14.1
 python-multipart==0.0.32
 Pillow==12.3.0
+# 手机原图常为 HEIC；OpenCV 解码不了，上传时统一转 JPEG。
+pillow-heif==1.8.1
 
 # 测试依赖
 pytest==9.1.1

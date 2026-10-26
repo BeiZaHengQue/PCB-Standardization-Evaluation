@@ -17,15 +17,19 @@ from backend.core.errors import (
 from backend.services.kit_service import KitService
 from backend.storage.file_registry import FileRegistry
 from backend.storage.kit_store import KitStore
-from backend.utils.images import inspect_image, safe_original_filename
+from backend.utils.images import (
+    inspect_image,
+    safe_original_filename,
+    to_jpeg_bytes,
+)
 from backend.utils.time import now_iso, timestamp_slug
 from backend.vision.image_ops import load_bgr_image
 
 logger = logging.getLogger(__name__)
 
 # 上传图按用途分目录：标准图与待测图互不干扰，也不改对方的套件引用。
-_STANDARD_UPLOAD_SUBDIR = "standard/uploads"
-_DETECTION_UPLOAD_SUBDIR = "detection/uploads"
+STANDARD_UPLOAD_SUBDIR = "standard/uploads"
+DETECTION_UPLOAD_SUBDIR = "detection/uploads"
 STANDARD_IMAGE_KIND = "standard_uploaded"
 DETECTION_IMAGE_KIND = "detection_uploaded"
 
@@ -60,7 +64,7 @@ class ImageService:
             filename=filename,
             data=data,
             kind=STANDARD_IMAGE_KIND,
-            subdir=_STANDARD_UPLOAD_SUBDIR,
+            subdir=STANDARD_UPLOAD_SUBDIR,
         )
 
         try:
@@ -96,7 +100,7 @@ class ImageService:
             filename=filename,
             data=data,
             kind=DETECTION_IMAGE_KIND,
-            subdir=_DETECTION_UPLOAD_SUBDIR,
+            subdir=DETECTION_UPLOAD_SUBDIR,
         )
         logger.info(
             "上传待测图 kit_id=%s file_id=%s size=%sx%s",
@@ -119,6 +123,8 @@ class ImageService:
         """校验、落盘并登记一张上传图，失败时回滚已写入的部分。"""
 
         decoded = inspect_image(data, self.settings.max_image_pixels)
+        # HEIC 手机原图 OpenCV 读不了，落盘前统一转 JPEG，分辨率不变。
+        payload = to_jpeg_bytes(data) if decoded.transcode_to_jpeg else data
 
         file_id = str(uuid4())
         timestamp = now_iso()
@@ -128,7 +134,7 @@ class ImageService:
         relative_path = f"kits/{kit_id}/{subdir}/{stored_name}"
         absolute_path = self.settings.data_dir / relative_path
 
-        self.store.write_image_bytes(kit_id, stored_name, data, subdir=subdir)
+        self.store.write_image_bytes(kit_id, stored_name, payload, subdir=subdir)
 
         asset = {
             "id": file_id,
@@ -139,6 +145,8 @@ class ImageService:
             "height": decoded.height,
             "relative_url": f"/api/v1/files/{file_id}",
             "created_at": timestamp,
+            "size_bytes": len(payload),
+            "source_format": decoded.image_format,
         }
         record = {
             "file_id": file_id,
@@ -204,6 +212,55 @@ class ImageService:
             ),
             None,
         )
+
+    def register_adopted_image(
+        self,
+        kit_id: str,
+        *,
+        relative_path: str,
+        asset: dict[str, Any],
+        previous_record: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """登记一张已移动到套件目录的图片（本方法不搬文件）。
+
+        用于未分配池分配：文件先由调用方移入套件目录，这里只负责更新
+        文件登记与 ``images.json``。失败时把文件登记恢复成 ``previous_record``，
+        让调用方能把文件移回并保持未分配池一致。
+        """
+
+        kit = self.kit_service.get(kit_id)
+        record = {
+            "file_id": asset["id"],
+            "kit_id": kit["id"],
+            "relative_path": relative_path,
+            "content_type": asset["content_type"],
+            "original_filename": asset["original_filename"],
+            "created_at": asset["created_at"],
+        }
+        try:
+            self.registry.register(record)
+            self.store.add_image(kit["id"], asset)
+        except Exception:
+            if previous_record is not None:
+                self.registry.register(previous_record)
+            else:
+                self.registry.remove(asset["id"])
+            raise
+        return asset
+
+    def unregister_adopted_image(
+        self,
+        kit_id: str,
+        file_id: str,
+        previous_record: dict[str, Any] | None,
+    ) -> None:
+        """分配回滚：撤销 ``register_adopted_image`` 的登记，文件搬回由调用方负责。"""
+
+        self.store.remove_image(kit_id, file_id)
+        if previous_record is not None:
+            self.registry.register(previous_record)
+        else:
+            self.registry.remove(file_id)
 
     def _rollback_upload(self, kit_id: str, file_id: str, path: Path) -> None:
         for description, action in (

@@ -4,6 +4,7 @@ import time
 from collections.abc import Iterator
 from uuid import uuid4
 
+import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -13,7 +14,17 @@ from backend.main import create_app
 from backend.tests.helpers import (
     encode_image,
     make_board_scene,
+    upload_detection_image,
     upload_standard_image,
+)
+from backend.tests.test_camera import FakeCameraBackend, make_frame, open_session
+from backend.tests.test_processing_jobs import (
+    capture_tiles,
+    freeze_template,
+    make_overlapping_tiles,
+    submit_processing_job,
+    submit_stitching_job,
+    wait_for_job,
 )
 
 
@@ -52,13 +63,18 @@ def upload_scene(
     )
 
 
-def submit_detection_job(client: TestClient, kit_id: str, image_id: str) -> dict:
+def submit_detection_payload(
+    client: TestClient, kit_id: str, payload: dict
+) -> dict:
     response = client.post(
-        f"/api/v1/kits/{kit_id}/detection-jobs",
-        json={"image_id": image_id},
+        f"/api/v1/kits/{kit_id}/detection-jobs", json=payload
     )
     assert response.status_code == 202, response.text
     return response.json()["data"]
+
+
+def submit_detection_job(client: TestClient, kit_id: str, image_id: str) -> dict:
+    return submit_detection_payload(client, kit_id, {"image_id": image_id})
 
 
 def wait_for_detection_job(
@@ -153,6 +169,150 @@ def test_detection_job_normalizes_and_reuses_standard_cache(
     generic = client.get(f"/api/v1/jobs/{created['job_id']}")
     assert generic.status_code == 200
     assert generic.json()["data"]["type"] == "detection"
+
+
+def test_detection_accepts_three_inputs_with_consistent_reports(tmp_path) -> None:
+    """阶段 D：三条检测输入结果一致，报告同构。
+
+    - ``capture_ids``：检测任务内部拼接并提取；
+    - ``preparation_id``：复用已处理好的待测板（矫正图 JPEG q95）；
+    - ``image_id``：以拼接产物（JPEG q95）作为待测图。
+
+    对齐画布由标准模板决定，三条路径的 aligned 尺寸必须完全相同；内容差异
+    只来自 JPEG 往返，按阶段 C 的口径用 mean_abs 判定。
+    """
+
+    camera_backend = FakeCameraBackend(make_frame(width=500, height=400))
+    settings = Settings(
+        project_root=tmp_path,
+        data_dir=tmp_path / "data",
+        logs_dir=tmp_path / "logs",
+        max_upload_bytes=5_000_000,
+        max_image_pixels=2_000_000,
+    )
+    with TestClient(
+        create_app(settings, camera_backend=camera_backend)
+    ) as client:
+        kit = create_kit(client)
+        standard = upload_scene(
+            client, kit["id"], make_board_scene()[0], "standard.png"
+        )
+        standard_job = wait_for_job(
+            client,
+            "/api/v1/processing-jobs",
+            submit_processing_job(
+                client, kit["id"], {"image_id": standard["image"]["id"]}
+            )["job_id"],
+        )
+        assert standard_job["status"] == "succeeded", standard_job
+        freeze_template(
+            client, kit["id"], standard_job["result"]["preparation_id"]
+        )
+
+        session_id = open_session(client)["session_id"]
+        capture_ids = capture_tiles(
+            client, camera_backend, session_id, make_overlapping_tiles()
+        )
+
+        jobs: dict[str, dict] = {}
+        jobs["captures"] = wait_for_detection_job(
+            client,
+            submit_detection_payload(
+                client, kit["id"], {"capture_ids": capture_ids}
+            )["job_id"],
+        )
+        prepared = wait_for_job(
+            client,
+            "/api/v1/processing-jobs",
+            submit_processing_job(
+                client, kit["id"], {"capture_ids": capture_ids}
+            )["job_id"],
+        )
+        assert prepared["status"] == "succeeded", prepared
+        jobs["preparation"] = wait_for_detection_job(
+            client,
+            submit_detection_payload(
+                client,
+                kit["id"],
+                {"preparation_id": prepared["result"]["preparation_id"]},
+            )["job_id"],
+        )
+        stitched = wait_for_job(
+            client,
+            "/api/v1/stitching-jobs",
+            submit_stitching_job(
+                client, kit["id"], {"capture_ids": capture_ids}
+            )["job_id"],
+        )
+        assert stitched["status"] == "succeeded", stitched
+        jobs["image"] = wait_for_detection_job(
+            client,
+            submit_detection_payload(
+                client,
+                kit["id"],
+                {"image_id": stitched["result"]["image_id"]},
+            )["job_id"],
+        )
+
+        for name, job in jobs.items():
+            assert job["status"] == "succeeded", (name, job)
+            assert job["result"]["quality"]["alignment"]["passed"] is True
+
+        # 对齐画布由标准模板决定：三条路径尺寸必须完全一致。
+        dimensions = {
+            (job["result"]["width"], job["result"]["height"])
+            for job in jobs.values()
+        }
+        assert len(dimensions) == 1, dimensions
+
+        aligned: dict[str, np.ndarray] = {}
+        for name, job in jobs.items():
+            response = client.get(job["result"]["aligned_image_url"])
+            assert response.status_code == 200
+            image = cv2.imdecode(
+                np.frombuffer(response.content, np.uint8), cv2.IMREAD_COLOR
+            )
+            assert image is not None
+            aligned[name] = image
+
+        baseline = aligned["captures"]
+        for name, image in aligned.items():
+            assert image.shape == baseline.shape, (name, image.shape)
+            mean_abs = float(
+                np.abs(image.astype(np.int16) - baseline.astype(np.int16)).mean()
+            )
+            # 阶段 C 实测 JPEG 往返 mean_abs ≤3.27/255；留余量。
+            assert mean_abs <= 5.0, (name, mean_abs)
+
+        # 报告必须同构，且没有标注时元件评估明确返回 no_annotations。
+        reports: dict[str, dict] = {}
+        for name, job in jobs.items():
+            response = client.get(
+                f"/api/v1/detection-jobs/{job['id']}/report"
+            )
+            assert response.status_code == 200, response.text
+            reports[name] = response.json()["data"]["report"]
+
+        key_sets = {frozenset(report) for report in reports.values()}
+        assert len(key_sets) == 1, key_sets
+        for name, report in reports.items():
+            assert report["report_version"] == 1, name
+            assert report["evaluation"]["status"] == "no_annotations", name
+            assert report["evaluation"]["items"] == [], name
+            assert set(report["stages"]) == {
+                "stitching",
+                "preparation",
+                "alignment",
+            }, name
+            assert set(report["artifacts"]) == {
+                "source_image_url",
+                "stitched_image_url",
+                "rectified_image_url",
+                "aligned_image_url",
+                "overlay_image_url",
+            }, name
+            for warning in report["warnings"]:
+                assert set(warning) >= {"code", "message", "stage"}, name
 
 
 def test_detection_requests_are_validated(detection_client: TestClient) -> None:
@@ -253,3 +413,228 @@ def test_detection_reports_reference_board_failure(
     assert quality["reference_board"]["passed"] is False
     assert quality["moving_board"] is None
     assert quality["alignment"] is None
+
+
+def freeze_standard_template(
+    client: TestClient, kit_id: str, scene: np.ndarray
+) -> dict:
+    """上传标准图、跑一次处理任务并冻结模板，返回模板记录。"""
+
+    standard = upload_scene(client, kit_id, scene, "standard.png")
+    prepared = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit_id, {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+    assert prepared["status"] == "succeeded", prepared
+    return freeze_template(
+        client, kit_id, prepared["result"]["preparation_id"]
+    )["template"]
+
+
+def create_confirmed_annotation(
+    client: TestClient,
+    kit_id: str,
+    image_id: str,
+    bbox: dict,
+    component_name: str = "R1",
+) -> dict:
+    response = client.post(
+        f"/api/v1/kits/{kit_id}/annotations",
+        json={
+            "image_id": image_id,
+            "component_name": component_name,
+            "bbox_norm": bbox,
+            "status": "confirmed",
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["data"]
+
+
+def run_detection_report(
+    client: TestClient, kit_id: str, image_id: str
+) -> dict:
+    job = wait_for_detection_job(
+        client, submit_detection_job(client, kit_id, image_id)["job_id"]
+    )
+    assert job["status"] == "succeeded", job
+    response = client.get(f"/api/v1/detection-jobs/{job['id']}/report")
+    assert response.status_code == 200, response.text
+    return response.json()["data"]["report"]
+
+
+BOX = {"x": 0.3, "y": 0.3, "width": 0.2, "height": 0.2}
+
+
+def test_detection_report_evaluates_confirmed_annotations(
+    detection_client: TestClient,
+) -> None:
+    """模板坐标系里的 confirmed 标注逐框产出状态与分数。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    template = freeze_standard_template(client, kit["id"], make_board_scene()[0])
+    annotation = create_confirmed_annotation(
+        client, kit["id"], template["rectified_image_id"], BOX
+    )
+    moving = upload_detection_image(
+        client,
+        kit["id"],
+        data=encode_image(make_board_scene(angle=9.0, offset=(90, -40))[0]),
+        filename="moving.png",
+    )
+
+    report = run_detection_report(client, kit["id"], moving["image"]["id"])
+
+    evaluation = report["evaluation"]
+    assert evaluation["status"] == "available", evaluation
+    assert evaluation["engine"] == "template_compare"
+    assert evaluation["skipped"] == 0
+    assert evaluation["summary"]["total"] == 1
+    assert evaluation["summary"].get("pass", 0) + evaluation["summary"].get(
+        "shifted", 0
+    ) + evaluation["summary"].get("changed", 0) + evaluation["summary"].get(
+        "unknown", 0
+    ) == 1
+
+    [item] = evaluation["items"]
+    assert item["annotation_id"] == annotation["id"]
+    assert item["component_name"] == "R1"
+    assert item["bbox_px"][2] > 0 and item["bbox_px"][3] > 0
+    assert item["status"] in {"pass", "shifted", "changed", "unknown"}
+    if item["status"] != "unknown":
+        assert item["score"] is not None
+        assert item["offset_px"] is not None
+
+    # 总览证据图必须可下载；pass 项不单独生成逐项对比图。
+    overlay_url = evaluation["overlay_image_url"]
+    assert overlay_url, evaluation
+    overlay = client.get(overlay_url)
+    assert overlay.status_code == 200
+    assert overlay.headers["content-type"] == "image/jpeg"
+    assert len(overlay.content) > 5_000
+    if item["status"] == "pass":
+        assert item["evidence_image_url"] is None
+
+
+def test_detection_report_flags_modified_region(
+    detection_client: TestClient,
+) -> None:
+    """待测板对应区域被涂掉时，逐框结论应为 changed。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    template = freeze_standard_template(client, kit["id"], make_board_scene()[0])
+    create_confirmed_annotation(
+        client, kit["id"], template["rectified_image_id"], BOX
+    )
+
+    # 场景里板面位于 (190, 190)，把标注框覆盖的板面区域涂成底色。
+    scene = make_board_scene()[0]
+    board_x, board_y = 190, 190
+    height, width = scene.shape[:2]
+    x0 = board_x + int(BOX["x"] * 720)
+    y0 = board_y + int(BOX["y"] * 520)
+    x1 = board_x + int((BOX["x"] + BOX["width"]) * 720)
+    y1 = board_y + int((BOX["y"] + BOX["height"]) * 520)
+    assert x1 < width and y1 < height
+    scene[y0:y1, x0:x1] = (28, 52, 34)
+    moving = upload_detection_image(
+        client, kit["id"], data=encode_image(scene), filename="moving-modified.png"
+    )
+
+    report = run_detection_report(client, kit["id"], moving["image"]["id"])
+
+    evaluation = report["evaluation"]
+    assert evaluation["status"] == "available", evaluation
+    [item] = evaluation["items"]
+    assert item["status"] == "changed", item
+    assert item["score"] is not None and item["score"] < 0.45
+
+    # changed 项必须带逐项证据图，且图能下载。
+    evidence_url = item["evidence_image_url"]
+    assert evidence_url, item
+    evidence = client.get(evidence_url)
+    assert evidence.status_code == 200
+    assert evidence.headers["content-type"] == "image/jpeg"
+    assert len(evidence.content) > 1_000
+
+
+def test_detection_report_flags_solder_joint_review(
+    detection_client: TestClient,
+) -> None:
+    """含焊点标注时，评估要显式要求人工复核焊点结论。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    template = freeze_standard_template(client, kit["id"], make_board_scene()[0])
+    create_confirmed_annotation(
+        client,
+        kit["id"],
+        template["rectified_image_id"],
+        BOX,
+        component_name="SolderJoint",
+    )
+    moving = upload_detection_image(
+        client,
+        kit["id"],
+        data=encode_image(make_board_scene(angle=6.0)[0]),
+        filename="moving-solder.png",
+    )
+
+    report = run_detection_report(client, kit["id"], moving["image"]["id"])
+
+    evaluation = report["evaluation"]
+    assert evaluation["status"] == "available", evaluation
+    codes = {warning["code"] for warning in evaluation["warnings"]}
+    assert "region_solder_joint_unreliable" in codes, evaluation["warnings"]
+    assert evaluation["review_required"] is True
+
+    # 顶层报告同样汇总这条告警，并把整个报告标记为需复核。
+    assert any(
+        warning.get("code") == "region_solder_joint_unreliable"
+        and warning.get("stage") == "evaluation"
+        for warning in report["warnings"]
+    ), report["warnings"]
+    assert report["review_required"] is True
+
+
+def test_detection_report_skips_annotations_outside_template_frame(
+    detection_client: TestClient,
+) -> None:
+    """标在标准原图坐标系上的标注无法映射到模板，只计数不评估。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    standard = upload_scene(
+        client, kit["id"], make_board_scene()[0], "standard.png"
+    )
+    prepared = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+    assert prepared["status"] == "succeeded", prepared
+    freeze_template(client, kit["id"], prepared["result"]["preparation_id"])
+    create_confirmed_annotation(
+        client, kit["id"], standard["image"]["id"], BOX
+    )
+    moving = upload_detection_image(
+        client,
+        kit["id"],
+        data=encode_image(make_board_scene(angle=9.0, offset=(90, -40))[0]),
+        filename="moving.png",
+    )
+
+    report = run_detection_report(client, kit["id"], moving["image"]["id"])
+
+    evaluation = report["evaluation"]
+    assert evaluation["status"] == "no_annotations", evaluation
+    assert evaluation["reason"] == "annotations_not_in_template_coordinates"
+    assert evaluation["skipped"] == 1
+    assert evaluation["items"] == []

@@ -44,7 +44,7 @@ CPU 版把 `--index-url` 换成默认索引即可。验证：
 |---|---|---|
 | `PCB_DETECTOR_WEIGHTS` | 依次扫描 `models/`、`mode/` | 权重文件或目录 |
 | `PCB_DETECTOR_IMGSZ` | `1920` | 推理输入边长 |
-| `PCB_DETECTOR_CONF` | `0.25` | 置信度阈值 |
+| `PCB_DETECTOR_CONF` | `0.15` | 置信度阈值（自动标注产候选框，漏检代价高于误检） |
 
 未设置 `PCB_DETECTOR_WEIGHTS` 时按 `models/` → `mode/` 顺序查找：`mode/checkpoint/`
 是同事在仓库里用 LFS 交付的路径，`models/` 是本地存放的习惯路径。LFS 未拉取时

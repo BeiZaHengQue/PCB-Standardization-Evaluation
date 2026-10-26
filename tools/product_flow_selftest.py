@@ -8,8 +8,25 @@
     .\\.venv\\Scripts\\python.exe tools\\product_flow_selftest.py `
         --moving-image .scratch\\final_check\\40d777e3_final_mesh.jpg
 
-``--moving-image`` 是同一块板的第二张图，用于检测阶段；不传时只跑拼接与
-板面处理。产物和汇总写到 ``data/test_runs/product_flow_<时间>/``。
+``--moving-image`` 是同一块板的第二张图，用于检测阶段；也可以用
+``--detection-session`` 直接取另一会话的拼接结果作为待测图（推荐，走
+``image_id`` 路径）。两者都不传时只跑拼接与板面处理。产物和汇总写到
+``data/test_runs/product_flow_<时间>/``。真实同板端到端示例：
+
+    .\\.venv\\Scripts\\python.exe tools\\product_flow_selftest.py `
+        --sessions 0ced4a7e,ab71723d `
+        --processing-session 0ced4a7e --detection-session ab71723d
+
+已有拼接结果做评估对比时，用 ``--standard-image`` 跳过拼接：
+
+    .\\.venv\\Scripts\\python.exe tools\\product_flow_selftest.py `
+        --standard-image data\\test_runs\\stitching_x\\stitched_x.jpg `
+        --moving-image data\\test_runs\\stitching_y\\stitched_y.jpg
+
+自动标注产出的是 ``candidate``，脚本默认用 ``bulk-review`` 全部确认为
+``confirmed``，这样检测报告里的 ``evaluation`` 才会是 ``available``；
+``--skip-annotations`` 跳过标注与确认，此时只要求 ``evaluation`` 不为
+``available``。
 
 ``--baseline`` 指定基线 JSON 时，会逐会话比对帧数、画布尺寸、质量结果、
 告警、边数、精修接受数、接缝采样数与最大位移；耗时只记录，不参与判定。
@@ -125,26 +142,41 @@ def download(
     }
 
 
-def upload_image(base_url: str, kit_id: str, path: Path) -> dict[str, Any]:
+def upload_image(
+    base_url: str, kit_id: str, path: Path, *, standard: bool = False
+) -> dict[str, Any]:
+    """上传图片；``standard=True`` 走标准图接口（不自动标注，由用例自己触发）。
+
+    标准图与待测图是两个接口，后者上传的图片带 ``kind=detection``，不能再
+    作为标准模板来源。
+    """
+
     boundary = f"----pcbFlow{uuid.uuid4().hex}"
-    body = b"".join(
-        [
-            f"--{boundary}\r\n".encode("ascii"),
-            (
-                'Content-Disposition: form-data; name="file"; '
-                f'filename="{path.name}"\r\n'
-            ).encode("utf-8"),
-            b"Content-Type: application/octet-stream\r\n\r\n",
-            path.read_bytes(),
-            b"\r\n",
-            f"--{boundary}--\r\n".encode("ascii"),
-        ]
-    )
+    parts = [
+        f"--{boundary}\r\n".encode("ascii"),
+        (
+            'Content-Disposition: form-data; name="file"; '
+            f'filename="{path.name}"\r\n'
+        ).encode("utf-8"),
+        b"Content-Type: application/octet-stream\r\n\r\n",
+        path.read_bytes(),
+        b"\r\n",
+    ]
+    if standard:
+        parts.extend(
+            [
+                f"--{boundary}\r\n".encode("ascii"),
+                b'Content-Disposition: form-data; name="auto_annotate"\r\n\r\n',
+                b"false\r\n",
+            ]
+        )
+    parts.append(f"--{boundary}--\r\n".encode("ascii"))
+    endpoint = "standard-image" if standard else "images"
     data, _ = request(
         base_url,
         "POST",
-        f"/api/v1/kits/{kit_id}/images",
-        body=body,
+        f"/api/v1/kits/{kit_id}/{endpoint}",
+        body=b"".join(parts),
         content_type=f"multipart/form-data; boundary={boundary}",
     )
     return data["image"]
@@ -218,13 +250,38 @@ def compare_baseline(
     return problems
 
 
-def validate_report(report: dict[str, Any], detected: dict[str, Any]) -> list[str]:
+def validate_report(
+    report: dict[str, Any],
+    detected: dict[str, Any],
+    *,
+    expect_evaluation_available: bool,
+) -> list[str]:
     problems = []
     if report.get("report_version") != 1:
         problems.append(f"report_version={report.get('report_version')!r}，期望 1")
     evaluation = report.get("evaluation") or {}
-    if evaluation.get("status") != "not_available":
-        problems.append(f"evaluation.status={evaluation.get('status')!r}")
+    status = evaluation.get("status")
+    if expect_evaluation_available:
+        if status != "available":
+            problems.append(
+                f"evaluation.status={status!r}，期望 available"
+                f"（reason={evaluation.get('reason')!r}）"
+            )
+        else:
+            summary = evaluation.get("summary") or {}
+            counts = sum(
+                int(summary.get(key) or 0)
+                for key in ("pass", "shifted", "changed", "unknown")
+            )
+            if counts != int(summary.get("total") or 0):
+                problems.append(
+                    f"evaluation.summary 分项合计 {counts} != total "
+                    f"{summary.get('total')}"
+                )
+            if not evaluation.get("items"):
+                problems.append("evaluation.status=available 但没有 items")
+    elif status == "available":
+        problems.append("跳过了标注确认，evaluation 却是 available")
     for key in ("kit", "standard_template", "detection", "stages", "artifacts"):
         if key not in report:
             problems.append(f"报告缺少 {key}")
@@ -240,8 +297,13 @@ def run_auto_annotation(
     kit_id: str,
     run_dir: Path,
     job_timeout: float,
-) -> list[str]:
-    """冻结模板后跑自动标注，返回问题列表（空表示通过）。"""
+    *,
+    confirm: bool = True,
+) -> tuple[list[str], int]:
+    """冻结模板后跑自动标注，返回（问题列表，已确认标注数）。
+
+    检测器写出的都是 ``candidate``；``confirm=True`` 时批量确认，评估才有输入。
+    """
 
     problems: list[str] = []
     try:
@@ -252,13 +314,13 @@ def run_auto_annotation(
             {},
         )
     except ApiError as exc:
-        return [f"自动标注无法启动：{exc}"]
+        return [f"自动标注无法启动：{exc}"], 0
 
     started = time.perf_counter()
     job = poll(base_url, "/api/v1/jobs", created["job_id"], job_timeout)
     seconds = time.perf_counter() - started
     if job["status"] != "succeeded":
-        return [f"自动标注失败：{job['error']}"]
+        return [f"自动标注失败：{job['error']}"], 0
 
     result = job["result"]
     envelope, _ = request(
@@ -295,6 +357,78 @@ def run_auto_annotation(
         f"kept={result['kept']} replaced={result['replaced']} "
         f"detector={result['detector']}"
     )
+    confirmed = 0
+    if confirm and listing:
+        try:
+            reviewed, _ = request(
+                base_url,
+                "POST",
+                f"/api/v1/kits/{kit_id}/annotations/bulk-review",
+                {
+                    "annotation_ids": [item["id"] for item in listing],
+                    "action": "confirm",
+                },
+            )
+        except ApiError as exc:
+            problems.append(f"批量确认标注失败：{exc}")
+        else:
+            confirmed = reviewed["updated"]
+            if reviewed["failed"]:
+                problems.append(f"批量确认有失败项：{reviewed['failed'][:3]}")
+            if confirmed != len(listing):
+                problems.append(
+                    f"确认数量 {confirmed} != 列表 {len(listing)}"
+                )
+            print(f"批量确认标注 {confirmed} 条")
+    return problems, confirmed
+
+
+def download_evaluation_artifacts(
+    base_url: str,
+    report: dict[str, Any],
+    detected: dict[str, Any],
+    run_dir: Path,
+) -> list[str]:
+    """下载评估总览图与非 pass 项的逐项证据图，返回问题列表。"""
+
+    problems: list[str] = []
+    evaluation = detected.get("evaluation") or report.get("evaluation") or {}
+    if evaluation.get("status") != "available":
+        return problems
+    overlay_url = evaluation.get("overlay_image_url")
+    if not overlay_url:
+        problems.append("评估状态 available 但缺少 overlay_image_url")
+    else:
+        info = download(
+            base_url,
+            overlay_url,
+            run_dir / "evaluation_overlay.jpg",
+            expect_image=True,
+        )
+        print(
+            f"评估证据总览 {info['content_type']} {info['bytes']}B"
+            f" cache={info['cache_control'] or '-'}"
+        )
+    for index, item in enumerate(evaluation.get("items") or []):
+        status = item.get("status")
+        evidence_url = item.get("evidence_image_url")
+        if status == "pass":
+            if evidence_url:
+                problems.append(
+                    f"pass 项不应有逐项证据图：{item.get('annotation_id')}"
+                )
+            continue
+        if not evidence_url:
+            problems.append(
+                f"{status} 项缺少逐项证据图：{item.get('annotation_id')}"
+            )
+            continue
+        download(
+            base_url,
+            evidence_url,
+            run_dir / f"evidence_{index:03d}_{status}.jpg",
+            expect_image=True,
+        )
     return problems
 
 
@@ -312,10 +446,22 @@ def main() -> int:
         help="用于板面处理与检测的会话前缀",
     )
     parser.add_argument(
+        "--standard-image",
+        type=Path,
+        default=None,
+        help="跳过拼接，直接上传该图片作为标准图（配合 --moving-image 做评估对比）",
+    )
+    detection_input = parser.add_mutually_exclusive_group()
+    detection_input.add_argument(
         "--moving-image",
         type=Path,
         default=None,
         help="检测阶段的待测图（同一块板）；不传则跳过检测",
+    )
+    detection_input.add_argument(
+        "--detection-session",
+        default=None,
+        help="用该会话的拼接结果作为待测图（走 image_id 路径）",
     )
     parser.add_argument("--baseline", type=Path, default=None)
     parser.add_argument("--write-baseline", type=Path, default=None)
@@ -354,7 +500,7 @@ def main() -> int:
     problems: list[str] = []
     kept: list[tuple[str, dict[str, Any]]] = []
     try:
-        for target in targets:
+        for target in targets if args.standard_image is None else []:
             session_id, capture_ids = load_session(target)
             started = time.perf_counter()
             created, _ = request(
@@ -409,9 +555,18 @@ def main() -> int:
             )
             print(f"基线已写入 {args.write_baseline}")
 
-        selected = next(
-            (item for item in kept if item[0] == args.processing_session), None
-        )
+        if args.standard_image is not None:
+            uploaded = upload_image(
+                base_url, kit_id, args.standard_image, standard=True
+            )
+            selected: tuple[str, dict[str, Any]] | None = (
+                "standard",
+                {"image_id": uploaded["id"]},
+            )
+        else:
+            selected = next(
+                (item for item in kept if item[0] == args.processing_session), None
+            )
         if selected is None:
             problems.append(f"会话 {args.processing_session} 没有成功拼接结果")
         else:
@@ -453,21 +608,41 @@ def main() -> int:
                     f"{content['bytes']}B template=v{template['version']}"
                 )
 
+                confirmed = 0
                 if not args.skip_annotations:
-                    problems.extend(
-                        run_auto_annotation(
-                            base_url, kit_id, run_dir, args.job_timeout
-                        )
+                    annotation_problems, confirmed = run_auto_annotation(
+                        base_url, kit_id, run_dir, args.job_timeout
                     )
+                    problems.extend(annotation_problems)
 
+                detection_image: dict[str, Any] | None = None
                 if args.moving_image is not None:
-                    moving = upload_image(base_url, kit_id, args.moving_image)
+                    detection_image = upload_image(
+                        base_url, kit_id, args.moving_image
+                    )
+                elif args.detection_session is not None:
+                    matched = next(
+                        (
+                            item
+                            for item in kept
+                            if item[0] == args.detection_session
+                        ),
+                        None,
+                    )
+                    if matched is None:
+                        problems.append(
+                            f"待测会话 {args.detection_session} 没有成功拼接结果"
+                        )
+                    else:
+                        detection_image = {"id": matched[1]["image_id"]}
+
+                if detection_image is not None:
                     started = time.perf_counter()
                     created, _ = request(
                         base_url,
                         "POST",
                         f"/api/v1/kits/{kit_id}/detection-jobs",
-                        {"image_id": moving["id"]},
+                        {"image_id": detection_image["id"]},
                     )
                     job = poll(
                         base_url, "/api/v1/detection-jobs", created["job_id"],
@@ -488,7 +663,13 @@ def main() -> int:
                             json.dumps(report, ensure_ascii=False, indent=2),
                             encoding="utf-8",
                         )
-                        problems.extend(validate_report(report, detected))
+                        problems.extend(
+                            validate_report(
+                                report,
+                                detected,
+                                expect_evaluation_available=confirmed > 0,
+                            )
+                        )
                         for key in (
                             "rectified_image_url",
                             "aligned_image_url",
@@ -504,12 +685,26 @@ def main() -> int:
                                 run_dir / f"detection_{key}.jpg",
                                 expect_image=True,
                             )
+                        problems.extend(
+                            download_evaluation_artifacts(
+                                base_url, report, detected, run_dir
+                            )
+                        )
                         print(
                             f"检测 {seconds:.2f}s 尺寸={detected['width']}x"
                             f"{detected['height']} cache={detected['reference_cache_hit']} "
                             f"evaluation={detected['evaluation']['status']} "
                             f"review={detected['quality']['review_required']}"
                         )
+                        summary = detected["evaluation"].get("summary")
+                        if summary:
+                            print(
+                                f"  评估 total={summary.get('total', 0)} "
+                                f"pass={summary.get('pass', 0)} "
+                                f"shifted={summary.get('shifted', 0)} "
+                                f"changed={summary.get('changed', 0)} "
+                                f"unknown={summary.get('unknown', 0)}"
+                            )
         if records:
             (run_dir / "stitching_summary.json").write_text(
                 json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8"

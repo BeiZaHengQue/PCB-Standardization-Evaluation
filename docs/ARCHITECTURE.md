@@ -60,10 +60,10 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/services/camera_service.py` | 采集会话、后台抓帧线程、单帧保存、预览、关闭与重启恢复 |
 | `backend/storage/camera_store.py` | 会话 JSON、采集帧 JPEG 的原子落盘 |
 | `backend/api/v1/camera.py` | 相机设备、会话、拍摄、帧列表、预览、关闭路由 |
-| `backend/services/job_service.py` | 单工作线程任务执行（拼接/板面处理/检测）、输入校验、结果落盘、进度持久化、重启中断恢复 |
+| `backend/services/job_service.py` | 单工作线程任务执行（拼接/板面处理/检测/自动标注）、输入校验、结果落盘、进度持久化、任务列表与排队任务取消、重启中断恢复 |
 | `backend/services/container.py` | 组合根：按依赖顺序装配存储、基础服务、流水线与任务层 |
 | `backend/storage/job_store.py` | `data/jobs/{job_id}.json` 的原子读写 |
-| `backend/api/v1/jobs.py` | 通用任务查询 |
+| `backend/api/v1/jobs.py` | 通用任务查询、任务列表、取消排队任务 |
 | `backend/api/v1/stitching.py` | 创建/查询拼接任务、把拼接图设为标准图 |
 | `backend/api/v1/processing.py` | 创建/查询板面处理任务、冻结标准模板 |
 | `backend/api/v1/detection.py` | 创建/查询检测任务、读取检测报告 |
@@ -203,8 +203,10 @@ data/jobs/{job_id}.json              任务状态、进度、结果/错误
 - HTTP 层只做参数校验和任务创建；实际拼接在 `ThreadPoolExecutor(max_workers=job_worker_count)` 中执行，默认 1 个工作线程，避免与相机抓帧线程争抢 CPU。
 - 创建任务时先校验套件、`capture_ids` 数量/重复/归属和采集帧文件存在，再写 `data/jobs/{job_id}.json`，最后提交执行器；只有已持久化的任务才会执行。
 - 执行时重新解析每个采集帧；若帧在任务排队后被删除，任务以 `stitching_failed`、`details.reason=capture_missing` 失败。
-- 任务状态：`queued` → `running` → `succeeded` / `failed`；`stage` 依次为 `queued`、`loading`、`matching`、`saving`、`completed`/`failed`。
+- 任务状态：`queued` → `running` → `succeeded` / `failed` / `cancelled`；`stage` 依次为 `queued`、`loading`、`matching`、`saving`、`completed`/`failed`/`cancelled`。
 - 进度和阶段在任务线程内写回 JSON；同一任务的更新由服务级锁串行化，读取方轮询接口看到的是最近一次持久化状态。
+- 取消只支持排队中的任务：`ThreadPoolExecutor` 无法从队列摘除已提交任务，`cancel` 只把状态改为 `cancelled`，任务被工作线程取出时由 `_begin_run` 在同一把锁内复核状态并直接跳过，避免取消与开跑交错时覆盖状态。运行中任务返回 `409 job_not_cancellable`。
+- 删除套件前检查该套件是否有 `queued`/`running` 任务，有则返回 `409 kit_has_running_jobs`，防止任务在套件目录被删后继续写盘。
 - 成功：写拼接 JPEG（质量 95）到本次任务的 `standard/runs/{运行目录}/stitched/`、登记文件、追加 `images.json`（`kind=standard_stitched`），可选切换标准图；诊断图单独登记，不进入 `images.json`。
 - 每个任务目录同时写 `run.json`（输入、状态、结果摘要），任务结束或失败时更新；不进入文件登记表。
 - `set_as_standard=true` 时，若拼接成功但切换标准图失败，任务仍记为 `succeeded` 并在 `quality.warnings` 附加 `set_standard_failed`，避免丢失已生成的拼接图。
@@ -243,9 +245,13 @@ data/jobs/{job_id}.json              任务状态、进度、结果/错误
   返回 `legacy:<标准图ID>` 模板 ID 和 `legacy=true` 报告标记。
 - 成功时保存对齐图（JPEG 95）、叠加图（JPEG 90）到 `detection/runs/{运行目录}/processed/`，
   报告 JSON 写入同一任务的 `report/`；派生图/报告只登记文件表，不追加 `images.json`。
-- `ReportService` 输出模板版本、阶段质量、产物 URL 和
-  `evaluation.status=not_available`；在标注与元件模型接入前不生成任何元件结论。
-- 检测只做板面处理、配准与报告，不调用 `RegionEvaluator`；消息明确写“元件检查尚未接入”。
+- `ReportService` 输出模板版本、阶段质量、产物 URL 和 `evaluation`；
+  `EvaluationService` 调 `RegionEvaluator` 对模板坐标系下的 `confirmed` 标注逐框比对，
+  只出 `pass` / `shifted` / `changed` / `unknown` 与分数，不出总分。
+- 证据图由 `evaluation_draw` 绘制、任务层保存：总览图一张，
+  逐项对比图只对非 `pass` 项生成；绘制/保存失败只丢图，不改变结论。
+- 模板逐框比对是 MVP 备用引擎（`engine=template_compare`），不做元件识别，
+  阈值只经合成场景验证；标注不在模板坐标系时只计数跳过。
 
 ## 旧代码边界
 
@@ -264,14 +270,13 @@ data/jobs/{job_id}.json              任务状态、进度、结果/错误
 
 ## 尚未决策/未实现
 
-- 检测任务已产出板面处理/配准结果与报告，但尚未调用 `RegionEvaluator`，
-  报告中的 `evaluation` 固定为 `not_available`；批量检测与结果汇总尚未实现。
-- 标注必须绑定标准模板 ID/版本；标注 CRUD 与模板变更后的失效提示尚未实现。
+- 检测任务已产出板面处理/配准结果、报告与模板逐框评估（MVP）；
+  批量检测与结果汇总尚未实现。评估阈值已用两块真实板的同板重拍做初步标定
+  （分类阈值 + 板外黑边过滤），但缺少真实缺陷样本，漏检率尚未验证。
+- 标注必须绑定标准模板 ID/版本；模板变更后的标注失效提示尚未实现。
 - BOM 解析与逐位号展开（已确认方向：`R1-R6` 展开为 6 条 Item）。
-- 标注 CRUD、发布接口、标注任务持久化与重启恢复。
-- `GET annotations` 的可选 `image_id` 过滤（已确认方向，需与前端同步）。
-- 自动标注任务在模型未就绪时的 job 状态（当前未创建 job）。
-- 任务取消、优先级、并发数配置；当前只有单工作线程和查询接口。
+- 发布接口（`publish_check` 规则已实现，发布动作未实现）。
+- 任务优先级与并发数配置；取消仅支持排队任务（`ThreadPoolExecutor` 无法中断执行中的任务）。
 - 相机参数锁定（曝光/白平衡/对焦）与设备友好名称。
 - 元件检测、逐项评估与计分规则。
 - 前端工程与构建产物托管。

@@ -16,7 +16,9 @@ from backend.core.errors import (
     INFERENCE_FAILED,
     INTERNAL_ERROR,
     JOB_INTERRUPTED,
+    JOB_NOT_CANCELLABLE,
     JOB_NOT_FOUND,
+    KIT_HAS_RUNNING_JOBS,
     KIT_NOT_READY,
     MODEL_NOT_READY,
     PROCESSING_FAILED,
@@ -26,6 +28,7 @@ from backend.core.errors import (
 )
 from backend.services.annotation_service import AnnotationService
 from backend.services.artifact_service import ArtifactService, ArtifactWriteError
+from backend.services.evaluation_service import EvaluationOutcome, EvaluationService
 from backend.services.image_service import ImageService
 from backend.services.kit_service import KitService
 from backend.services.pipeline_errors import PipelineError
@@ -47,6 +50,8 @@ _ALIGNED_JPEG_QUALITY = 95
 _DIAGNOSTIC_JPEG_QUALITY = 90
 # 任务终态；此时 run.json 需要与任务状态同步落盘。
 _TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
+# 还在占用工作线程的活跃状态，套件删除时据此拦截。
+_ACTIVE_STATUSES = frozenset({"queued", "running"})
 
 
 class JobService:
@@ -66,6 +71,7 @@ class JobService:
         report_service: ReportService,
         artifact_service: ArtifactService,
         annotation_service: AnnotationService,
+        evaluation_service: EvaluationService,
     ) -> None:
         self.settings = settings
         self.store = store
@@ -79,6 +85,7 @@ class JobService:
         self.report_service = report_service
         self.artifact_service = artifact_service
         self.annotation_service = annotation_service
+        self.evaluation_service = evaluation_service
         self._lock = threading.RLock()
         self._executor = ThreadPoolExecutor(
             max_workers=max(1, settings.job_worker_count),
@@ -102,7 +109,8 @@ class JobService:
             runner=self._run_stitching,
         )
         logger.info(
-            "创建拼接任务 job_id=%s kit_id=%s captures=%s set_as_standard=%s",
+            "%s job_id=%s kit_id=%s captures=%s set_as_standard=%s",
+            _create_action(created, "拼接任务"),
             created["job_id"],
             canonical_kit,
             len(capture_ids),
@@ -143,7 +151,8 @@ class JobService:
             runner=self._run_processing,
         )
         logger.info(
-            "创建板面处理任务 job_id=%s kit_id=%s captures=%s image_id=%s",
+            "%s job_id=%s kit_id=%s captures=%s image_id=%s",
+            _create_action(created, "板面处理任务"),
             created["job_id"],
             canonical_kit,
             len(captures),
@@ -205,7 +214,8 @@ class JobService:
             runner=self._run_detection,
         )
         logger.info(
-            "创建检测任务 job_id=%s kit_id=%s source=%s",
+            "%s job_id=%s kit_id=%s source=%s",
+            _create_action(created, "检测任务"),
             created["job_id"],
             canonical_kit,
             "captures" if captures else ("preparation" if preparation_id else "image"),
@@ -245,7 +255,8 @@ class JobService:
             runner=self._run_auto_annotation,
         )
         logger.info(
-            "创建自动标注任务 job_id=%s kit_id=%s image_id=%s",
+            "%s job_id=%s kit_id=%s image_id=%s",
+            _create_action(created, "自动标注任务"),
             created["job_id"],
             kit["id"],
             target_image_id,
@@ -260,37 +271,69 @@ class JobService:
         payload: dict[str, Any],
         runner: Callable[[str], None],
     ) -> dict[str, Any]:
-        job_id = str(uuid4())
-        timestamp = now_iso()
-        run = RunWorkspace.create(
-            kind=_run_kind(job_type),
-            run_id=job_id,
-            created_at=timestamp,
-        )
-        job = {
-            "id": job_id,
-            "type": job_type,
-            "status": "queued",
-            "progress": 0.0,
-            "stage": "queued",
-            "message": "任务已排队",
-            "result": None,
-            "error": None,
-            "kit_id": kit_id,
-            "payload": payload,
-            "run_dir": run.relative_dir,
-            "created_at": timestamp,
-            "updated_at": timestamp,
-        }
-        self.store.create(job)
-        self._write_run_manifest(job_id)
+        # 检查与落盘在同一把锁里完成，避免两个并发请求各建一个任务。
+        with self._lock:
+            existing = self._find_active_job(job_type, kit_id, payload)
+            if existing is not None:
+                logger.info(
+                    "复用进行中的任务 job_id=%s type=%s kit_id=%s status=%s",
+                    existing["id"],
+                    job_type,
+                    kit_id,
+                    existing.get("status"),
+                )
+                return {
+                    "job_id": existing["id"],
+                    "status": existing.get("status", "queued"),
+                    "deduplicated": True,
+                }
+
+            job_id = str(uuid4())
+            timestamp = now_iso()
+            run = RunWorkspace.create(
+                kind=_run_kind(job_type),
+                run_id=job_id,
+                created_at=timestamp,
+            )
+            job = {
+                "id": job_id,
+                "type": job_type,
+                "status": "queued",
+                "progress": 0.0,
+                "stage": "queued",
+                "message": "任务已排队",
+                "result": None,
+                "error": None,
+                "kit_id": kit_id,
+                "payload": payload,
+                "run_dir": run.relative_dir,
+                "created_at": timestamp,
+                "updated_at": timestamp,
+            }
+            self.store.create(job)
+            self._write_run_manifest(job_id)
         try:
             self._executor.submit(runner, job_id)
         except RuntimeError:
             logger.exception("提交任务失败 type=%s job_id=%s", job_type, job_id)
             self._fail(job_id, INTERNAL_ERROR, "任务执行器不可用，请重启服务后重试")
             raise AppError(503, INTERNAL_ERROR, "任务执行器不可用")
-        return {"job_id": job_id, "status": "queued"}
+        return {"job_id": job_id, "status": "queued", "deduplicated": False}
+
+    def _find_active_job(
+        self, job_type: str, kit_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """同套件、同类型、同输入且仍未结束的任务；任务结束后允许重新提交。"""
+
+        target = _payload_fingerprint(payload)
+        for job in self.store.list_jobs():
+            if job.get("status") not in _ACTIVE_STATUSES:
+                continue
+            if job.get("type") != job_type or job.get("kit_id") != kit_id:
+                continue
+            if _payload_fingerprint(job.get("payload") or {}) == target:
+                return job
+        return None
 
     def get_job(self, job_id: str) -> dict[str, Any]:
         canonical = self._canonical_id(job_id)
@@ -298,6 +341,109 @@ class JobService:
         if job is None:
             raise AppError(404, JOB_NOT_FOUND, "未找到该任务")
         return self._view(job)
+
+    def list_jobs(
+        self,
+        *,
+        limit: int,
+        offset: int,
+        kit_id: str | None = None,
+        job_type: str | None = None,
+        status: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        jobs = self.store.list_jobs()
+        if kit_id:
+            try:
+                canonical_kit = str(UUID(kit_id))
+            except (ValueError, TypeError) as exc:
+                raise AppError(
+                    422, VALIDATION_ERROR, "kit_id 必须是 UUID"
+                ) from exc
+            jobs = [job for job in jobs if job.get("kit_id") == canonical_kit]
+        if job_type:
+            jobs = [job for job in jobs if job.get("type") == job_type]
+        if status:
+            jobs = [job for job in jobs if job.get("status") == status]
+        # 新建的任务排前面，同一时间戳时用 id 兜底保证顺序稳定。
+        jobs.sort(
+            key=lambda job: (job.get("created_at", ""), job.get("id", "")),
+            reverse=True,
+        )
+        total = len(jobs)
+        return jobs[offset : offset + limit], total
+
+    def summary_view(self, job: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": job["id"],
+            "type": job.get("type", ""),
+            "status": job.get("status", "failed"),
+            "progress": float(job.get("progress", 0.0)),
+            "stage": job.get("stage", ""),
+            "message": job.get("message", ""),
+            "kit_id": job.get("kit_id", ""),
+            "created_at": job.get("created_at", ""),
+            "updated_at": job.get("updated_at", ""),
+            "error": _error_summary(job.get("error")),
+        }
+
+    def cancel_job(self, job_id: str) -> dict[str, Any]:
+        """取消排队中的任务；已取消的任务重复取消按幂等处理。
+
+        ThreadPoolExecutor 无法从队列里摘掉已提交的任务，所以这里只改状态，
+        真正跳过执行由 ``_begin_run`` 在任务开始时判断。
+        """
+
+        canonical = self._canonical_id(job_id)
+        with self._lock:
+            job = self.store.get(canonical)
+            if job is None:
+                raise AppError(404, JOB_NOT_FOUND, "未找到该任务")
+            status = job.get("status")
+            if status == "cancelled":
+                return self._view(job)
+            if status == "running":
+                raise AppError(
+                    409, JOB_NOT_CANCELLABLE, "任务正在执行，当前不支持取消"
+                )
+            if status in _TERMINAL_STATUSES:
+                raise AppError(409, JOB_NOT_CANCELLABLE, "任务已结束，无法取消")
+            self._update(
+                canonical,
+                status="cancelled",
+                stage="cancelled",
+                message="任务已取消",
+                result=None,
+                error=None,
+            )
+        logger.info("取消任务 job_id=%s type=%s", canonical, job.get("type"))
+        return self.get_job(canonical)
+
+    def assert_kit_idle(self, kit_id: str) -> None:
+        """删除套件前的一致性检查：有排队或运行中的任务就不允许删。"""
+
+        try:
+            canonical_kit = str(UUID(kit_id))
+        except (ValueError, TypeError):
+            # 非法 kit_id 交给 kit_service 报 kit_not_found，避免抢错误语义。
+            return
+        active = [
+            {
+                "job_id": job.get("id"),
+                "type": job.get("type"),
+                "status": job.get("status"),
+            }
+            for job in self.store.list_jobs()
+            if job.get("kit_id") == canonical_kit
+            and job.get("status") in _ACTIVE_STATUSES
+        ]
+        if not active:
+            return
+        raise AppError(
+            409,
+            KIT_HAS_RUNNING_JOBS,
+            "套件存在排队或运行中的任务，请等待完成或取消后再删除",
+            details={"count": len(active), "jobs": active[:5]},
+        )
 
     def get_stitching_job(self, job_id: str) -> dict[str, Any]:
         job = self.get_job(job_id)
@@ -429,19 +575,38 @@ class JobService:
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
-    def _run_stitching(self, job_id: str) -> None:
-        job = self.store.get(job_id)
-        if job is None:
-            logger.error("拼接任务不存在 job_id=%s", job_id)
-            return
-        try:
+    def _begin_run(
+        self, job_id: str, *, progress: float, stage: str, message: str
+    ) -> dict[str, Any] | None:
+        """把排队任务切到 running；已被取消则返回 None，调用方直接退出。
+
+        检查和切换在同一把锁里完成，避免取消与开跑交错时把 cancelled 覆盖回 running。
+        """
+
+        with self._lock:
+            job = self.store.get(job_id)
+            if job is None:
+                logger.error("任务不存在 job_id=%s", job_id)
+                return None
+            if job.get("status") == "cancelled":
+                logger.info("任务已取消，跳过执行 job_id=%s", job_id)
+                return None
             self._update(
                 job_id,
                 status="running",
-                progress=0.05,
-                stage="loading",
-                message="加载采集帧",
+                progress=progress,
+                stage=stage,
+                message=message,
             )
+            return self.store.get(job_id)
+
+    def _run_stitching(self, job_id: str) -> None:
+        job = self._begin_run(
+            job_id, progress=0.05, stage="loading", message="加载采集帧"
+        )
+        if job is None:
+            return
+        try:
             stitched = self.stitching_service.stitch(
                 job["kit_id"],
                 list(job["payload"]["capture_ids"]),
@@ -503,18 +668,12 @@ class JobService:
             self._fail(job_id, INTERNAL_ERROR, "拼接任务异常，请查看服务日志")
 
     def _run_processing(self, job_id: str) -> None:
-        job = self.store.get(job_id)
+        job = self._begin_run(
+            job_id, progress=0.05, stage="loading", message="加载输入图片"
+        )
         if job is None:
-            logger.error("板面处理任务不存在 job_id=%s", job_id)
             return
         try:
-            self._update(
-                job_id,
-                status="running",
-                progress=0.05,
-                stage="loading",
-                message="加载输入图片",
-            )
             source = ProcessingSource(
                 capture_ids=tuple(job["payload"].get("capture_ids") or []),
                 image_id=job["payload"].get("image_id"),
@@ -595,18 +754,12 @@ class JobService:
             self._fail(job_id, PROCESSING_FAILED, "板面处理任务异常，请查看服务日志")
 
     def _run_detection(self, job_id: str) -> None:
-        job = self.store.get(job_id)
+        job = self._begin_run(
+            job_id, progress=0.05, stage="loading", message="准备检测输入"
+        )
         if job is None:
-            logger.error("检测任务不存在 job_id=%s", job_id)
             return
         try:
-            self._update(
-                job_id,
-                status="running",
-                progress=0.05,
-                stage="loading",
-                message="准备检测输入",
-            )
             source = ProcessingSource(
                 capture_ids=tuple(job["payload"].get("capture_ids") or []),
                 image_id=job["payload"].get("image_id"),
@@ -672,11 +825,25 @@ class JobService:
                 overlay_image_url=overlay.relative_url if overlay is not None else None,
             )
             kit = self.kit_service.get(job["kit_id"])
+            try:
+                evaluation_outcome = self.evaluation_service.evaluate(
+                    kit["id"], outcome.detection
+                )
+            except Exception:
+                # 评估失败不能拖垮检测结果；报告里明确标记 error，不伪造结论。
+                logger.exception("元件评估失败 job_id=%s", job_id)
+                evaluation_outcome = self.evaluation_service.failure(
+                    "元件评估异常，本次未输出逐项结论。"
+                )
+            self._save_evaluation_evidence(
+                job["kit_id"], run, evaluation_outcome
+            )
             report = self.report_service.build_detection_report(
                 job_id=job_id,
                 kit=kit,
                 outcome=outcome,
                 artifacts=artifacts,
+                evaluation=evaluation_outcome.data,
             )
             saved_report = self.report_service.save_detection_report(
                 job["kit_id"], job_id, report, run=run
@@ -720,7 +887,7 @@ class JobService:
                 status="succeeded",
                 progress=1.0,
                 stage="completed",
-                message="检测完成；元件检查尚未接入",
+                message=_detection_message(report["evaluation"]),
                 result=result,
                 error=None,
             )
@@ -749,19 +916,56 @@ class JobService:
             logger.exception("检测任务异常 job_id=%s", job_id)
             self._fail(job_id, DETECTION_FAILED, "检测任务异常，请查看服务日志")
 
+    def _save_evaluation_evidence(
+        self,
+        kit_id: str,
+        run: RunWorkspace | None,
+        evaluation: EvaluationOutcome,
+    ) -> None:
+        """保存评估证据图并回填 URL；图保存失败不影响任务成功。"""
+
+        subdir = _run_category(run, "processed")
+        if evaluation.overlay is not None:
+            try:
+                saved = self.artifact_service.write_jpeg(
+                    kit_id,
+                    evaluation.overlay,
+                    filename_prefix="evaluation_overlay",
+                    quality=_DIAGNOSTIC_JPEG_QUALITY,
+                    subdir=subdir,
+                )
+                evaluation.data["overlay_image_url"] = saved.relative_url
+            except ArtifactWriteError:
+                logger.exception("保存评估总览图失败 kit_id=%s", kit_id)
+
+        for item in evaluation.data.get("items") or []:
+            annotation_id = str(item.get("annotation_id") or "")
+            image = evaluation.evidence.get(annotation_id)
+            if image is None:
+                continue
+            try:
+                saved = self.artifact_service.write_jpeg(
+                    kit_id,
+                    image,
+                    filename_prefix=f"evaluation_{annotation_id[:8]}",
+                    quality=_DIAGNOSTIC_JPEG_QUALITY,
+                    subdir=subdir,
+                )
+                item["evidence_image_url"] = saved.relative_url
+            except ArtifactWriteError:
+                logger.exception(
+                    "保存评估证据图失败 kit_id=%s annotation_id=%s",
+                    kit_id,
+                    annotation_id,
+                )
+
     def _run_auto_annotation(self, job_id: str) -> None:
-        job = self.store.get(job_id)
+        job = self._begin_run(
+            job_id, progress=0.2, stage="detecting", message="检测元器件"
+        )
         if job is None:
-            logger.error("自动标注任务不存在 job_id=%s", job_id)
             return
         try:
-            self._update(
-                job_id,
-                status="running",
-                progress=0.2,
-                stage="detecting",
-                message="检测元器件",
-            )
             result = self.annotation_service.auto_annotate(
                 job["kit_id"],
                 image_id=job["payload"].get("image_id"),
@@ -941,3 +1145,30 @@ def _job_run(job: dict[str, Any]) -> RunWorkspace | None:
 
 def _run_category(run: RunWorkspace | None, name: str) -> str:
     return run.category(name) if run is not None else "images"
+
+
+def _error_summary(error: Any) -> dict[str, Any] | None:
+    """列表项只保留 code/message：失败任务的 details 可能带完整质量指标。"""
+
+    if not isinstance(error, dict):
+        return None
+    return {"code": error.get("code"), "message": error.get("message")}
+
+
+def _payload_fingerprint(payload: dict[str, Any]) -> str:
+    """payload 的稳定指纹：键排序，数组保持原顺序（采集帧顺序有意义）。"""
+
+    return json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _create_action(created: dict[str, Any], label: str) -> str:
+    return f"复用进行中的{label}" if created.get("deduplicated") else f"创建{label}"
+
+
+def _detection_message(evaluation: dict[str, Any]) -> str:
+    """成功消息如实反映本次是否输出了元件结论。"""
+
+    if evaluation.get("status") == "available":
+        total = int((evaluation.get("summary") or {}).get("total", 0))
+        return f"检测完成；已按 {total} 个已确认标注输出逐框结论，未计算总分。"
+    return "检测完成；本次未输出元件结论。"

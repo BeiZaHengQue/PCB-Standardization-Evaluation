@@ -24,11 +24,15 @@ class ImageAsset(BaseModel):
     height: int
     relative_url: str
     created_at: str
+    # 原始编码（JPEG/PNG/HEIF）与实际落盘字节数；HEIC 转码后两者会不同。
+    size_bytes: int | None = None
+    source_format: str | None = None
 
 
 class AnnotationJobRef(BaseModel):
     job_id: str
     status: JobStatus
+    deduplicated: bool = False
 
 
 class StandardImageUploadData(BaseModel):

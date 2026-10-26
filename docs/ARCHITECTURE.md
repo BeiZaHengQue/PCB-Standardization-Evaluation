@@ -246,6 +246,8 @@ data/jobs/{job_id}.json              任务状态、进度、结果/错误
 - `ReportService` 输出模板版本、阶段质量、产物 URL 和 `evaluation`；
   `EvaluationService` 调 `RegionEvaluator` 对模板坐标系下的 `confirmed` 标注逐框比对，
   只出 `pass` / `shifted` / `changed` / `unknown` 与分数，不出总分。
+- 证据图由 `evaluation_draw` 绘制、任务层保存：总览图一张，
+  逐项对比图只对非 `pass` 项生成；绘制/保存失败只丢图，不改变结论。
 - 模板逐框比对是 MVP 备用引擎（`engine=template_compare`），不做元件识别，
   阈值只经合成场景验证；标注不在模板坐标系时只计数跳过。
 

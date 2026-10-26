@@ -805,13 +805,15 @@ GET /api/v1/detection-jobs/{job_id}/report
         "component_name": "resistor",
         "bbox_norm": {"x": 0.3, "y": 0.3, "width": 0.2, "height": 0.2},
         "bbox_px": [215, 156, 144, 104],
-        "status": "pass",
-        "score": 0.9251,
-        "offset_px": 0.0,
-        "reason": null
+        "status": "changed",
+        "score": 0.1964,
+        "offset_px": 15.65,
+        "reason": "appearance_differs",
+        "evidence_image_url": "/api/v1/files/uuid"
       }
     ],
-    "skipped": 0
+    "skipped": 0,
+    "overlay_image_url": "/api/v1/files/uuid"
   },
   "quality": {
     "passed": true,
@@ -838,6 +840,9 @@ GET /api/v1/detection-jobs/{job_id}/report
     `changed`（外观对不上）、`unknown`（框太小或纹理太少，不硬判）；
   - 只评估 `annotation.image_id` 等于 `standard_template.rectified_image_id` 的 `confirmed` 标注；
   - 只输出逐项状态与分数，**不计算总分**；前端不能把检测成功当成装配合格。
+  - 证据图：`overlay_image_url` 为总览图（模板矫正图上按状态着色画框）；
+    逐项 `evidence_image_url` 仅非 `pass` 项生成（参考/待测 patch 左右并排），
+    `pass` 项与不可评估时为 `null`；图保存失败时也为 `null`，不影响任务成功。
   - 阈值可用 `PCB_REGION_EVAL_ENABLED`、`PCB_REGION_PASS_SCORE`、`PCB_REGION_SHIFT_PX`、
     `PCB_REGION_MIN_SIZE_PX` 调整；当前默认值只经过合成场景验证。
 
@@ -909,9 +914,10 @@ GET /api/v1/detection-jobs/{job_id}/report
     "engine": "template_compare",
     "reason": null,
     "message": "按已确认标注逐框比对；只输出状态与分数，不计算总分。",
-    "summary": {"total": 1, "pass": 1, "shifted": 0, "changed": 0, "unknown": 0},
-    "items": [{"annotation_id": "uuid", "status": "pass", "score": 0.9251, "offset_px": 0.0, "bbox_px": [215, 156, 144, 104], "reason": null}],
-    "skipped": 0
+    "summary": {"total": 1, "pass": 0, "shifted": 0, "changed": 1, "unknown": 0},
+    "items": [{"annotation_id": "uuid", "status": "changed", "score": 0.1964, "offset_px": 15.65, "bbox_px": [215, 156, 144, 104], "reason": "appearance_differs", "evidence_image_url": "/api/v1/files/uuid"}],
+    "skipped": 0,
+    "overlay_image_url": "/api/v1/files/uuid"
   },
   "review_required": false,
   "warnings": []

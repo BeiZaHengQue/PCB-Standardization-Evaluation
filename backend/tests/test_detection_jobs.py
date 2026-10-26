@@ -509,6 +509,16 @@ def test_detection_report_evaluates_confirmed_annotations(
         assert item["score"] is not None
         assert item["offset_px"] is not None
 
+    # 总览证据图必须可下载；pass 项不单独生成逐项对比图。
+    overlay_url = evaluation["overlay_image_url"]
+    assert overlay_url, evaluation
+    overlay = client.get(overlay_url)
+    assert overlay.status_code == 200
+    assert overlay.headers["content-type"] == "image/jpeg"
+    assert len(overlay.content) > 5_000
+    if item["status"] == "pass":
+        assert item["evidence_image_url"] is None
+
 
 def test_detection_report_flags_modified_region(
     detection_client: TestClient,
@@ -543,6 +553,14 @@ def test_detection_report_flags_modified_region(
     [item] = evaluation["items"]
     assert item["status"] == "changed", item
     assert item["score"] is not None and item["score"] < 0.85
+
+    # changed 项必须带逐项证据图，且图能下载。
+    evidence_url = item["evidence_image_url"]
+    assert evidence_url, item
+    evidence = client.get(evidence_url)
+    assert evidence.status_code == 200
+    assert evidence.headers["content-type"] == "image/jpeg"
+    assert len(evidence.content) > 1_000
 
 
 def test_detection_report_skips_annotations_outside_template_frame(

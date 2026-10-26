@@ -51,6 +51,9 @@ class RegionEvaluation:
     offset_px: float | None
     bbox_px: list[int]
     reason: str | None
+    # 最佳匹配相对原框的像素平移；证据图用它定位待测 patch。
+    dx: int = 0
+    dy: int = 0
 
 
 def evaluate_regions(
@@ -146,6 +149,8 @@ def _evaluate_one(
                 offset_px=round(offset, 2),
                 bbox_px=bbox_px,
                 reason="shift_exceeds_threshold",
+                dx=int(offset_x),
+                dy=int(offset_y),
             )
         return RegionEvaluation(
             annotation_id=annotation_id,
@@ -154,6 +159,8 @@ def _evaluate_one(
             offset_px=round(offset, 2),
             bbox_px=bbox_px,
             reason=None,
+            dx=int(offset_x),
+            dy=int(offset_y),
         )
 
     return RegionEvaluation(
@@ -163,6 +170,8 @@ def _evaluate_one(
         offset_px=round(offset, 2),
         bbox_px=bbox_px,
         reason="appearance_differs",
+        dx=int(offset_x),
+        dy=int(offset_y),
     )
 
 

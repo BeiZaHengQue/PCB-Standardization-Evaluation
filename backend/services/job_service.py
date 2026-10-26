@@ -26,7 +26,7 @@ from backend.core.errors import (
 )
 from backend.services.annotation_service import AnnotationService
 from backend.services.artifact_service import ArtifactService, ArtifactWriteError
-from backend.services.evaluation_service import EvaluationService
+from backend.services.evaluation_service import EvaluationOutcome, EvaluationService
 from backend.services.image_service import ImageService
 from backend.services.kit_service import KitService
 from backend.services.pipeline_errors import PipelineError
@@ -676,21 +676,24 @@ class JobService:
             )
             kit = self.kit_service.get(job["kit_id"])
             try:
-                evaluation = self.evaluation_service.evaluate(
+                evaluation_outcome = self.evaluation_service.evaluate(
                     kit["id"], outcome.detection
                 )
             except Exception:
                 # 评估失败不能拖垮检测结果；报告里明确标记 error，不伪造结论。
                 logger.exception("元件评估失败 job_id=%s", job_id)
-                evaluation = self.evaluation_service.failure(
+                evaluation_outcome = self.evaluation_service.failure(
                     "元件评估异常，本次未输出逐项结论。"
                 )
+            self._save_evaluation_evidence(
+                job["kit_id"], run, evaluation_outcome
+            )
             report = self.report_service.build_detection_report(
                 job_id=job_id,
                 kit=kit,
                 outcome=outcome,
                 artifacts=artifacts,
-                evaluation=evaluation,
+                evaluation=evaluation_outcome.data,
             )
             saved_report = self.report_service.save_detection_report(
                 job["kit_id"], job_id, report, run=run
@@ -762,6 +765,49 @@ class JobService:
         except Exception:
             logger.exception("检测任务异常 job_id=%s", job_id)
             self._fail(job_id, DETECTION_FAILED, "检测任务异常，请查看服务日志")
+
+    def _save_evaluation_evidence(
+        self,
+        kit_id: str,
+        run: RunWorkspace | None,
+        evaluation: EvaluationOutcome,
+    ) -> None:
+        """保存评估证据图并回填 URL；图保存失败不影响任务成功。"""
+
+        subdir = _run_category(run, "processed")
+        if evaluation.overlay is not None:
+            try:
+                saved = self.artifact_service.write_jpeg(
+                    kit_id,
+                    evaluation.overlay,
+                    filename_prefix="evaluation_overlay",
+                    quality=_DIAGNOSTIC_JPEG_QUALITY,
+                    subdir=subdir,
+                )
+                evaluation.data["overlay_image_url"] = saved.relative_url
+            except ArtifactWriteError:
+                logger.exception("保存评估总览图失败 kit_id=%s", kit_id)
+
+        for item in evaluation.data.get("items") or []:
+            annotation_id = str(item.get("annotation_id") or "")
+            image = evaluation.evidence.get(annotation_id)
+            if image is None:
+                continue
+            try:
+                saved = self.artifact_service.write_jpeg(
+                    kit_id,
+                    image,
+                    filename_prefix=f"evaluation_{annotation_id[:8]}",
+                    quality=_DIAGNOSTIC_JPEG_QUALITY,
+                    subdir=subdir,
+                )
+                item["evidence_image_url"] = saved.relative_url
+            except ArtifactWriteError:
+                logger.exception(
+                    "保存评估证据图失败 kit_id=%s annotation_id=%s",
+                    kit_id,
+                    annotation_id,
+                )
 
     def _run_auto_annotation(self, job_id: str) -> None:
         job = self.store.get(job_id)

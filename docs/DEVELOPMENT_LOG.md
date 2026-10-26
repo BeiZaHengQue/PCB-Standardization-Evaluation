@@ -3,6 +3,57 @@
 > 本文件按时间倒序记录。每条记录反映当时状态；当前测试数字、已实现模块和未实现清单
 > 以顶部最新记录、README、TODO 和 API_CONTRACT 为准。
 
+## 2026-10-26：真实数据端到端（标准图 → 模板 → 标注确认 → 检测 → 评估证据）
+
+### 本次完成
+
+- `tools/product_flow_selftest.py` 补齐端到端最后一环：
+  - 自动标注产出的是 `candidate`，脚本默认调用
+    `POST /kits/{id}/annotations/bulk-review {action: "confirm"}` 全部确认，
+    这样检测报告的 `evaluation` 才有输入；`--skip-annotations` 时跳过并反向断言
+    `evaluation.status != "available"`。
+  - `validate_report` 不再硬编码 `status == "not_available"`，改为按是否确认过标注
+    断言 `available`，并校验 `summary` 四个分项之和等于 `total`、`items` 非空。
+  - 新增 `--detection-session`：直接取另一会话的拼接结果作为待测图（走 `image_id`
+    路径）；`--moving-image` 的上传路径保留，两者二选一。
+  - 新增 `download_evaluation_artifacts`：下载评估总览图 `evaluation_overlay.jpg`
+    与每个非 pass 项的逐项证据图 `evidence_<idx>_<status>.jpg`，同时校验
+    `pass` 项不应带证据图、非 pass 项必须带。
+- 两组真实同板会话（SIFT 匹配 1633 / 1336）均走完整 HTTP 流程通过：
+
+  | 组 | 标准侧 | 待测侧 | 矫正图 | 标注 | 对齐 inliers / 误差 | 评估 pass/shift/change |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | 1 | `0ced4a7e` | `ab71723d` | 1559x1508 | 110 | 1402 / 1.07px | 87 / 2 / 21 |
+  | 2 | `d5bae9eb` | `ee181124` | 2757x1082 | 28 | 1443 / 1.48px | 19 / 3 / 6 |
+
+  产物：`data/test_runs/product_flow_20261026_084145/`、
+  `data/test_runs/product_flow_20261026_084313/`（含报告、矫正图、对齐图、
+  评估总览图、逐项证据图）。
+- 反向分支同样验证：`--skip-annotations` 时不产生确认标注，检测报告返回
+  `evaluation.status=no_annotations`，脚本断言通过（
+  `data/test_runs/product_flow_20261026_084600/`）。
+- 全量测试：`226 passed`，47.59s，留存
+  `data/test_runs/20261026_084402_e2e-real-board/`。
+
+### 真实数据分析
+
+- 非 pass 项不是板面缺失，而是**阈值未标定**：两组里 `pass` 最低分
+  （0.8502 / 0.85）与 `changed` 最高分（0.8494 / 0.845）几乎贴着
+  `pass_score=0.85` 的切线；框内灰度绝对差也是连续的（pass 中位 5.18，
+  changed 中位 7.7）。
+- 证据图目检：`changed` 主要落在焊点高光（TQFP/SOP 引脚、插件焊盘）、
+  板边黑边与装配孔边缘，同一位置两次拍摄的差异来自反光与局部 1–2px 残差，
+  不是元件有无。第二组 `MountingHole` 的 `shifted`（位移 6–11px）全部位于
+  椭圆板四角黑边，属于矫正裁剪边界，不应作为缺陷。
+- 结论：评估链路已可用，但 `pass_score`/`shift_px` 需要真实同板样本标定，
+  并按元件类型（或至少排除板边/黑边区域）区分阈值；这是下一步，不在本次范围。
+
+### 已知边界
+
+- 端到端用的是已落盘真实拼接图，没有驱动相机；相机在用户身边，硬件采集由用户本人执行。
+- 自动标注确认是脚本全量确认，真实使用时仍需要人工复核。
+- 板边/黑边区域的标注目前仍参与评估，可能产生 `shifted` 噪声。
+
 ## 2026-10-26：阶段 D 剩余（任务列表、取消、删除套件保护）
 
 ### 本次完成
@@ -45,7 +96,7 @@
 - 运行中任务不支持中断取消，只能等它结束。
 - 创建幂等只在任务仍活跃时生效：两个请求先后提交且第一个已经成功，会各建一个任务。
 - 优先级与并发数配置未做，仍是单工作线程串行。
-- 真实板端到端仍未验证（相机与真实板不在当前环境）。
+- 真实板端到端未在本轮验证（当日随后用真实同板拼接图补做，见下一条记录）。
 
 ## 2026-10-26：元件评估 MVP（模板逐框比对）
 

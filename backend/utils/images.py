@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 from dataclasses import dataclass
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from backend.core.errors import (
     FILE_TYPE_NOT_SUPPORTED,
@@ -11,11 +11,35 @@ from backend.core.errors import (
     AppError,
 )
 
-# 契约默认只接受 JPEG/PNG；实际格式由解码结果决定，不信任扩展名。
+try:
+    from pillow_heif import register_heif_opener
+except ImportError:  # 未安装时只支持 JPEG/PNG，HEIC 上传返回 415
+    register_heif_opener = None  # type: ignore[assignment]
+else:
+    register_heif_opener()
+
+# 手机样张可达 2 亿像素，PIL 默认在约 1.8 亿时抛 DecompressionBombError。
+# 是否限制像素由 Settings 决定；这里不替调用方做拒绝。
+Image.MAX_IMAGE_PIXELS = None
+
+# 契约接受 JPEG/PNG 原始存储；实际格式由解码结果决定，不信任扩展名。
 _SUPPORTED_FORMATS: dict[str, tuple[str, str]] = {
     "JPEG": (".jpg", "image/jpeg"),
     "PNG": (".png", "image/png"),
 }
+
+# 手机原图常见 HEIC：OpenCV 解码不了，统一转 JPEG 存储，分辨率不变。
+_TRANSCODE_FORMATS: dict[str, tuple[str, str]] = {
+    "HEIF": (".jpg", "image/jpeg"),
+    "HEIC": (".jpg", "image/jpeg"),
+}
+
+# EXIF Orientation 5~8 表示旋转 90/270 度，宽高需要对调。
+_SWAP_ORIENTATIONS = frozenset({5, 6, 7, 8})
+
+JPEG_TRANSCODE_QUALITY = 95
+THUMBNAIL_MAX_SIDE = 480
+THUMBNAIL_QUALITY = 80
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,10 +49,29 @@ class DecodedImage:
     image_format: str
     extension: str
     content_type: str
+    transcode_to_jpeg: bool = False
 
 
-def inspect_image(data: bytes, max_pixels: int) -> DecodedImage:
-    """校验并读取图片元信息，必要时完整解码以发现截断文件。"""
+def _oriented_size(image: Image.Image) -> tuple[int, int]:
+    """按 EXIF 方向返回宽高，与 ``cv2.imdecode`` 的旋转结果保持一致。
+
+    ``cv2.imdecode(IMREAD_COLOR)`` 会应用 EXIF 旋转，而 PIL 的 ``size`` 不会；
+    竖拍照片若不对调，``asset.width/height`` 就会与实际处理像素相反。
+    """
+
+    width, height = image.size
+    try:
+        orientation = image.getexif().get(274, 1)
+    except Exception:  # 某些格式的 EXIF 读取会抛，按未旋转处理
+        return width, height
+    return (height, width) if orientation in _SWAP_ORIENTATIONS else (width, height)
+
+
+def inspect_image(data: bytes, max_pixels: int = 0) -> DecodedImage:
+    """校验并读取图片元信息，必要时完整解码以发现截断文件。
+
+    ``max_pixels <= 0`` 表示不限制像素数。
+    """
 
     if not data:
         raise AppError(422, IMAGE_DECODE_FAILED, "图片文件为空")
@@ -36,10 +79,10 @@ def inspect_image(data: bytes, max_pixels: int) -> DecodedImage:
     try:
         with Image.open(io.BytesIO(data)) as probe:
             image_format = (probe.format or "").upper()
-            width, height = probe.size
+            width, height = _oriented_size(probe)
             if width <= 0 or height <= 0:
                 raise AppError(422, IMAGE_DECODE_FAILED, "图片尺寸不合法")
-            if width * height > max_pixels:
+            if max_pixels > 0 and width * height > max_pixels:
                 raise AppError(
                     422,
                     IMAGE_DECODE_FAILED,
@@ -50,13 +93,20 @@ def inspect_image(data: bytes, max_pixels: int) -> DecodedImage:
                         "max_pixels": max_pixels,
                     },
                 )
-            if image_format not in _SUPPORTED_FORMATS:
-                raise AppError(
-                    415,
-                    FILE_TYPE_NOT_SUPPORTED,
-                    "仅支持 JPEG 或 PNG 图片",
-                    details={"detected_format": image_format or None},
-                )
+
+        if image_format in _SUPPORTED_FORMATS:
+            extension, content_type = _SUPPORTED_FORMATS[image_format]
+            transcode = False
+        elif image_format in _TRANSCODE_FORMATS:
+            extension, content_type = _TRANSCODE_FORMATS[image_format]
+            transcode = True
+        else:
+            raise AppError(
+                415,
+                FILE_TYPE_NOT_SUPPORTED,
+                "仅支持 JPEG、PNG 或 HEIC 图片",
+                details={"detected_format": image_format or None},
+            )
 
         # 第二次打开并 load，确保文件不是只有合法头部但数据已截断。
         with Image.open(io.BytesIO(data)) as image:
@@ -68,14 +118,55 @@ def inspect_image(data: bytes, max_pixels: int) -> DecodedImage:
     except (OSError, SyntaxError, ValueError) as exc:
         raise AppError(422, IMAGE_DECODE_FAILED, "图片无法解码，可能已损坏") from exc
 
-    extension, content_type = _SUPPORTED_FORMATS[image_format]
     return DecodedImage(
         width=width,
         height=height,
         image_format=image_format,
         extension=extension,
         content_type=content_type,
+        transcode_to_jpeg=transcode,
     )
+
+
+def to_jpeg_bytes(data: bytes, quality: int = JPEG_TRANSCODE_QUALITY) -> bytes:
+    """把 HEIC 等 OpenCV 无法解码的格式转成 JPEG，不缩放。
+
+    方向在转码时烘焙进像素并丢弃 EXIF，避免下游再判一次。
+    """
+
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()
+            oriented = ImageOps.exif_transpose(image)
+            rgb = oriented if oriented.mode == "RGB" else oriented.convert("RGB")
+            buffer = io.BytesIO()
+            # subsampling=0 保留色度细节，PCB 丝印与焊点边缘对色度更敏感。
+            rgb.save(buffer, format="JPEG", quality=quality, subsampling=0)
+            return buffer.getvalue()
+    except (UnidentifiedImageError, Image.DecompressionBombError) as exc:
+        raise AppError(422, IMAGE_DECODE_FAILED, "图片无法解码，可能已损坏") from exc
+    except (OSError, SyntaxError, ValueError) as exc:
+        raise AppError(422, IMAGE_DECODE_FAILED, "图片无法解码，可能已损坏") from exc
+
+
+def make_thumbnail_bytes(
+    data: bytes, max_side: int = THUMBNAIL_MAX_SIDE
+) -> bytes:
+    """生成列表用缩略图，长边不超过 ``max_side``，方向与主图一致。"""
+
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()
+            oriented = ImageOps.exif_transpose(image)
+            rgb = oriented if oriented.mode == "RGB" else oriented.convert("RGB")
+            rgb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+            buffer = io.BytesIO()
+            rgb.save(buffer, format="JPEG", quality=THUMBNAIL_QUALITY)
+            return buffer.getvalue()
+    except (UnidentifiedImageError, Image.DecompressionBombError) as exc:
+        raise AppError(422, IMAGE_DECODE_FAILED, "图片无法解码，可能已损坏") from exc
+    except (OSError, SyntaxError, ValueError) as exc:
+        raise AppError(422, IMAGE_DECODE_FAILED, "图片无法解码，可能已损坏") from exc
 
 
 def safe_original_filename(filename: str | None) -> str:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import socket
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -78,9 +79,55 @@ def __getattr__(name: str) -> FastAPI:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def _is_usable_lan_address(address: str) -> bool:
+    """排除回环、链路本地，以及 Clash 一类 TUN 常用的 benchmark 网段。"""
+
+    if address.startswith(("127.", "169.254.", "198.18.", "198.19.")):
+        return False
+    return True
+
+
+def _lan_addresses() -> list[str]:
+    """列出可用于局域网访问的 IPv4 地址，默认路由所在网卡排最前。
+
+    UDP ``connect`` 只设置对端地址、不发包，断网环境同样可用。虚拟网卡
+    （VMware/Hyper-V）无法零依赖识别，仍会列出，由使用者挑手机能通的那个。
+    """
+
+    addresses: set[str] = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            addresses.add(info[4][0])
+    except OSError:
+        pass
+
+    primary = ""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("8.8.8.8", 80))
+            primary = probe.getsockname()[0]
+            addresses.add(primary)
+    except OSError:
+        pass
+
+    usable = sorted(a for a in addresses if _is_usable_lan_address(a))
+    if primary in usable:
+        usable.remove(primary)
+        usable.insert(0, primary)
+    return usable
+
+
 def run() -> None:
     application = _get_app()
     settings: Settings = application.state.settings
+    # 重定向到文件时 stdout 是块缓冲，不 flush 会被 uvicorn 的日志压在后面。
+    print(f"本机访问：http://127.0.0.1:{settings.port}", flush=True)
+    if settings.host in {"0.0.0.0", "::"}:
+        addresses = _lan_addresses()
+        if addresses:
+            print("手机访问（同一 Wi-Fi，逐个试）：", flush=True)
+            for address in addresses:
+                print(f"  http://{address}:{settings.port}", flush=True)
     uvicorn.run(
         application, host=settings.host, port=settings.port, log_level="info"
     )

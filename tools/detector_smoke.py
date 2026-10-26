@@ -41,7 +41,7 @@ def main() -> int:
     parser.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--imgsz", type=int, default=1920, help="推理输入边长")
-    parser.add_argument("--conf", type=float, default=0.25, help="置信度阈值")
+    parser.add_argument("--conf", type=float, default=0.15, help="置信度阈值")
     parser.add_argument(
         "--output-dir",
         type=Path,

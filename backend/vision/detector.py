@@ -128,7 +128,7 @@ class YoloDetector:
         weights: Path,
         *,
         imgsz: int = 1920,
-        conf: float = 0.25,
+        conf: float = 0.15,
         device: str | None = None,
     ) -> None:
         self.weights = Path(weights)

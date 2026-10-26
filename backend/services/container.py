@@ -10,6 +10,7 @@ from backend.services.capabilities_service import CapabilitiesService
 from backend.services.detection_service import DetectionService
 from backend.services.evaluation_service import EvaluationService
 from backend.services.image_service import ImageService
+from backend.services.inbox_service import InboxService
 from backend.services.job_service import JobService
 from backend.services.kit_service import KitService
 from backend.services.preparation_service import PreparationService
@@ -19,6 +20,7 @@ from backend.services.stitching_service import StitchingService
 from backend.services.template_service import TemplateService
 from backend.storage.camera_store import CameraStore
 from backend.storage.file_registry import FileRegistry
+from backend.storage.inbox_store import InboxStore
 from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
 from backend.vision.alignment import AlignOptions
@@ -34,6 +36,8 @@ class Container:
     kit_store: KitStore
     kit_service: KitService
     image_service: ImageService
+    inbox_store: InboxStore
+    inbox_service: InboxService
     artifact_service: ArtifactService
     stitching_service: StitchingService
     preparation_service: PreparationService
@@ -59,6 +63,10 @@ class Container:
         kit_store = KitStore(settings)
         kit_service = KitService(kit_store, registry)
         image_service = ImageService(settings, kit_store, kit_service, registry)
+        inbox_store = InboxStore(settings)
+        inbox_service = InboxService(
+            settings, inbox_store, registry, image_service, kit_service
+        )
         artifact_service = ArtifactService(settings, kit_store, registry)
 
         camera_store = CameraStore(settings)
@@ -149,6 +157,8 @@ class Container:
             kit_store=kit_store,
             kit_service=kit_service,
             image_service=image_service,
+            inbox_store=inbox_store,
+            inbox_service=inbox_service,
             artifact_service=artifact_service,
             stitching_service=stitching_service,
             preparation_service=preparation_service,

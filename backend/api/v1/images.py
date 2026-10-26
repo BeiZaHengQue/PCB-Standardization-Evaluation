@@ -19,6 +19,11 @@ router = APIRouter(prefix="/kits", tags=["images"])
 
 
 async def read_upload_limited(file: UploadFile, max_bytes: int) -> bytes:
+    """读取上传内容；``max_bytes <= 0`` 表示不限制（本地运行默认）。"""
+
+    if max_bytes <= 0:
+        return await file.read()
+
     chunks: list[bytes] = []
     total = 0
     while True:

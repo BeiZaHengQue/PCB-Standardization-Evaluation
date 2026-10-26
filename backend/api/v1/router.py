@@ -9,6 +9,7 @@ from backend.api.v1 import (
     files,
     health,
     images,
+    inbox,
     jobs,
     kits,
     processing,
@@ -21,6 +22,8 @@ api_router.include_router(health.router)
 api_router.include_router(system.router)
 api_router.include_router(kits.router)
 api_router.include_router(images.router)
+api_router.include_router(inbox.router)
+api_router.include_router(inbox.kit_router)
 api_router.include_router(annotations.router)
 api_router.include_router(camera.router)
 api_router.include_router(jobs.router)

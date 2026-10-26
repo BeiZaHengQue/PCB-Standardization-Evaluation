@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.schemas.common import Issue
 from backend.schemas.image import ImageAsset, JobStatus
+
+# 任务列表的 type 过滤取值，与 JobService 的创建方法一一对应。
+JobType = Literal["stitching", "processing", "detection", "auto_annotation"]
 
 
 class StitchingJobCreate(BaseModel):
@@ -192,6 +195,21 @@ class JobData(BaseModel):
         | AutoAnnotationResultData
         | None
     )
+    error: JobErrorData | None
+
+
+class JobSummary(BaseModel):
+    """任务列表项：不含 result，避免列表响应被图像链接和报告撑大。"""
+
+    id: str
+    type: str
+    status: JobStatus
+    progress: float
+    stage: str
+    message: str
+    kit_id: str
+    created_at: str
+    updated_at: str
     error: JobErrorData | None
 
 

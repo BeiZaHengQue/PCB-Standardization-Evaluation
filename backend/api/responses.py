@@ -6,6 +6,12 @@ KIT_ERROR_RESPONSES = {
     500: {"model": ErrorResponse},
 }
 
+# 删除套件时可能因存在排队/运行中的任务返回 409。
+KIT_DELETE_ERROR_RESPONSES = {
+    **KIT_ERROR_RESPONSES,
+    409: {"model": ErrorResponse},
+}
+
 IMAGE_ERROR_RESPONSES = {
     404: {"model": ErrorResponse},
     413: {"model": ErrorResponse},

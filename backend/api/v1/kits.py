@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Query
 
 from backend.api.deps import ContainerDep, RequestIdDep
-from backend.api.responses import KIT_ERROR_RESPONSES
+from backend.api.responses import KIT_DELETE_ERROR_RESPONSES, KIT_ERROR_RESPONSES
 from backend.schemas.common import ListResponse, ResponseMeta, SingleResponse
 from backend.schemas.kit import (
     DeleteKitData,
@@ -100,13 +100,15 @@ def patch_kit(
 @router.delete(
     "/{kit_id}",
     response_model=SingleResponse[DeleteKitData],
-    responses=KIT_ERROR_RESPONSES,
+    responses=KIT_DELETE_ERROR_RESPONSES,
 )
 def delete_kit(
     kit_id: UUID,
     container: ContainerDep,
     request_id: RequestIdDep,
 ) -> SingleResponse[DeleteKitData]:
+    # 有排队/运行中的任务时删套件会让任务在磁盘上越界写入，先拦下来。
+    container.job_service.assert_kit_idle(str(kit_id))
     result = container.kit_service.delete(str(kit_id))
     return SingleResponse[DeleteKitData](
         data=DeleteKitData(**result), request_id=request_id

@@ -16,6 +16,7 @@ def _seed_job(
     job_type: str = "detection",
     status: str = "queued",
     minutes_ago: int = 0,
+    error: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """直接写一条任务记录，用于构造排队/运行中等无法通过接口稳定复现的状态。"""
 
@@ -31,7 +32,7 @@ def _seed_job(
         "stage": status,
         "message": f"任务状态 {status}",
         "result": None,
-        "error": None,
+        "error": error,
         "kit_id": kit_id,
         "payload": {},
         "run_dir": "",
@@ -50,7 +51,15 @@ def test_list_jobs_orders_desc_and_excludes_result(client: TestClient) -> None:
         client, kit["id"], job_type="stitching", status="succeeded", minutes_ago=5
     )
     oldest = _seed_job(
-        client, other["id"], status="failed", minutes_ago=10
+        client,
+        other["id"],
+        status="failed",
+        minutes_ago=10,
+        error={
+            "code": "detection_failed",
+            "message": "待测板面提取失败",
+            "details": {"quality": {"frames": [{"blur_variance": 1.0}]}},
+        },
     )
 
     response = client.get("/api/v1/jobs")
@@ -66,6 +75,11 @@ def test_list_jobs_orders_desc_and_excludes_result(client: TestClient) -> None:
     assert body["data"][0]["kit_id"] == kit["id"]
     # 列表项不返回 result，避免被图像链接和报告撑大。
     assert "result" not in body["data"][0]
+    # 失败原因只留 code/message，details 里的质量指标留给详情接口。
+    error = body["data"][2]["error"]
+    assert error["code"] == "detection_failed"
+    assert error["message"] == "待测板面提取失败"
+    assert error["details"] == {}
 
 
 def test_list_jobs_filters_by_kit_type_and_status(client: TestClient) -> None:

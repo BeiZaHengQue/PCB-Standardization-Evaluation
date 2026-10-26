@@ -347,7 +347,7 @@ class JobService:
             "kit_id": job.get("kit_id", ""),
             "created_at": job.get("created_at", ""),
             "updated_at": job.get("updated_at", ""),
-            "error": job.get("error"),
+            "error": _error_summary(job.get("error")),
         }
 
     def cancel_job(self, job_id: str) -> dict[str, Any]:
@@ -1109,6 +1109,14 @@ def _job_run(job: dict[str, Any]) -> RunWorkspace | None:
 
 def _run_category(run: RunWorkspace | None, name: str) -> str:
     return run.category(name) if run is not None else "images"
+
+
+def _error_summary(error: Any) -> dict[str, Any] | None:
+    """列表项只保留 code/message：失败任务的 details 可能带完整质量指标。"""
+
+    if not isinstance(error, dict):
+        return None
+    return {"code": error.get("code"), "message": error.get("message")}
 
 
 def _detection_message(evaluation: dict[str, Any]) -> str:

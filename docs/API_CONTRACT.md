@@ -517,7 +517,8 @@ GET /api/v1/jobs?kit_id={uuid}&type={type}&status={status}&limit=50&offset=0
 - 全部参数可选。`type` 取值 `stitching`、`processing`、`detection`、`auto_annotation`，其他值返回 `422`；
   `status` 取值同任务状态枚举；`kit_id` 非 UUID 返回 `422 validation_error`。
 - 按 `created_at` 倒序，同一时间戳用 `id` 兜底；`limit` 默认 50、范围 1–100，`offset` ≥ 0。
-- 列表项不含 `result`，需要图像链接或报告时再调 `GET /api/v1/jobs/{job_id}`：
+- 列表项不含 `result`，`error` 只保留 `code`/`message`（`details` 为空对象），
+  需要图像链接、报告或失败细节时再调 `GET /api/v1/jobs/{job_id}`：
 
 ```json
 {

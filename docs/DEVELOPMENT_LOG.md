@@ -9,7 +9,8 @@
 
 - `GET /api/v1/jobs` 任务列表：`kit_id` / `type` / `status` 过滤，`limit`（1–100，默认 50）
   与 `offset` 分页，按 `created_at` 倒序、`id` 兜底排序。列表项用 `JobSummary`，
-  不含 `result`，另带 `kit_id` / `created_at` / `updated_at`，避免列表被图像链接和报告撑大。
+  不含 `result`；`error` 只保留 `code`/`message`——真实数据里失败任务的
+  `error.details.quality` 带完整逐帧/逐对指标，原样返回会把列表响应撑到百 KB 级。
 - `POST /api/v1/jobs/{job_id}/cancel`：
   - 只允许取消 `queued` 任务，返回与查询接口相同的 `JobData`；
   - 已取消的任务重复取消幂等返回 `200`；
@@ -26,6 +27,10 @@
   已取消任务被工作线程跳过、删除套件拦截与任务结束后可删。
 - 全量测试：`222 passed`，49.65s，留存
   `data/test_runs/20261026_081155_stage-d-jobs/`。
+- 真实进程冒烟（`uvicorn` + 本地历史数据，77 个任务）：`GET /jobs?limit=100`
+  返回 26.2KB / 21ms；未裁剪 `error.details` 时单个失败拼接任务的 `quality`
+  就有上百 KB，因此列表项只保留 `code`/`message`。复跑留存
+  `data/test_runs/20261026_081547_stage-d-jobs-trim/`（222 passed，50.28s）。
 
 ### 已知边界
 

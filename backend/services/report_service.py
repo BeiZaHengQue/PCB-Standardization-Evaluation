@@ -25,6 +25,8 @@ def _default_evaluation() -> dict[str, Any]:
         "summary": {"total": 0},
         "items": [],
         "skipped": 0,
+        "warnings": [],
+        "review_required": False,
     }
 
 
@@ -134,11 +136,19 @@ class ReportService:
             "evaluation": evaluation,
             "review_required": bool(
                 detection.quality.get("review_required", False)
+                or evaluation.get("review_required", False)
             ),
-            "warnings": aggregate_report_warnings(
-                outcome.stitched.quality if outcome.stitched is not None else None,
-                detection.quality.get("warnings"),
-            ),
+            "warnings": [
+                *aggregate_report_warnings(
+                    outcome.stitched.quality
+                    if outcome.stitched is not None
+                    else None,
+                    detection.quality.get("warnings"),
+                ),
+                *with_stage(
+                    list(evaluation.get("warnings") or []), "evaluation"
+                ),
+            ],
         }
 
     def save_detection_report(

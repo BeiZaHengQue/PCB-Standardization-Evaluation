@@ -2,19 +2,31 @@
 
 不做元件识别，只回答“这个已确认标注框里的画面，和标准板同一位置还像不像”：
 
-- 先在小窗口内做归一化互相关，找最佳位移；
-- 再在最佳位移处算灰度 SSIM，作为外观相似度；
-- 外观够像且位移小 → ``pass``；外观像但位移大 → ``shifted``；
-  外观对不上 → ``changed``；框太小、纹理太少或落在板外 → ``unknown``。
+- 在框短边 1/3 的外扩窗口内做归一化互相关（``TM_CCOEFF_NORMED``），
+  取最高分与对应位移；
+- 低对比度区域先做 CLAHE，避免归一化互相关在平坦区域失真；
+- 分数够高且位移小 → ``pass``；分数够高但位移大 → ``shifted``；
+  分数不够 → ``changed``；框太小、纹理太少或落在板外 → ``unknown``。
 
-阈值分两档：默认 ``pass_score`` 与按元件类别覆盖的 ``category_pass_scores``。
-真实同板样本显示焊点高光与金属件反光会把 SSIM 压到 0.8 以下；而把参考框和
-别的位置（相当于元件缺失/错件）比对时 SSIM 最高只有 0.69，因此按类别放宽
-仍保留大变化的检出。``shift_px`` 按全局重投影误差（实测 1~1.5px）与局部
-形变余量取 5px。板外区域（矫正图黑边）不参与结论，一律 ``unknown``。
+相似度用归一化互相关而不是灰度 SSIM：归一化互相关对整体亮度与对比度差异
+不敏感，换板/换光照时分数漂移更小。本模块阈值来自两块真实板（标准板图 2872x1940
+与同型号另一块板图 2824x1926）的 34 个标注框，并与“取板面最远处作为错件位置”
+的对照分布一起标定：
 
-阈值来自两块真实板的同板重拍（138 个框、无已知缺陷），只能算初步标定：
-真实缺陷样本与更多板型仍需补测；未知一律 ``unknown``，不把“看不清”写成“通过”。
+- ``ComponentBody`` 真实最低 0.407、错件最高 0.406，取 0.41 刚好可分；
+- ``Lead`` 真实最低 0.516、错件最高 0.581，有重叠，取 0.52 宁可漏检不误报；
+- ``MountingHole`` 真实最低 0.576、错件最高 0.329，完全可分，取 0.45 留余量；
+- ``SolderJoint`` 真实 0.225~0.498 与错件 0.091~0.512 **完全重叠**，阈值只能取
+  0.40 落在真实分布中部：焊点结论在跨板场景不可靠，必须人工复核。
+
+``shift_px`` 取 15：跨板时拼接与单应残差实测 0~14.32px（中位 5.1、p90 13.89），
+小于该量的位移分不清是形变还是元件偏移，一律不报 ``shifted``；同板重拍实测
+3~4px，远低于该线，不会误报。代价是小于 15px 的真实元件偏移在跨板场景检不出。
+板外区域（矫正图黑边）不参与结论，一律 ``unknown``。
+
+标定局限：只有两块板、零真实缺陷样本，错件分布是用板面其他位置模拟的乐观估计，
+真实缺陷（错件、虚焊、立碑）可能比模拟更容易与正常件混淆；未知一律 ``unknown``，
+不把“看不清”写成“通过”。
 """
 
 from __future__ import annotations
@@ -31,39 +43,49 @@ STATUS_SHIFTED = "shifted"
 STATUS_CHANGED = "changed"
 STATUS_UNKNOWN = "unknown"
 
+# 焊点跨板时区分度不足，单独留一个标记供上层提示人工复核。
+WARNING_SOLDER_JOINT_UNRELIABLE = "region_solder_joint_unreliable"
+
 
 @dataclass(slots=True, frozen=True)
 class RegionEvalOptions:
     """阈值与搜索范围。
 
-    ``pass_score`` 是灰度 SSIM 门槛；``category_pass_scores`` 按
+    ``pass_score`` 是归一化互相关的门槛；``category_pass_scores`` 按
     ``component_name`` 覆盖默认门槛（未命中的类别用 ``pass_score``）。
     ``shift_px`` 是允许的位移。
 
-    搜索窗口按框尺寸的 ``search_padding_ratio`` 外扩，并夹在
-    ``search_min_px`` / ``search_max_px`` 之间，避免大框搜到远处同名结构。
+    搜索窗口按框**短边**的 ``search_padding_ratio`` 外扩，下限 ``search_min_px``、
+    上限 ``search_max_px``。旧 PyQt 实现用的是 ``max(10, min(w//3, h//3))``，
+    这里保留同一口径：窄长框按短边外扩，避免搜到相邻元件。
 
-    参考图里近黑像素（``< dark_pixel_level``）占比达到
-    ``outside_dark_ratio`` 时判为板外区域：矫正图的黑边没有可比对的板面，
-    不参与通过/不通过结论。
+    参考图里近黑像素（``< dark_pixel_level``）占比达到 ``outside_dark_ratio``
+    时判为板外区域：矫正图的黑边没有可比对的板面，不参与通过/不通过结论。
+
+    ``enhance_contrast`` 为真时，模板或搜索区域的灰度标准差低于
+    ``enhance_contrast_std`` 就做一次 CLAHE，抑制反光不均导致的假低分。
     """
 
-    pass_score: float = 0.85
+    pass_score: float = 0.45
     category_pass_scores: Mapping[str, float] = field(default_factory=dict)
-    shift_px: float = 5.0
+    shift_px: float = 15.0
     min_region_px: int = 8
     min_detail_std: float = 6.0
-    search_padding_ratio: float = 0.15
-    search_min_px: int = 6
-    search_max_px: int = 24
+    search_padding_ratio: float = 1.0 / 3.0
+    search_min_px: int = 10
+    search_max_px: int = 240
     dark_pixel_level: int = 25
     outside_dark_ratio: float = 0.3
+    enhance_contrast: bool = True
+    enhance_contrast_std: float = 35.0
+    enhance_clip_limit: float = 1.5
 
 
 @dataclass(slots=True)
 class RegionEvaluation:
     annotation_id: str
     status: str
+    # 归一化互相关最高分（-1~1），不再是对称的灰度 SSIM。
     score: float | None
     offset_px: float | None
     bbox_px: list[int]
@@ -95,8 +117,15 @@ def evaluate_regions(
             interpolation=cv2.INTER_AREA,
         )
 
+    clahe = (
+        cv2.createCLAHE(
+            clipLimit=opts.enhance_clip_limit, tileGridSize=(4, 4)
+        )
+        if opts.enhance_contrast
+        else None
+    )
     return [
-        _evaluate_one(reference_gray, moving_gray, record, opts)
+        _evaluate_one(reference_gray, moving_gray, record, opts, clahe)
         for record in annotations
     ]
 
@@ -106,6 +135,7 @@ def _evaluate_one(
     moving: np.ndarray,
     record: dict[str, Any],
     options: RegionEvalOptions,
+    clahe: cv2.CLAHE | None,
 ) -> RegionEvaluation:
     annotation_id = str(record.get("id") or "")
     bbox = record.get("bbox_norm") or {}
@@ -129,9 +159,8 @@ def _evaluate_one(
             annotation_id, bbox_px, None, "reference_region_has_low_detail"
         )
 
-    padding = int(
-        round(max(x1 - x0, y1 - y0) * options.search_padding_ratio)
-    )
+    short_edge = min(x1 - x0, y1 - y0)
+    padding = int(round(short_edge * options.search_padding_ratio))
     padding = max(options.search_min_px, min(options.search_max_px, padding))
     search_x0 = max(0, x0 - padding)
     search_y0 = max(0, y0 - padding)
@@ -146,11 +175,17 @@ def _evaluate_one(
         # 框贴边导致搜索窗装不下模板：退化为原位比较，位移记 0。
         moving_patch = moving[y0:y1, x0:x1]
         offset_x = offset_y = 0
+        score = 0.0
     else:
+        template = _maybe_enhance(reference_patch, options, clahe)
+        window = _maybe_enhance(search, options, clahe)
         scores = cv2.matchTemplate(
-            search, reference_patch, cv2.TM_CCOEFF_NORMED
+            window, template, cv2.TM_CCOEFF_NORMED
         )
-        _, _, _, best = cv2.minMaxLoc(scores)
+        # 平坦区域可能产生 NaN/inf，统一压成“不可信”的低分。
+        scores = np.nan_to_num(scores, nan=-1.0, posinf=-1.0, neginf=-1.0)
+        _, max_score, _, best = cv2.minMaxLoc(scores)
+        score = float(max_score)
         best_x = search_x0 + best[0]
         best_y = search_y0 + best[1]
         offset_x = best_x - x0
@@ -160,7 +195,6 @@ def _evaluate_one(
             best_x : best_x + reference_patch.shape[1],
         ]
 
-    score = _ssim(reference_patch, moving_patch)
     offset = float(np.hypot(offset_x, offset_y))
     category = str(record.get("component_name") or "")
     pass_score = float(
@@ -199,6 +233,20 @@ def _evaluate_one(
         dx=int(offset_x),
         dy=int(offset_y),
     )
+
+
+def _maybe_enhance(
+    patch: np.ndarray,
+    options: RegionEvalOptions,
+    clahe: cv2.CLAHE | None,
+) -> np.ndarray:
+    """低对比度区域做 CLAHE；否则原样返回。"""
+
+    if clahe is None:
+        return patch
+    if float(np.std(patch)) >= options.enhance_contrast_std:
+        return patch
+    return clahe.apply(patch)
 
 
 def _unknown(
@@ -241,26 +289,3 @@ def _to_gray(image: np.ndarray) -> np.ndarray:
     if image.shape[2] == 4:
         image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
     return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-
-
-def _ssim(left: np.ndarray, right: np.ndarray) -> float:
-    """灰度 SSIM；不引入 scikit-image，避免新增依赖。"""
-
-    a = left.astype(np.float64)
-    b = right.astype(np.float64)
-    c1 = (0.01 * 255.0) ** 2
-    c2 = (0.03 * 255.0) ** 2
-    kernel = (7, 7)
-    sigma = 1.5
-    mu_a = cv2.GaussianBlur(a, kernel, sigma)
-    mu_b = cv2.GaussianBlur(b, kernel, sigma)
-    mu_a2 = mu_a * mu_a
-    mu_b2 = mu_b * mu_b
-    mu_ab = mu_a * mu_b
-    sigma_a2 = cv2.GaussianBlur(a * a, kernel, sigma) - mu_a2
-    sigma_b2 = cv2.GaussianBlur(b * b, kernel, sigma) - mu_b2
-    sigma_ab = cv2.GaussianBlur(a * b, kernel, sigma) - mu_ab
-    numerator = (2.0 * mu_ab + c1) * (2.0 * sigma_ab + c2)
-    denominator = (mu_a2 + mu_b2 + c1) * (sigma_a2 + sigma_b2 + c2)
-    ssim_map = numerator / np.maximum(denominator, 1e-12)
-    return float(np.clip(ssim_map, -1.0, 1.0).mean())

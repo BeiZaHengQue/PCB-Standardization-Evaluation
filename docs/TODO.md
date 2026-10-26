@@ -105,6 +105,23 @@
       比例最高的一次；内点比例低于稳定线 `PCB_ALIGN_REVIEW_INLIER_RATIO`（默认 0.55）
       时输出 `align_marginally_stable` 并标 `review_required=true`。实测不稳定来源是
       FLANN 索引而非 RANSAC；同板 0.83~0.90、同型号不同板 0.27~0.30（全量 234 passed）
+- [x] 对齐通过线下调 0.30→0.25（2026-10-26）：压在同型号不同板实测下沿
+      （多次取最优 0.2632~0.3041）之上，跨板才能进评估；跨板通过后必然低于稳定线，
+      一律带 `align_marginally_stable` 复核
+- [x] 元件评估相似度换成归一化互相关（2026-10-26）：照 PyQt 旧实现改用
+      `TM_CCOEFF_NORMED` 最高分 + 短边 1/3 外扩 + 低对比度 CLAHE，删掉灰度 SSIM；
+      阈值按 34 个跨板框与「板面最远处作错件」对照分布重新标定
+      （`SolderJoint=0.40, ComponentBody=0.41, Lead=0.52, MountingHole=0.50`），
+      `region_shift_px` 5→15（跨板形变实测 0~14.32px）。实测跨板
+      23 pass / 1 shifted / 7 changed / 3 unknown，自比对 31 pass / 3 unknown
+      （全量 236 passed）
+- [x] 焊点不可靠显式化：评估存在焊点标注时输出 `region_solder_joint_unreliable`，
+      `evaluation.warnings` / `evaluation.review_required` 与报告顶层同步汇总
+      （实测跨板焊点真实分布 0.225~0.498 与错件 0.091~0.512 完全重叠）
+- [ ] 板面整洁度独立指标：把污渍、残胶、氧化从元件判定里剥离（低频 LAB ΔE +
+      高亮低饱和/暗棕占比，实测待测板残胶占比是标准板 4 倍）；需要更多板标定阈值
+- [ ] 跨板对齐鲁棒性：SIFT 内点比例只有 0.26~0.30，当前靠降门槛通过；
+      可评估用板框约束或 ECC 精修替代/补强 SIFT
 
 ## 已完成（2026-10-25，自动标注接口）
 

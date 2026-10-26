@@ -918,18 +918,25 @@ GET /api/v1/detection-jobs/{job_id}/report
   - 逐项 `status`：`pass`（外观相似且位移在阈值内）、`shifted`（外观相似但位移超限）、
     `changed`（外观对不上）、`unknown`（框太小、纹理太少或落在板外黑边，不硬判）；
     板外项的 `reason=region_outside_board`，`score`/`offset_px` 为 `null`。
+  - `score` 是**归一化互相关最高分**（`TM_CCOEFF_NORMED`，-1~1），不是灰度 SSIM；
+    对整体亮度/对比度线性变化不敏感。
+  - `warnings`：评估阶段自身的告警列表（结构同 `quality.warnings`，无 `stage`）；
+    `review_required` 表示评估结论需要人工复核。当前只有一条：
+    `region_solder_joint_unreliable`（存在焊点标注时产生，见下）。
   - 只评估 `annotation.image_id` 等于 `standard_template.rectified_image_id` 的 `confirmed` 标注；
   - 只输出逐项状态与分数，**不计算总分**；前端不能把检测成功当成装配合格。
   - 证据图：`overlay_image_url` 为总览图（模板矫正图上按状态着色画框）；
     逐项 `evidence_image_url` 仅非 `pass` 项生成（参考/待测 patch 左右并排），
     `pass` 项与不可评估时为 `null`；图保存失败时也为 `null`，不影响任务成功。
-  - 阈值可用 `PCB_REGION_EVAL_ENABLED`、`PCB_REGION_PASS_SCORE`（默认 0.85）、
+  - 阈值可用 `PCB_REGION_EVAL_ENABLED`、`PCB_REGION_PASS_SCORE`（默认 0.45）、
     `PCB_REGION_CATEGORY_PASS_SCORES`（默认
-    `SolderJoint=0.72,ComponentBody=0.82,Lead=0.83`，按 `component_name` 覆盖）、
-    `PCB_REGION_SHIFT_PX`（默认 5）、`PCB_REGION_MIN_SIZE_PX`（默认 8）、
-    `PCB_REGION_OUTSIDE_DARK_RATIO`（默认 0.3）调整。默认值来自两块真实板的
-    同板重拍初步标定，只保证“元件缺失/错件”这类大变化可检出；没有真实缺陷
-    样本，不能当作漏检率验收依据。
+    `SolderJoint=0.40,ComponentBody=0.41,Lead=0.52,MountingHole=0.50`，按
+    `component_name` 覆盖）、`PCB_REGION_SHIFT_PX`（默认 15）、
+    `PCB_REGION_MIN_SIZE_PX`（默认 8）、`PCB_REGION_OUTSIDE_DARK_RATIO`（默认 0.3）调整。
+    默认值来自标准板与同型号另一块板（34 个框）的实测，并与“取板面最远处作为
+    错件位置”的对照分布一起标定：`ComponentBody` 真实最低 0.407 对错件最高 0.406，
+    边界很窄；`SolderJoint` 两类分布完全重叠（真实 0.225~0.498、错件 0.091~0.512），
+    阈值只能落在真实分布中部，结论不可靠。没有真实缺陷样本，不能当作漏检率验收依据。
 
 失败时 `error`：
 
@@ -1024,11 +1031,16 @@ GET /api/v1/detection-jobs/{job_id}/report
   质量通过时，由 `PCB_REVIEW_WARNING_CODES` 配置的告警码触发。
 - 默认触发复核的告警码：`low_coverage`、`duplicate_capture`、`board_touches_edge`、
   `board_small_in_frame`、`board_low_contrast`、`board_irregular_shape`、
-  `align_marginally_stable`。
+  `align_marginally_stable`、`region_solder_joint_unreliable`。
 - `align_marginally_stable`：对齐内点比例达到通过线但低于稳定线时产生
   （`stage=alignment`），用于区分“能对齐”和“对齐得稳”。稳定线由
   `PCB_ALIGN_REVIEW_INLIER_RATIO` 配置（默认 0.55）；实测同板重拍 0.83~0.90、
-  同型号不同板 0.27~0.30。
+  同型号不同板 0.26~0.30。对齐通过线取 0.25（`AlignOptions.min_inlier_ratio`），
+  压在同型号不同板实测下沿之上；因此跨板对齐通过后必然带本条告警。
+- `region_solder_joint_unreliable`：评估里存在焊点标注时产生
+  （`stage=evaluation`，写在 `evaluation.warnings` 并由报告顶层汇总）。
+  实测跨板焊点的真实分布（0.225~0.498）与错件分布（0.091~0.512）完全重叠，
+  焊点的 `pass`/`changed` 结论不可靠，必须人工复核。
 - `chain_drift` 不按告警码判定，而按最大闭环残差：拼接质量里的
   `max_chain_residual_px` 超过 `PCB_CHAIN_DRIFT_REVIEW_PX`（默认 10，0 关闭）即需要复核。
   真实会话中 16px 级残差已出现肉眼可见错位，7.9px 及以下未见错位。

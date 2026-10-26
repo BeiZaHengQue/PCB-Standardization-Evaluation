@@ -24,6 +24,7 @@ from backend.vision.region_evaluator import (
     STATUS_PASS,
     STATUS_SHIFTED,
     STATUS_UNKNOWN,
+    WARNING_SOLDER_JOINT_UNRELIABLE,
     RegionEvalOptions,
     RegionEvaluation,
     evaluate_regions,
@@ -35,6 +36,7 @@ EVALUATION_AVAILABLE = "available"
 EVALUATION_NO_ANNOTATIONS = "no_annotations"
 EVALUATION_NOT_AVAILABLE = "not_available"
 ENGINE_TEMPLATE_COMPARE = "template_compare"
+STAGE_EVALUATION = "evaluation"
 
 _STATUS_ORDER = (STATUS_PASS, STATUS_SHIFTED, STATUS_CHANGED, STATUS_UNKNOWN)
 
@@ -127,6 +129,7 @@ class EvaluationService:
             for record, result in zip(evaluable, results, strict=True)
         ]
         summary = _summary(items)
+        warnings = _warnings(items)
         logger.info(
             "元件评估完成 kit_id=%s template=%s total=%s pass=%s shifted=%s "
             "changed=%s unknown=%s skipped=%s",
@@ -152,6 +155,8 @@ class EvaluationService:
                 "items": items,
                 "skipped": skipped,
                 "overlay_image_url": None,
+                "warnings": warnings,
+                "review_required": bool(warnings),
             },
             overlay=overlay,
             evidence=evidence,
@@ -220,6 +225,29 @@ def _summary(items: list[dict[str, Any]]) -> dict[str, int]:
     return summary
 
 
+def _warnings(items: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """把“算得出来但不可信”的情况显式告知上层。
+
+    焊点在跨板比对中与错件分布完全重叠（实测真实 0.225~0.498、错件
+    0.091~0.512），状态仍按阈值输出，但必须带上复核要求，不能当成确定结论。
+    """
+
+    solder_joints = [
+        item for item in items if item.get("component_name") == "SolderJoint"
+    ]
+    if not solder_joints:
+        return []
+    return [
+        {
+            "code": WARNING_SOLDER_JOINT_UNRELIABLE,
+            "message": (
+                f"{len(solder_joints)} 个焊点框在跨板比对中区分度不足，"
+                "焊点的 pass/changed 结论需人工复核。"
+            ),
+        }
+    ]
+
+
 def _empty_evaluation() -> dict[str, Any]:
     return {
         "status": EVALUATION_NOT_AVAILABLE,
@@ -230,4 +258,6 @@ def _empty_evaluation() -> dict[str, Any]:
         "items": [],
         "skipped": 0,
         "overlay_image_url": None,
+        "warnings": [],
+        "review_required": False,
     }

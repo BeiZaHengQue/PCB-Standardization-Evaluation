@@ -552,7 +552,7 @@ def test_detection_report_flags_modified_region(
     assert evaluation["status"] == "available", evaluation
     [item] = evaluation["items"]
     assert item["status"] == "changed", item
-    assert item["score"] is not None and item["score"] < 0.85
+    assert item["score"] is not None and item["score"] < 0.45
 
     # changed 项必须带逐项证据图，且图能下载。
     evidence_url = item["evidence_image_url"]
@@ -561,6 +561,45 @@ def test_detection_report_flags_modified_region(
     assert evidence.status_code == 200
     assert evidence.headers["content-type"] == "image/jpeg"
     assert len(evidence.content) > 1_000
+
+
+def test_detection_report_flags_solder_joint_review(
+    detection_client: TestClient,
+) -> None:
+    """含焊点标注时，评估要显式要求人工复核焊点结论。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    template = freeze_standard_template(client, kit["id"], make_board_scene()[0])
+    create_confirmed_annotation(
+        client,
+        kit["id"],
+        template["rectified_image_id"],
+        BOX,
+        component_name="SolderJoint",
+    )
+    moving = upload_detection_image(
+        client,
+        kit["id"],
+        data=encode_image(make_board_scene(angle=6.0)[0]),
+        filename="moving-solder.png",
+    )
+
+    report = run_detection_report(client, kit["id"], moving["image"]["id"])
+
+    evaluation = report["evaluation"]
+    assert evaluation["status"] == "available", evaluation
+    codes = {warning["code"] for warning in evaluation["warnings"]}
+    assert "region_solder_joint_unreliable" in codes, evaluation["warnings"]
+    assert evaluation["review_required"] is True
+
+    # 顶层报告同样汇总这条告警，并把整个报告标记为需复核。
+    assert any(
+        warning.get("code") == "region_solder_joint_unreliable"
+        and warning.get("stage") == "evaluation"
+        for warning in report["warnings"]
+    ), report["warnings"]
+    assert report["review_required"] is True
 
 
 def test_detection_report_skips_annotations_outside_template_frame(

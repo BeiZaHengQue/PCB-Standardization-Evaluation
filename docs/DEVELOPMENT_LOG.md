@@ -3,6 +3,102 @@
 > 本文件按时间倒序记录。每条记录反映当时状态；当前测试数字、已实现模块和未实现清单
 > 以顶部最新记录、README、TODO 和 API_CONTRACT 为准。
 
+## 2026-10-26：元件评估换成归一化互相关，跨板第一次跑通
+
+北子指出两点：产品语义是「拿标准板标注框去评估同型号的另一块板」，同板自比对
+没有意义；而且交接前用 PyQt 做的旧版在同样的跨板上是可用的，只需微调阈值。
+据此回查旧实现并重做评估相似度。
+
+### 旧实现为什么可用
+
+旧代码在 `backend/core/region_evaluator.py`（PyQt 版，新 API 一直没导入）：
+
+- 相似度是 `cv2.matchTemplate(..., TM_CCOEFF_NORMED)` 的最高分，不是灰度 SSIM；
+- 阈值 `th_ok=0.65`、`th_partial=0.45`、`margin=0.10`；
+- 搜索窗按框**短边**的 1/3 外扩，`padding = max(10, min(w//3, h//3))`，无上限；
+- 对比度低（灰度标准差 < 35）时先做 `CLAHE(clipLimit=1.5, tileGridSize=(4,4))`；
+- 旧实现在状态判定里根本不用位移，只看相似度。
+
+新实现原本是 SSIM + `ComponentBody=0.82 / Lead=0.83 / SolderJoint=0.72`，
+外扩 0.15 且被 `search_max_px=24` 截断。
+
+### 新旧在同一对跨板图上的对照
+
+同一对图（标准板 8807836b、待测板 26c6e664）、同一批 34 个框、同一张 ECC 对齐图
+（`cc=0.58685`）：
+
+| 算法与阈值 | 结果 | 置信度 中位/最高 |
+|---|---|---|
+| 旧算法 0.65 / 0.45 | 13 PRESENT_OK / 13 PARTIAL / 6 PRESENT_BAD / 2 UNKNOWN | 0.547 / 0.806 |
+| 旧算法 0.75 / 0.55 | 5 OK / 12 PARTIAL / 15 BAD / 2 UNKNOWN | 同上 |
+| 旧算法 0.85 / 0.65 | 3 OK / 10 PARTIAL / 19 BAD / 2 UNKNOWN | 同上 |
+| 新算法 SSIM 0.82（改前） | 0 pass / 31 changed / 3 unknown | 0.438 / 0.704 |
+
+新旧分数相关性 0.649，说明两者看的是同一信号，差别在门槛位置：跨板这块板
+最高只到 0.806，任何 0.85 级门槛都注定全 changed。
+
+### 阈值标定
+
+对 34 个框做两类分布统计：真实跨板（标准框 vs 待测同位置外扩 1/3）、模拟错件
+（标准框 vs 待测板面最远处的另一个框位置）。
+
+| 类别 | n | 真实 NCC 中位/最低 | 错件 NCC 中位/最高 | 采用阈值 |
+|---|---|---|---|---|
+| MountingHole | 5 | 0.877 / 0.576 | 0.274 / 0.329 | 0.50 |
+| ComponentBody | 10 | 0.589 / 0.407 | 0.203 / 0.406 | 0.41 |
+| Lead | 8 | 0.676 / 0.516 | 0.299 / 0.581 | 0.52 |
+| SolderJoint | 11 | 0.408 / 0.225 | 0.211 / 0.512 | 0.40（不可分） |
+
+共用阈值搜索的最优解是 0.33（误判真实 2、漏检错件 3），说明**单一阈值不可用**，
+必须按类别分开。`ComponentBody` 的边界只有 0.406/0.407 之差，很窄。
+
+位移容差同步从 5px 调到 15px：跨板实测 `offset_px` 中位 5.1、p90 13.89、max 14.32，
+小于该量的位移分不清是拼接形变还是元件偏移；同板重拍实测 3~4px，不受影响。
+按 5/10/15 三档实测，移位数分别是 16 / 4 / 0。
+
+### 改动
+
+- `backend/vision/region_evaluator.py`：分数改为 `TM_CCOEFF_NORMED` 最高分；
+  搜索窗改按短边 1/3（`search_min_px=10`、`search_max_px=240`）；
+  新增 `enhance_contrast*` 选项，低对比度时做 CLAHE；删除 `_ssim`；
+  新增 `WARNING_SOLDER_JOINT_UNRELIABLE`。
+- `backend/config/settings.py`：`region_pass_score` 0.85→0.45；
+  分类阈值改为上表；`region_shift_px` 5→15；
+  `DEFAULT_REVIEW_WARNING_CODES` 纳入 `region_solder_joint_unreliable`。
+- `backend/services/evaluation_service.py`：`evaluation` 新增 `warnings` 与
+  `review_required`；有焊点标注时产出 `region_solder_joint_unreliable`。
+- `backend/services/report_service.py`：报告顶层 `warnings` 汇总评估告警
+  （`stage=evaluation`），`review_required` 与评估结果取或。
+- `backend/vision/alignment.py`：`min_inlier_ratio` 0.30→0.25，压在同型号不同板
+  实测下沿（多次取最优后 0.2632~0.3041）之上；跨板通过后必然低于稳定线 0.55，
+  因此一律带 `align_marginally_stable` 复核。
+
+### 实测（真实图，HTTP 全流程）
+
+| 场景 | 对齐 inlier | 评估结果 | review_required |
+|---|---|---|---|
+| 跨板 8807836b vs 26c6e664 | 0.2981（range 0.2727~0.2981），error 1.854px，overlap 0.9913 | 34 框：**23 pass / 1 shifted / 7 changed / 3 unknown** | true（两类告警） |
+| 自比对 标准图 vs 自己 | 0.997 | 34 框：31 pass / 3 unknown | true（仅焊点告警） |
+
+跨板分类别：ComponentBody 8 pass/2 changed、Lead 7 pass/1 changed、
+MountingHole 1 pass/1 shifted/3 unknown、SolderJoint 7 pass/4 changed。
+报告顶层告警实测为 `align_marginally_stable@alignment` +
+`region_solder_joint_unreliable@evaluation`。
+
+测试：`236 passed`（新增焊点告警端到端用例、亮度/对比度不敏感用例，
+SSIM 数值断言按 NCC 语义改写）。
+
+### 局限（未验证）
+
+- 只有两块同型号板、零真实缺陷样本；错件分布是用板面其他位置模拟的**乐观**估计，
+  真实错件/虚焊/立碑可能比模拟更接近正常件，漏检率未验证。
+- `SolderJoint` 在跨板下两类分布完全重叠，阈值只落在真实分布中部，
+  焊点结论一律要求人工复核。
+- 小于 15px 的真实元件偏移在跨板场景检不出。
+- 对齐门槛 0.25 让跨板通过，但没有任何机制区分「跨板真实可用」与「对错位置」，
+  只能靠 `overlap_ratio`（实测 0.9913）和人工看叠加图。
+- 板面整洁度（污渍、残胶）仍未从元件判定里剥离，是下一步。
+
 ## 2026-10-26：对齐稳定性复核（多次匹配取最优 + 灰区）
 
 北子在前端实测同一对图（标准板 8807836b、待测板 26c6e664，同型号不同板）

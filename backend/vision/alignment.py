@@ -36,9 +36,12 @@ class AlignOptions:
     sift_features: int = 5000
     lowe_ratio: float = 0.7
     min_matches: int = 15
-    min_inlier_ratio: float = 0.30
+    min_inlier_ratio: float = 0.25
     # 内点比例达到 ``min_inlier_ratio`` 但低于该值时仍判通过，只是要求人工复核。
-    # 实测同一块板重拍 0.79~0.90、同型号不同板 0.27~0.30，取中间偏保守的 0.55。
+    # 实测同一块板重拍 0.79~0.90、同型号不同板 0.26~0.30，取中间偏保守的 0.55。
+    # 通过线取 0.25 压在同型号不同板实测下沿（多次运行取最优后 0.2632~0.3041）：
+    # 跨板是该产品的核心场景，0.30 会把真实可用样本挡在门外；放行后必然低于
+    # 稳定线 0.55，因此这类结果一律带 ``align_marginally_stable`` 复核要求。
     review_inlier_ratio: float = 0.55
     # 完整匹配 + RANSAC 的重复次数，取内点比例最高的一次作为结果。
     # 随机性来自 FLANN 的 KD-tree 索引而不是 RANSAC：在同一组匹配点上连续调用

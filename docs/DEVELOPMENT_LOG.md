@@ -3,6 +3,55 @@
 > 本文件按时间倒序记录。每条记录反映当时状态；当前测试数字、已实现模块和未实现清单
 > 以顶部最新记录、README、TODO 和 API_CONTRACT 为准。
 
+## 2026-10-26：对齐稳定性复核（多次匹配取最优 + 灰区）
+
+北子在前端实测同一对图（标准板 8807836b、待测板 26c6e664，同型号不同板）
+连续检测三次，结果 0.2727 / 0.2798 失败、0.3041 通过，且通过那次
+`review_required=false`。按他选定的「灰区 + 多次取一致」处理。
+
+### 根因实测
+
+- **RANSAC 本身不随机**：固定同一组匹配点连续 20 次 `cv2.findHomography`，
+  内点数恒为 49/180，比例 0.2722，一次不变。
+- **随机性来自 FLANN 的 KD-tree 索引**：同一组描述子连续 8 次
+  `FlannBasedMatcher.knnMatch`，matches 163~187、ratio 0.2652~0.2955。
+  日志里 165/168/171 就是它造成的。
+- `cv2.setRNGSeed(42)` 后连续 8 次结果完全一致（176 matches / 50 inliers）。
+- `BFMatcher` 确定性且更快给出更好结果（160 matches / 47 inliers /
+  0.2938，约 52ms），但会改变匹配口径，本次未切换。
+- **「多次取最优」比单次更容易越过阈值**：同一对不同板 5 次完整运行中
+  1 次通过（0.3000），单次 3 次中 1 次通过（0.3046）。灰区必须兜住。
+
+### 改动
+
+- `AlignOptions` 增加 `stability_runs=3`（完整「匹配 + RANSAC」重复次数，
+  取内点比例最高的一次）和 `review_inlier_ratio=0.55`（稳定线）。
+- `AlignQuality` 增加 `warnings`、`stability_runs`、`inlier_ratio_min/max`；
+  比例低于稳定线时产出 `align_marginally_stable` 告警。
+- `DEFAULT_REVIEW_WARNING_CODES` 纳入 `align_marginally_stable`；
+  `Settings.align_review_inlier_ratio`（`PCB_ALIGN_REVIEW_INLIER_RATIO`，默认 0.55）
+  由 `Container` 传给 `DetectionService`。
+- `DetectionService` 把对齐告警并入 `quality.warnings`（`stage=alignment`）；
+  `normalization` 同样合并，保持两条路径口径一致。
+- 简易前端在检测结果上方显示「需要人工复核」及原因，并在日志打告警码。
+
+### 实测（真实图，新逻辑）
+
+| 组合 | 3 次取最优 ratio | 告警 | 判定 |
+|---|---|---|---|
+| 同板 a9f0e378 vs 0d296c26（5 轮） | 0.8317~0.9045 | 无 | 通过，无需复核 |
+| 同板单次（3 轮） | 0.7649~0.7962 | 无 | 通过 |
+| 同型号不同板 8807836b vs 26c6e664（5 轮） | 0.2717~0.3000，1 轮通过 | 通过那轮带 `align_marginally_stable` | 通过但强制复核 |
+
+稳定线 0.55 的依据：同板最低 0.79、不同板最高 0.30，取中间偏保守值；
+样本仍只有两块板，后续需补测。
+
+验证：全量 `234 passed`；新增
+`test_repeated_matching_keeps_best_attempt`、`test_alignment_below_review_ratio_requires_manual_review`、
+`test_stable_alignment_has_no_review_warning`、
+`test_marginal_alignment_marks_detection_for_manual_review`（HTTP 全链路断言
+`quality.review_required=true` 且报告同步）。前端脚本 `node --check` 通过。
+
 ## 2026-10-26：简易前端改版（套件命名 / 摄像头拍照拼接 / 图片竖排）
 
 按北子的要求重写 `frontend/mvp/index.html`：

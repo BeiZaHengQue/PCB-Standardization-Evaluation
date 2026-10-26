@@ -101,6 +101,10 @@
 - [x] 拼接质量返回 `max_chain_residual_px`；检测输入为采集帧时返回 `quality.stitching`
 - [x] 取消 `capture_ids` 的 200 帧硬上限，改为 `PCB_MAX_CAPTURE_FRAMES`（默认 500），
       超限返回 `422 capture_limit_exceeded`（全量 162 passed）
+- [x] 对齐稳定性复核（2026-10-26）：`stability_runs=3` 多次「匹配 + RANSAC」取内点
+      比例最高的一次；内点比例低于稳定线 `PCB_ALIGN_REVIEW_INLIER_RATIO`（默认 0.55）
+      时输出 `align_marginally_stable` 并标 `review_required=true`。实测不稳定来源是
+      FLANN 索引而非 RANSAC；同板 0.83~0.90、同型号不同板 0.27~0.30（全量 234 passed）
 
 ## 已完成（2026-10-25，自动标注接口）
 

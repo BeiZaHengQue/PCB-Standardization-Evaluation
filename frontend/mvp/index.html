@@ -17,6 +17,8 @@
          padding: 8px; height: 200px; overflow: auto; white-space: pre-wrap; }
   .pass { color: #1a7f37; } .changed { color: #b42318; font-weight: 600; }
   .unknown { color: #888; } .shifted { color: #b54708; }
+  .review-required { margin-top: 8px; padding: 6px 8px; border: 1px solid #b54708;
+                     background: #fff7ed; color: #b54708; font-size: 13px; }
   .muted { color: #666; font-size: 12px; }
   .shots { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
   .shots figure { margin: 0; }
@@ -334,19 +336,35 @@ async function runDetection(imageId) {
   const payload = await api(`/api/v1/detection-jobs/${created.job_id}/report`);
   const evaluation = ((payload && payload.report) || payload || {}).evaluation || detected.evaluation || {};
   const summary = evaluation.summary || {};
+  const quality = detected.quality || {};
+  const reviewRequired = quality.review_required === true;
   $("detection-info").textContent =
-    `检测完成 ${detected.width}x${detected.height}，评估状态=${evaluation.status}`;
-  renderEvaluation(evaluation, summary);
+    `检测完成 ${detected.width}x${detected.height}，评估状态=${evaluation.status}` +
+    (reviewRequired ? "，需要人工复核" : "");
+  if (reviewRequired) {
+    const codes = (quality.warnings || []).map((item) => item.code).filter(Boolean);
+    log(`需要人工复核${codes.length ? "：" + codes.join(",") : ""}`);
+  }
+  renderEvaluation(evaluation, summary, reviewRequired, quality.warnings || []);
   log(`评估 ${evaluation.status} total=${summary.total ?? 0} pass=${summary.pass ?? 0} ` +
       `shifted=${summary.shifted ?? 0} changed=${summary.changed ?? 0} unknown=${summary.unknown ?? 0}`);
   log(`检测报告：/api/v1/detection-jobs/${created.job_id}/report`);
 }
 
-function renderEvaluation(evaluation, summary) {
+function renderEvaluation(evaluation, summary, reviewRequired = false, warnings = []) {
   const box = $("evaluation");
   box.innerHTML = "";
+  if (reviewRequired) {
+    const notice = document.createElement("div");
+    notice.className = "review-required";
+    const reasons = warnings.map((item) => item.message || item.code).filter(Boolean);
+    notice.textContent = `需要人工复核${reasons.length ? "：" + reasons.join("；") : ""}`;
+    box.appendChild(notice);
+  }
   if (evaluation.status !== "available") {
-    box.textContent = `评估不可用：${evaluation.status} ${evaluation.message || ""}`;
+    const unavailable = document.createElement("div");
+    unavailable.textContent = `评估不可用：${evaluation.status} ${evaluation.message || ""}`;
+    box.appendChild(unavailable);
     return;
   }
   const head = document.createElement("div");

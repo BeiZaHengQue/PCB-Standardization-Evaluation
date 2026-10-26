@@ -5,10 +5,12 @@ import numpy as np
 import pytest
 
 from backend.tests.helpers import make_pcb_canvas
+from backend.vision import alignment as alignment_module
 from backend.vision.alignment import (
     CODE_INSUFFICIENT_FEATURES,
     CODE_INVALID_IMAGE,
     CODE_TOO_FEW_MATCHES,
+    WARNING_MARGINAL_STABILITY,
     AlignOptions,
     align_to_reference,
     build_overlay,
@@ -69,6 +71,56 @@ def test_identity_alignment_reports_full_overlap() -> None:
     assert result.quality.passed is True, result.quality.failure_message
     assert result.image is not None
     assert result.quality.overlap_ratio == pytest.approx(1.0, abs=1e-4)
+
+
+def test_stable_alignment_has_no_review_warning() -> None:
+    reference = make_pcb_canvas()
+
+    result = align_to_reference(reference, reference.copy())
+
+    assert result.quality.passed is True
+    assert result.quality.warnings == []
+
+
+def test_alignment_below_review_ratio_requires_manual_review() -> None:
+    reference = make_pcb_canvas()
+    moving = rotate_with_border(reference, angle=-7.0, scale=0.92)
+
+    # 把稳定线抬到不可达，任何通过的对齐都会落进灰区。
+    result = align_to_reference(reference, moving, AlignOptions(review_inlier_ratio=1.01))
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert [warning["code"] for warning in result.quality.warnings] == [
+        WARNING_MARGINAL_STABILITY
+    ]
+    assert result.quality.to_dict()["warnings"][0]["code"] == WARNING_MARGINAL_STABILITY
+
+
+def test_repeated_matching_keeps_best_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    reference = make_pcb_canvas()
+    moving = rotate_with_border(reference, angle=-7.0, scale=0.92)
+    original_find = alignment_module._find_homography
+    calls = {"count": 0}
+
+    def fake_find(source_points, target_points, ransac_threshold):
+        calls["count"] += 1
+        homography, mask = original_find(source_points, target_points, ransac_threshold)
+        # 第一次只保留少量内点，制造一次明显更差的结果。
+        if calls["count"] == 1 and mask is not None:
+            sparse = np.zeros_like(mask)
+            sparse[:8] = mask[:8]
+            return homography, sparse
+        return homography, mask
+
+    monkeypatch.setattr(alignment_module, "_find_homography", fake_find)
+
+    result = align_to_reference(reference, moving, AlignOptions(stability_runs=2))
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.quality.stability_runs == 2
+    assert result.quality.inliers > 8
+    assert result.quality.inlier_ratio == pytest.approx(result.quality.inlier_ratio_max)
+    assert result.quality.inlier_ratio_min < result.quality.inlier_ratio_max
 
 
 def test_feature_scaling_keeps_full_resolution_output_accurate() -> None:

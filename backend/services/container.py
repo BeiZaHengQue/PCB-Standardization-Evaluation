@@ -21,6 +21,7 @@ from backend.storage.camera_store import CameraStore
 from backend.storage.file_registry import FileRegistry
 from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
+from backend.vision.alignment import AlignOptions
 from backend.vision.camera import CameraBackend
 from backend.vision.detector import YoloDetector, first_detector_weights
 from backend.vision.region_evaluator import RegionEvalOptions
@@ -84,7 +85,12 @@ class Container:
             cache_size=settings.reference_cache_size,
         )
         detection_service = DetectionService(
-            kit_service, template_service, preparation_service
+            kit_service,
+            template_service,
+            preparation_service,
+            options=AlignOptions(
+                review_inlier_ratio=settings.align_review_inlier_ratio
+            ),
         )
         weights = first_detector_weights(settings.detector_weight_candidates)
         detector = (

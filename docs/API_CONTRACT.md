@@ -1023,7 +1023,12 @@ GET /api/v1/detection-jobs/{job_id}/report
 - `quality.review_required`：结果是否仍需人工确认。`passed=false` 时恒为 `true`；
   质量通过时，由 `PCB_REVIEW_WARNING_CODES` 配置的告警码触发。
 - 默认触发复核的告警码：`low_coverage`、`duplicate_capture`、`board_touches_edge`、
-  `board_small_in_frame`、`board_low_contrast`、`board_irregular_shape`。
+  `board_small_in_frame`、`board_low_contrast`、`board_irregular_shape`、
+  `align_marginally_stable`。
+- `align_marginally_stable`：对齐内点比例达到通过线但低于稳定线时产生
+  （`stage=alignment`），用于区分“能对齐”和“对齐得稳”。稳定线由
+  `PCB_ALIGN_REVIEW_INLIER_RATIO` 配置（默认 0.55）；实测同板重拍 0.83~0.90、
+  同型号不同板 0.27~0.30。
 - `chain_drift` 不按告警码判定，而按最大闭环残差：拼接质量里的
   `max_chain_residual_px` 超过 `PCB_CHAIN_DRIFT_REVIEW_PX`（默认 10，0 关闭）即需要复核。
   真实会话中 16px 级残差已出现肉眼可见错位，7.9px 及以下未见错位。
@@ -1031,6 +1036,9 @@ GET /api/v1/detection-jobs/{job_id}/report
   只有 `passed=false` 才需要复核。原始 `warnings` 始终完整返回，不受复核规则影响。
 - 检测任务输入为 `capture_ids` 时，结果 `quality.stitching` 返回拼接质量；
   拼接阶段需要复核时，检测质量的 `review_required` 同样为 `true`。
+- `quality.alignment` 新增 `warnings`、`stability_runs`、`inlier_ratio_min`、
+  `inlier_ratio_max`。对齐默认重复 3 次完整「匹配 + RANSAC」并取内点比例最高的一次
+  （随机性来自 FLANN 索引，不是 RANSAC）。
 
 ### 标准模板缓存
 

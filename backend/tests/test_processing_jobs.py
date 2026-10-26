@@ -524,3 +524,58 @@ def test_processing_and_detection_requests_are_validated(
     )
     assert unknown_report.status_code == 404
     assert unknown_report.json()["error"]["code"] == "job_not_found"
+
+
+def test_marginal_alignment_marks_detection_for_manual_review(tmp_path) -> None:
+    """内点比例落在通过线与稳定线之间时，结果仍可用但必须标记人工复核。"""
+
+    settings = Settings(
+        project_root=tmp_path,
+        data_dir=tmp_path / "data",
+        logs_dir=tmp_path / "logs",
+        max_upload_bytes=5_000_000,
+        max_image_pixels=2_000_000,
+        # 把稳定线抬到不可达，让正常对齐落进灰区。
+        align_review_inlier_ratio=1.01,
+    )
+    with TestClient(create_app(settings)) as client:
+        kit = create_kit(client)
+        standard = upload_scene(
+            client, kit["id"], make_board_scene()[0], "standard.png"
+        )
+        processing = wait_for_job(
+            client,
+            "/api/v1/processing-jobs",
+            submit_processing_job(
+                client, kit["id"], {"image_id": standard["image"]["id"]}
+            )["job_id"],
+        )
+        assert processing["status"] == "succeeded", processing
+        freeze_template(client, kit["id"], processing["result"]["preparation_id"])
+
+        detection = wait_for_job(
+            client,
+            "/api/v1/detection-jobs",
+            submit_detection_job(
+                client,
+                kit["id"],
+                {"preparation_id": processing["result"]["preparation_id"]},
+            )["job_id"],
+        )
+
+        assert detection["status"] == "succeeded", detection
+        quality = detection["result"]["quality"]
+        assert quality["passed"] is True
+        assert quality["review_required"] is True
+        warning = next(
+            item
+            for item in quality["warnings"]
+            if item["code"] == "align_marginally_stable"
+        )
+        assert warning["stage"] == "alignment"
+        assert quality["alignment"]["stability_runs"] == 3
+
+        report = client.get(
+            f"/api/v1/detection-jobs/{detection['id']}/report"
+        ).json()["data"]["report"]
+        assert report["review_required"] is True

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import cv2
@@ -20,6 +20,9 @@ CODE_HOMOGRAPHY_FAILED = "align_homography_failed"
 CODE_UNSTABLE_MATCHES = "align_unstable_matches"
 CODE_NO_OVERLAP = "align_no_overlap"
 
+# 内点比例刚过通过线、尚未到稳定线时给出的告警码，用于触发人工复核。
+WARNING_MARGINAL_STABILITY = "align_marginally_stable"
+
 
 @dataclass(frozen=True, slots=True)
 class AlignOptions:
@@ -34,6 +37,14 @@ class AlignOptions:
     lowe_ratio: float = 0.7
     min_matches: int = 15
     min_inlier_ratio: float = 0.30
+    # 内点比例达到 ``min_inlier_ratio`` 但低于该值时仍判通过，只是要求人工复核。
+    # 实测同一块板重拍 0.79~0.90、同型号不同板 0.27~0.30，取中间偏保守的 0.55。
+    review_inlier_ratio: float = 0.55
+    # 完整匹配 + RANSAC 的重复次数，取内点比例最高的一次作为结果。
+    # 随机性来自 FLANN 的 KD-tree 索引而不是 RANSAC：在同一组匹配点上连续调用
+    # ``findHomography`` 结果完全一致，而重复匹配时匹配点数和内点比例都会漂
+    # （实测同一对图 matches 163~187、ratio 0.2652~0.2955）。
+    stability_runs: int = 3
     ransac_threshold: float = 5.0
     # 变换后的测试图与标准图的重叠面积至少占标准图的比例。
     min_overlap_ratio: float = 0.05
@@ -72,6 +83,12 @@ class AlignQuality:
     overlap_ratio: float | None
     failure_code: FailureCode | None = None
     failure_message: str | None = None
+    # 稳定性相关的告警（例如内点比例落在通过线与稳定线之间），由调用方
+    # 并入 quality.warnings 后统一走人工复核判定。
+    warnings: list[dict[str, str]] = field(default_factory=list)
+    stability_runs: int = 1
+    inlier_ratio_min: float | None = None
+    inlier_ratio_max: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -83,7 +100,24 @@ class AlignQuality:
             "overlap_ratio": self.overlap_ratio,
             "failure_code": self.failure_code,
             "failure_message": self.failure_message,
+            "warnings": self.warnings,
+            "stability_runs": self.stability_runs,
+            "inlier_ratio_min": self.inlier_ratio_min,
+            "inlier_ratio_max": self.inlier_ratio_max,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class _SolveAttempt:
+    """一次完整「匹配 + RANSAC」的结果，用于多次运行取中位数。"""
+
+    homography: np.ndarray
+    inlier_mask: np.ndarray
+    moving_points: np.ndarray
+    reference_points: np.ndarray
+    matches: int
+    inliers: int
+    inlier_ratio: float
 
 
 @dataclass(slots=True)
@@ -165,37 +199,53 @@ def align_to_reference(
     if descriptors_ref is None or descriptors_mov is None:
         return _failure(CODE_INSUFFICIENT_FEATURES, "图像特征点过少，无法进行对齐。")
 
-    matches = _match_features(descriptors_ref, descriptors_mov, opts.lowe_ratio)
-    if len(matches) < opts.min_matches:
-        return _failure(
-            CODE_TOO_FEW_MATCHES,
-            f"对齐失败：匹配点不足，找到 {len(matches)} 个，至少需要 {opts.min_matches} 个。",
-            matches=len(matches),
-        )
-
-    reference_points = np.float32([keypoints_ref[m.queryIdx].pt for m in matches]).reshape(-1, 1, 2)
-    moving_points = np.float32([keypoints_mov[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
-
-    homography, inlier_mask = _find_homography(
-        moving_points, reference_points, opts.ransac_threshold
+    attempts, last_matches = _solve_repeatedly(
+        keypoints_ref,
+        keypoints_mov,
+        descriptors_ref,
+        descriptors_mov,
+        opts,
     )
-    if homography is None:
+    if not attempts:
+        if last_matches < opts.min_matches:
+            return _failure(
+                CODE_TOO_FEW_MATCHES,
+                f"对齐失败：匹配点不足，找到 {last_matches} 个，"
+                f"至少需要 {opts.min_matches} 个。",
+                matches=last_matches,
+                stability_runs=max(1, opts.stability_runs),
+            )
         return _failure(
             CODE_HOMOGRAPHY_FAILED,
             "无法计算透视变换矩阵，对齐失败。",
-            matches=len(matches),
+            matches=last_matches,
+            stability_runs=max(1, opts.stability_runs),
         )
 
-    inlier_mask = inlier_mask.ravel().astype(bool)
-    inliers = int(inlier_mask.sum())
-    inlier_ratio = inliers / len(matches)
+    # 多次运行取内点比例最高的那一次：FLANN 的随机索引会让单次匹配漏掉部分
+    # 正确匹配，取最优能把「本来能对齐、只是这次匹配没抽到」的情况救回来。
+    # 代价是边缘样本更容易越过阈值，因此未达稳定线的结果一律加复核告警。
+    selected = max(attempts, key=lambda attempt: attempt.inlier_ratio)
+    homography = selected.homography
+    inlier_mask = selected.inlier_mask
+    moving_points = selected.moving_points
+    reference_points = selected.reference_points
+    inliers = selected.inliers
+    inlier_ratio = selected.inlier_ratio
+    match_count = selected.matches
+    ratio_min = min(attempt.inlier_ratio for attempt in attempts)
+    ratio_max = max(attempt.inlier_ratio for attempt in attempts)
+
     if inliers < 4 or inlier_ratio < opts.min_inlier_ratio:
         return _failure(
             CODE_UNSTABLE_MATCHES,
-            f"对齐失败：内点比例过低（{inliers}/{len(matches)}），匹配结果不稳定。",
-            matches=len(matches),
+            f"对齐失败：内点比例过低（{inliers}/{match_count}），匹配结果不稳定。",
+            matches=match_count,
             inliers=inliers,
             inlier_ratio=inlier_ratio,
+            stability_runs=len(attempts),
+            inlier_ratio_min=ratio_min,
+            inlier_ratio_max=ratio_max,
         )
 
     # 单应矩阵在缩放坐标系中求解，换算回原图后再作用于原始待测图。
@@ -207,10 +257,13 @@ def align_to_reference(
         return _failure(
             CODE_NO_OVERLAP,
             f"对齐失败：变换后与标准图的重叠区域过小（{overlap_ratio:.1%}）。",
-            matches=len(matches),
+            matches=match_count,
             inliers=inliers,
             inlier_ratio=inlier_ratio,
             overlap_ratio=overlap_ratio,
+            stability_runs=len(attempts),
+            inlier_ratio_min=ratio_min,
+            inlier_ratio_max=ratio_max,
         )
 
     aligned = cv2.warpPerspective(
@@ -228,11 +281,28 @@ def align_to_reference(
         homography,
     )
 
+    warnings: list[dict[str, str]] = []
+    if inlier_ratio < opts.review_inlier_ratio:
+        warnings.append(
+            {
+                "code": WARNING_MARGINAL_STABILITY,
+                "message": (
+                    f"对齐内点比例 {inlier_ratio:.4f} 已达到通过线 "
+                    f"{opts.min_inlier_ratio:.2f}，但低于稳定线 "
+                    f"{opts.review_inlier_ratio:.2f}，对齐与评估结果需要人工复核。"
+                ),
+            }
+        )
+
     logger.info(
-        "对齐完成：matches=%d inliers=%d ratio=%.2f overlap=%.2f error=%.2f",
-        len(matches),
+        "对齐完成：matches=%d inliers=%d ratio=%.2f runs=%d range=[%.2f, %.2f] "
+        "overlap=%.2f error=%.2f",
+        match_count,
         inliers,
         inlier_ratio,
+        len(attempts),
+        ratio_min,
+        ratio_max,
         overlap_ratio,
         reprojection_error,
     )
@@ -242,11 +312,15 @@ def align_to_reference(
         homography=homography_full,
         quality=AlignQuality(
             passed=True,
-            matches=len(matches),
+            matches=match_count,
             inliers=inliers,
             inlier_ratio=round(inlier_ratio, 4),
             reprojection_error=round(reprojection_error, 3),
             overlap_ratio=round(overlap_ratio, 4),
+            warnings=warnings,
+            stability_runs=len(attempts),
+            inlier_ratio_min=round(ratio_min, 4),
+            inlier_ratio_max=round(ratio_max, 4),
         ),
     )
 
@@ -319,6 +393,55 @@ def _match_features(
         for pair in pairs
         if len(pair) == 2 and pair[0].distance < lowe_ratio * pair[1].distance
     ]
+
+
+def _solve_repeatedly(
+    keypoints_ref: tuple[cv2.KeyPoint, ...],
+    keypoints_mov: tuple[cv2.KeyPoint, ...],
+    descriptors_ref: np.ndarray,
+    descriptors_mov: np.ndarray,
+    options: AlignOptions,
+) -> tuple[list[_SolveAttempt], int]:
+    """重复完整「匹配 + RANSAC」，返回有效尝试与观察到的最大匹配点数。
+
+    随机性来自 FLANN 建索引时使用的 OpenCV 全局随机状态，同一对图重复匹配
+    会得到不同的匹配点集合；RANSAC 在同一组匹配点上结果是确定的。所以这里
+    重复的是整个匹配流程，而不是单次 ``findHomography``。
+    """
+
+    runs = max(1, options.stability_runs)
+    attempts: list[_SolveAttempt] = []
+    max_matches = 0
+    for _ in range(runs):
+        matches = _match_features(descriptors_ref, descriptors_mov, options.lowe_ratio)
+        max_matches = max(max_matches, len(matches))
+        if len(matches) < options.min_matches:
+            continue
+        reference_points = np.float32(
+            [keypoints_ref[match.queryIdx].pt for match in matches]
+        ).reshape(-1, 1, 2)
+        moving_points = np.float32(
+            [keypoints_mov[match.trainIdx].pt for match in matches]
+        ).reshape(-1, 1, 2)
+        homography, inlier_mask = _find_homography(
+            moving_points, reference_points, options.ransac_threshold
+        )
+        if homography is None:
+            continue
+        mask = inlier_mask.ravel().astype(bool)
+        inliers = int(mask.sum())
+        attempts.append(
+            _SolveAttempt(
+                homography=homography,
+                inlier_mask=mask,
+                moving_points=moving_points,
+                reference_points=reference_points,
+                matches=len(matches),
+                inliers=inliers,
+                inlier_ratio=inliers / len(matches),
+            )
+        )
+    return attempts, max_matches
 
 
 def _find_homography(
@@ -408,6 +531,9 @@ def _failure(
     inliers: int = 0,
     inlier_ratio: float = 0.0,
     overlap_ratio: float | None = None,
+    stability_runs: int = 1,
+    inlier_ratio_min: float | None = None,
+    inlier_ratio_max: float | None = None,
 ) -> AlignResult:
     logger.warning("对齐失败：%s - %s", code, message)
     return AlignResult(
@@ -422,5 +548,12 @@ def _failure(
             overlap_ratio=overlap_ratio,
             failure_code=code,
             failure_message=message,
+            stability_runs=stability_runs,
+            inlier_ratio_min=(
+                round(inlier_ratio_min, 4) if inlier_ratio_min is not None else None
+            ),
+            inlier_ratio_max=(
+                round(inlier_ratio_max, 4) if inlier_ratio_max is not None else None
+            ),
         ),
     )

@@ -282,6 +282,10 @@ def normalize_with_prepared(
             alignment=alignment,
         )
 
+    warnings.extend(
+        {**warning, "stage": STAGE_ALIGNMENT}
+        for warning in alignment.quality.warnings
+    )
     quality = NormalizeQuality(
         passed=True,
         warnings=warnings,

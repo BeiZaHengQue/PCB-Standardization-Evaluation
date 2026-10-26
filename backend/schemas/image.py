@@ -29,6 +29,7 @@ class ImageAsset(BaseModel):
 class AnnotationJobRef(BaseModel):
     job_id: str
     status: JobStatus
+    deduplicated: bool = False
 
 
 class StandardImageUploadData(BaseModel):

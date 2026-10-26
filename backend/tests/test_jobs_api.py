@@ -6,7 +6,12 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from backend.tests.test_detection_jobs import create_kit
+from backend.tests.helpers import (
+    create_kit,
+    encode_image,
+    make_pcb_canvas,
+    upload_standard_image,
+)
 
 
 def _seed_job(
@@ -17,6 +22,7 @@ def _seed_job(
     status: str = "queued",
     minutes_ago: int = 0,
     error: dict[str, Any] | None = None,
+    payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """直接写一条任务记录，用于构造排队/运行中等无法通过接口稳定复现的状态。"""
 
@@ -34,7 +40,7 @@ def _seed_job(
         "result": None,
         "error": error,
         "kit_id": kit_id,
-        "payload": {},
+        "payload": payload or {},
         "run_dir": "",
         "created_at": created,
         "updated_at": created,
@@ -204,3 +210,114 @@ def test_delete_kit_blocked_by_active_jobs(client: TestClient) -> None:
     client.app.state.container.job_service.store.save(job)
     deleted = client.delete(f"/api/v1/kits/{kit['id']}")
     assert deleted.status_code == 200, deleted.text
+
+
+def test_duplicate_submission_reuses_active_job(client: TestClient) -> None:
+    kit = create_kit(client)
+    service = client.app.state.container.job_service
+
+    def create(image_id: str, kit_id: str | None = None) -> dict[str, Any]:
+        return service._create_job(
+            job_type="detection",
+            kit_id=kit_id or kit["id"],
+            payload={"image_id": image_id},
+            # 空 runner 不会把任务推到 running，便于稳定复现“仍在排队”。
+            runner=lambda job_id: None,
+        )
+
+    first = create("image-a")
+
+    again = create("image-a")
+
+    assert first["deduplicated"] is False
+    assert again["deduplicated"] is True
+    assert again["job_id"] == first["job_id"]
+    assert again["status"] == "queued"
+    created = [
+        job
+        for job in service.store.list_jobs()
+        if job["kit_id"] == kit["id"] and job["type"] == "detection"
+    ]
+    assert len(created) == 1
+
+
+def test_finished_job_does_not_block_resubmission(client: TestClient) -> None:
+    kit = create_kit(client)
+    service = client.app.state.container.job_service
+    payload = {"image_id": "image-a"}
+    first = service._create_job(
+        job_type="detection",
+        kit_id=kit["id"],
+        payload=payload,
+        runner=lambda job_id: None,
+    )
+    failed = service.store.get(first["job_id"])
+    failed["status"] = "failed"
+    service.store.save(failed)
+
+    again = service._create_job(
+        job_type="detection",
+        kit_id=kit["id"],
+        payload=dict(payload),
+        runner=lambda job_id: None,
+    )
+
+    assert again["deduplicated"] is False
+    assert again["job_id"] != first["job_id"]
+
+
+def test_different_input_kit_or_type_is_not_deduplicated(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    other = create_kit(client, "另一个套件")
+    service = client.app.state.container.job_service
+
+    def create(job_type: str, kit_id: str, image_id: str) -> dict[str, Any]:
+        return service._create_job(
+            job_type=job_type,
+            kit_id=kit_id,
+            payload={"image_id": image_id},
+            runner=lambda job_id: None,
+        )
+
+    base = create("detection", kit["id"], "image-a")
+    different_image = create("detection", kit["id"], "image-b")
+    different_kit = create("detection", other["id"], "image-a")
+    different_type = create("processing", kit["id"], "image-a")
+
+    job_ids = {
+        base["job_id"],
+        different_image["job_id"],
+        different_kit["job_id"],
+        different_type["job_id"],
+    }
+    assert len(job_ids) == 4
+
+
+def test_processing_job_submission_reuses_active_job(client: TestClient) -> None:
+    kit = create_kit(client)
+    uploaded = upload_standard_image(
+        client,
+        kit["id"],
+        data=encode_image(make_pcb_canvas(240, 180)),
+        filename="std.png",
+        auto_annotate=False,
+    )
+    image_id = uploaded["image"]["id"]
+    active = _seed_job(
+        client,
+        kit["id"],
+        job_type="processing",
+        payload={"capture_ids": [], "image_id": image_id},
+    )
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/processing-jobs", json={"image_id": image_id}
+    )
+
+    assert response.status_code == 202, response.text
+    data = response.json()["data"]
+    assert data["job_id"] == active["id"]
+    assert data["deduplicated"] is True
+    assert data["status"] == "queued"

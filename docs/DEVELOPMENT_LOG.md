@@ -22,20 +22,28 @@
   `409 kit_has_running_jobs`，`details` 为 `{"count": n, "jobs": [...]}`（最多 5 条）。
   检查放在路由层调用 `JobService.assert_kit_idle`，避免 `KitService` 反向依赖 `JobService`。
 - 新增错误码常量 `job_not_cancellable`、`kit_has_running_jobs`，同步 `errors.py` 注释约定。
-- 测试：`backend/tests/test_jobs_api.py` 10 个用例——列表排序/过滤/分页/非法 type、
+- 创建幂等（窄版本）：`_create_job` 在服务锁内先查同套件、同类型、同 payload 的
+  `queued`/`running` 任务，命中则复用并返回 `deduplicated=true`；任务结束后允许重新提交。
+  payload 用 `json.dumps(sort_keys=True)` 做指纹，`capture_ids` 顺序不同视为不同请求。
+  检查与落盘同锁完成，并发重复提交不会各建一个任务。
+- 测试：`backend/tests/test_jobs_api.py` 14 个用例——列表排序/过滤/分页/非法 type、
   取消排队任务及幂等、取消运行中/已完成 409、取消不存在任务 404、
-  已取消任务被工作线程跳过、删除套件拦截与任务结束后可删。
-- 全量测试：`222 passed`，49.65s，留存
-  `data/test_runs/20261026_081155_stage-d-jobs/`。
+  已取消任务被工作线程跳过、删除套件拦截与任务结束后可删、创建幂等
+  （复用活跃任务、终态后重新提交、不同输入/套件/类型不误合并、processing 接口端到端）。
+- 真实进程验证（独立临时数据目录）：连续两次提交同一 `processing` 任务，第一次
+  返回 `deduplicated=false, status=queued`，第二次复用同一 `job_id` 并返回
+  `deduplicated=true, status=running`；任务成功后再次提交则新建任务
+  （`deduplicated=false`）。
+- 全量测试：`226 passed`，48.06s，留存
+  `data/test_runs/20261026_082833_stage-d-dedup/`。
 - 真实进程冒烟（`uvicorn` + 本地历史数据，77 个任务）：`GET /jobs?limit=100`
   返回 26.2KB / 21ms；未裁剪 `error.details` 时单个失败拼接任务的 `quality`
-  就有上百 KB，因此列表项只保留 `code`/`message`。复跑留存
-  `data/test_runs/20261026_081547_stage-d-jobs-trim/`（222 passed，50.28s）。
+  就有上百 KB，因此列表项只保留 `code`/`message`。
 
 ### 已知边界
 
 - 运行中任务不支持中断取消，只能等它结束。
-- 创建幂等未实现：同样的输入重复提交仍会创建多个任务。
+- 创建幂等只在任务仍活跃时生效：两个请求先后提交且第一个已经成功，会各建一个任务。
 - 优先级与并发数配置未做，仍是单工作线程串行。
 - 真实板端到端仍未验证（相机与真实板不在当前环境）。
 

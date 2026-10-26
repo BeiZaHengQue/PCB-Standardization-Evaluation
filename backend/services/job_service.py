@@ -109,7 +109,8 @@ class JobService:
             runner=self._run_stitching,
         )
         logger.info(
-            "创建拼接任务 job_id=%s kit_id=%s captures=%s set_as_standard=%s",
+            "%s job_id=%s kit_id=%s captures=%s set_as_standard=%s",
+            _create_action(created, "拼接任务"),
             created["job_id"],
             canonical_kit,
             len(capture_ids),
@@ -150,7 +151,8 @@ class JobService:
             runner=self._run_processing,
         )
         logger.info(
-            "创建板面处理任务 job_id=%s kit_id=%s captures=%s image_id=%s",
+            "%s job_id=%s kit_id=%s captures=%s image_id=%s",
+            _create_action(created, "板面处理任务"),
             created["job_id"],
             canonical_kit,
             len(captures),
@@ -212,7 +214,8 @@ class JobService:
             runner=self._run_detection,
         )
         logger.info(
-            "创建检测任务 job_id=%s kit_id=%s source=%s",
+            "%s job_id=%s kit_id=%s source=%s",
+            _create_action(created, "检测任务"),
             created["job_id"],
             canonical_kit,
             "captures" if captures else ("preparation" if preparation_id else "image"),
@@ -252,7 +255,8 @@ class JobService:
             runner=self._run_auto_annotation,
         )
         logger.info(
-            "创建自动标注任务 job_id=%s kit_id=%s image_id=%s",
+            "%s job_id=%s kit_id=%s image_id=%s",
+            _create_action(created, "自动标注任务"),
             created["job_id"],
             kit["id"],
             target_image_id,
@@ -267,37 +271,69 @@ class JobService:
         payload: dict[str, Any],
         runner: Callable[[str], None],
     ) -> dict[str, Any]:
-        job_id = str(uuid4())
-        timestamp = now_iso()
-        run = RunWorkspace.create(
-            kind=_run_kind(job_type),
-            run_id=job_id,
-            created_at=timestamp,
-        )
-        job = {
-            "id": job_id,
-            "type": job_type,
-            "status": "queued",
-            "progress": 0.0,
-            "stage": "queued",
-            "message": "任务已排队",
-            "result": None,
-            "error": None,
-            "kit_id": kit_id,
-            "payload": payload,
-            "run_dir": run.relative_dir,
-            "created_at": timestamp,
-            "updated_at": timestamp,
-        }
-        self.store.create(job)
-        self._write_run_manifest(job_id)
+        # 检查与落盘在同一把锁里完成，避免两个并发请求各建一个任务。
+        with self._lock:
+            existing = self._find_active_job(job_type, kit_id, payload)
+            if existing is not None:
+                logger.info(
+                    "复用进行中的任务 job_id=%s type=%s kit_id=%s status=%s",
+                    existing["id"],
+                    job_type,
+                    kit_id,
+                    existing.get("status"),
+                )
+                return {
+                    "job_id": existing["id"],
+                    "status": existing.get("status", "queued"),
+                    "deduplicated": True,
+                }
+
+            job_id = str(uuid4())
+            timestamp = now_iso()
+            run = RunWorkspace.create(
+                kind=_run_kind(job_type),
+                run_id=job_id,
+                created_at=timestamp,
+            )
+            job = {
+                "id": job_id,
+                "type": job_type,
+                "status": "queued",
+                "progress": 0.0,
+                "stage": "queued",
+                "message": "任务已排队",
+                "result": None,
+                "error": None,
+                "kit_id": kit_id,
+                "payload": payload,
+                "run_dir": run.relative_dir,
+                "created_at": timestamp,
+                "updated_at": timestamp,
+            }
+            self.store.create(job)
+            self._write_run_manifest(job_id)
         try:
             self._executor.submit(runner, job_id)
         except RuntimeError:
             logger.exception("提交任务失败 type=%s job_id=%s", job_type, job_id)
             self._fail(job_id, INTERNAL_ERROR, "任务执行器不可用，请重启服务后重试")
             raise AppError(503, INTERNAL_ERROR, "任务执行器不可用")
-        return {"job_id": job_id, "status": "queued"}
+        return {"job_id": job_id, "status": "queued", "deduplicated": False}
+
+    def _find_active_job(
+        self, job_type: str, kit_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """同套件、同类型、同输入且仍未结束的任务；任务结束后允许重新提交。"""
+
+        target = _payload_fingerprint(payload)
+        for job in self.store.list_jobs():
+            if job.get("status") not in _ACTIVE_STATUSES:
+                continue
+            if job.get("type") != job_type or job.get("kit_id") != kit_id:
+                continue
+            if _payload_fingerprint(job.get("payload") or {}) == target:
+                return job
+        return None
 
     def get_job(self, job_id: str) -> dict[str, Any]:
         canonical = self._canonical_id(job_id)
@@ -1117,6 +1153,16 @@ def _error_summary(error: Any) -> dict[str, Any] | None:
     if not isinstance(error, dict):
         return None
     return {"code": error.get("code"), "message": error.get("message")}
+
+
+def _payload_fingerprint(payload: dict[str, Any]) -> str:
+    """payload 的稳定指纹：键排序，数组保持原顺序（采集帧顺序有意义）。"""
+
+    return json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _create_action(created: dict[str, Any], label: str) -> str:
+    return f"复用进行中的{label}" if created.get("deduplicated") else f"创建{label}"
 
 
 def _detection_message(evaluation: dict[str, Any]) -> str:

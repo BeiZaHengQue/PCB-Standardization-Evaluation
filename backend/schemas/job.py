@@ -71,6 +71,8 @@ class StandardTemplateCreate(BaseModel):
 class JobCreatedData(BaseModel):
     job_id: str
     status: JobStatus
+    # 同输入任务仍在排队/运行时复用已有任务，不再新建。
+    deduplicated: bool = False
 
 
 class JobErrorData(BaseModel):

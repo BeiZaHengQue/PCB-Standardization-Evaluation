@@ -291,7 +291,7 @@ Query：`limit`、`offset`、`status`、`q`。
 {
   "data": {
     "image": { "id": "uuid", "kind": "standard_uploaded", "...": "..." },
-    "annotation_job": {"job_id": "uuid", "status": "queued"},
+    "annotation_job": {"job_id": "uuid", "status": "queued", "deduplicated": false},
     "warnings": []
   },
   "request_id": "uuid"
@@ -473,10 +473,21 @@ POST /api/v1/kits/{kit_id}/stitching-jobs
 
 ```json
 {
-  "data": {"job_id": "uuid", "status": "queued"},
+  "data": {"job_id": "uuid", "status": "queued", "deduplicated": false},
   "request_id": "uuid"
 }
 ```
+
+### 创建幂等（去重）
+
+所有创建任务接口（拼接、板面处理、检测、自动标注）共用同一条规则：
+
+- 同套件、同任务类型、`payload` 完全相同，且已有任务仍处于 `queued`/`running` 时，
+  不再新建任务，直接返回已有任务的 `job_id`/`status`，并把 `deduplicated` 置为 `true`。
+- 任务进入终态（`succeeded`/`failed`/`cancelled`）后可重新提交，会创建新任务。
+- `payload` 按字段比较：`capture_ids` 顺序不同视为不同请求（拍摄顺序有意义）。
+- 检查与落盘在同一把锁内完成，并发重复提交不会各建一个任务。
+- `annotation_job`（上传标准图/拼接图设为标准图时自动创建）同样适用。
 
 ### 查询
 
@@ -698,7 +709,8 @@ POST /api/v1/kits/{kit_id}/processing-jobs
 - `capture_ids` 至少 2 帧，顺序即拍摄顺序；多帧先拼接，再提取/矫正板面。
 - `image_id` 必须是本套件图片列表中的图片；不存在或属于其他套件返回 `404 file_not_found`。
 - 同时提供或都不提供返回 `422 validation_error`。
-- 成功返回 `202`：`{"data": {"job_id": "uuid", "status": "queued"}}`。
+- 成功返回 `202`：`{"data": {"job_id": "uuid", "status": "queued", "deduplicated": false}}`，
+  去重规则见第 8 节。
 
 ### 查询板面处理任务
 
@@ -1033,8 +1045,8 @@ GET /api/v1/detection-jobs/{job_id}/report
 {"image_id": "uuid", "use_bom": false, "replace_existing_candidates": false}
 ```
 
-- 成功 `202`，返回 `{"job_id": "uuid", "status": "queued"}`，用通用
-  `GET /api/v1/jobs/{job_id}` 轮询。任务 `type=auto_annotation`。
+- 成功 `202`，返回 `{"job_id": "uuid", "status": "queued", "deduplicated": false}`，
+  用通用 `GET /api/v1/jobs/{job_id}` 轮询。任务 `type=auto_annotation`。
 - `image_id` 省略时优先用冻结模板的矫正图，其次标准图；两者都没有返回
   `409 kit_not_ready`。传入的图片必须属于该套件，否则 `404 file_not_found`。
 - 模型不可用返回 `503 model_not_ready`，不创建任务、不生成框。
@@ -1173,3 +1185,4 @@ Query：`image_id`、`status`、`source`、`limit`（1–500，默认 200）、`
 14. 检测报告：`GET /detection-jobs/{job_id}/report` 返回 `{"report": {...}}`；任务失败/未完成返回 `report_not_found`。`evaluation.status=available` 时按逐项状态展示，但它只是模板比对，不等于装配合格结论。
 15. 标注接口（本文第 11 节）：`POST /kits/{id}/annotations/auto` 返回 `202` 与 `auto_annotation` 任务；新增 `annotation_not_found`（404）、`model_not_ready`（503）、`inference_failed`（500/任务状态）。`GET annotations` 支持 `image_id` 过滤。`AnnotationView` 含 `class_id`（模型类别序号，人工标注为 null）。
 16. 任务管理（本文第 8 节）：新增 `GET /jobs`（`kit_id`/`type`/`status` 过滤，列表项不返回 `result`，含 `kit_id`/`created_at`/`updated_at`）、`POST /jobs/{job_id}/cancel`（仅 `queued` 可取消，其余返回 `409 job_not_cancellable`），以及删除套件的 `409 kit_has_running_jobs`。
+17. 创建幂等：四个创建任务接口的响应新增 `deduplicated`（默认 `false`）；同输入任务仍在排队/运行时返回已有任务与 `deduplicated=true`。上传标准图的 `annotation_job` 字段同样带该字段。

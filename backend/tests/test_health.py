@@ -127,3 +127,39 @@ def test_unexpected_error_hides_exception_details(
     assert error["request_id"]
     assert "secret" not in response.text
     assert "Traceback" not in response.text
+
+
+def test_frontend_mount_serves_index_without_shadowing_api(tmp_path) -> None:
+    frontend = tmp_path / "frontend"
+    frontend.mkdir()
+    (frontend / "index.html").write_text("<h1>mvp</h1>", encoding="utf-8")
+    settings = Settings(
+        project_root=tmp_path,
+        data_dir=tmp_path / "data",
+        logs_dir=tmp_path / "logs",
+        frontend_dir=frontend,
+    )
+
+    with TestClient(create_app(settings)) as client:
+        page = client.get("/")
+        health = client.get("/api/v1/health")
+
+    assert page.status_code == 200
+    assert "mvp" in page.text
+    # 静态挂载在根路径，API 路由必须先匹配，不能被静态目录吃掉。
+    assert health.status_code == 200
+    assert health.json()["data"]["status"] == "ok"
+
+
+def test_frontend_mount_skipped_when_dir_missing(tmp_path) -> None:
+    settings = Settings(
+        project_root=tmp_path,
+        data_dir=tmp_path / "data",
+        logs_dir=tmp_path / "logs",
+        frontend_dir=tmp_path / "missing",
+    )
+
+    with TestClient(create_app(settings)) as client:
+        response = client.get("/")
+
+    assert response.status_code == 404

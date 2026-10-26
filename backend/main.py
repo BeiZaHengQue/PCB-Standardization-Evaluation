@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from backend.api.errors import install_exception_handlers
 from backend.api.middleware import install_middleware
@@ -48,6 +49,14 @@ def create_app(
     install_middleware(application)
     install_exception_handlers(application)
     application.include_router(api_router)
+    # 简易前端挂根路径：路由先于静态目录匹配，`/api/v1/*` 不受影响。
+    # 目录不存在（例如只部署后端）时静默跳过。
+    if resolved.frontend_dir is not None and resolved.frontend_dir.is_dir():
+        application.mount(
+            "/",
+            StaticFiles(directory=resolved.frontend_dir, html=True),
+            name="frontend",
+        )
     return application
 
 

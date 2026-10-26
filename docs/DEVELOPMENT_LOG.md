@@ -3,6 +3,46 @@
 > 本文件按时间倒序记录。每条记录反映当时状态；当前测试数字、已实现模块和未实现清单
 > 以顶部最新记录、README、TODO 和 API_CONTRACT 为准。
 
+## 2026-10-26：简易前端（一次性验证版）与全流程闭环
+
+北子要求 1.5 小时内把“按钮点得通”的闭环做出来，布局不讲究。
+
+### 后端
+
+- `Settings` 增加 `frontend_dir`（`PCB_FRONTEND_DIR`，默认 `frontend/mvp`）。
+  `create_app` 在 `include_router` 之后挂 `StaticFiles(html=True)` 到 `/`：
+  路由先匹配，`/api/v1/*` 不受影响；目录不存在时静默跳过（只部署后端也照常）。
+- 同源访问，不依赖 CORS 跨域配置；不再需要另起 `http.server`。
+
+### 前端 `frontend/mvp/index.html`
+
+零依赖单文件，四步按钮：
+
+1. 创建套件 → 显示 `kit_id`；
+2. 选标准图 → `/standard-image`（`auto_annotate=false`，避免和下一步重复）
+   → `processing-jobs` → 冻结模板 → `annotations/auto` → 列出标注；
+3. “全部确认标注” → `annotations/bulk-review {action: confirm}`；
+4. 选待测图 → `/images` → `detection-jobs` → 报告里的 `evaluation`
+   渲染为表格（状态/类别/分数/偏移/原因/证据图链接）并显示评估总览图。
+
+所有任务走统一轮询（`processing-jobs` / `jobs` / `detection-jobs`），失败直接显示
+任务 `error`；日志区按时间打印每一步，出错不中断后续按钮。
+
+### 验证
+
+- 新增两条测试：静态挂载可访问且不吞 API 路由、目录缺失时不挂载。
+- 冒烟：启动后端后按前端同一调用序列跑绿板两张矫正图（1558x1507），
+  自动标注 91 框 → 确认 91 → 检测 `evaluation=available`
+  （pass 37 / changed 30 / unknown 24）→ 评估总览图与 54 张证据图可取。
+- 页面脚本 `node --check` 通过；`GET /` 返回简易前端页面。
+
+### 用法
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
+# 浏览器打开 http://127.0.0.1:8765/
+```
+
 ## 2026-10-26：六张真实拼接图的泛化对比（对齐 / 评估 / 检测三层）
 
 北子采集了 6 个网页会话并各自拼接完成，给出真值关系：a9f0e378 与 0d296c26

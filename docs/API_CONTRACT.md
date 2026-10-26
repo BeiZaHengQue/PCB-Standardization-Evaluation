@@ -6,6 +6,8 @@
 - Prefix：`/api/v1`
 - OpenAPI：`GET /openapi.json`
 - Swagger UI：已禁用（默认页面依赖 CDN，与离线要求冲突）
+- 简易前端：`frontend/mvp` 存在时挂到 `/`（`PCB_FRONTEND_DIR` 可改），
+  与 API 同源；路由优先于静态目录，`/api/v1/*` 不受影响
 
 ## 1. 通用响应
 

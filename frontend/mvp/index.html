@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>PCB 评估全流程（简易版）</title>
+<style>
+  body { font-family: system-ui, "Microsoft YaHei", sans-serif; margin: 16px; color: #222; }
+  h1 { font-size: 18px; }
+  fieldset { margin: 12px 0; padding: 10px 12px; border: 1px solid #ccc; }
+  legend { font-weight: 600; padding: 0 6px; }
+  button { margin-right: 6px; padding: 3px 10px; }
+  input[type=file] { margin-right: 6px; }
+  table { border-collapse: collapse; font-size: 13px; }
+  td, th { border: 1px solid #ddd; padding: 2px 6px; text-align: left; }
+  #log { font-family: Consolas, monospace; font-size: 12px; background: #f6f6f6;
+         padding: 8px; height: 180px; overflow: auto; white-space: pre-wrap; }
+  .pass { color: #1a7f37; } .changed { color: #b42318; font-weight: 600; }
+  .unknown { color: #888; } .shifted { color: #b54708; }
+  .muted { color: #666; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>PCB 评估全流程（简易版，一次性验证用）</h1>
+<p class="muted">后端状态：<span id="health">检测中…</span></p>
+
+<fieldset>
+  <legend>1. 套件</legend>
+  <button id="btn-kit">创建套件</button>
+  <span>kit_id：<code id="kit">（未创建）</code></span>
+</fieldset>
+
+<fieldset>
+  <legend>2. 标准板</legend>
+  <input type="file" id="standard-file" accept="image/*" />
+  <button id="btn-standard">上传标准图并建立模板</button>
+  <div id="standard-info" class="muted"></div>
+  <button id="btn-confirm" disabled>全部确认标注</button>
+  <span id="annotation-info" class="muted"></span>
+  <div id="annotations"></div>
+</fieldset>
+
+<fieldset>
+  <legend>3. 待测板</legend>
+  <input type="file" id="moving-file" accept="image/*" />
+  <button id="btn-detect">上传待测图并检测</button>
+  <div id="detection-info" class="muted"></div>
+  <div id="evaluation"></div>
+</fieldset>
+
+<fieldset>
+  <legend>日志</legend>
+  <div id="log"></div>
+</fieldset>
+
+<script>
+const state = { kitId: null, template: null, annotations: [] };
+
+const $ = (id) => document.getElementById(id);
+function log(message) {
+  const line = `[${new Date().toLocaleTimeString()}] ${message}\n`;
+  const box = $("log");
+  box.textContent += line;
+  box.scrollTop = box.scrollHeight;
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, options);
+  const text = await response.text();
+  let payload = null;
+  try { payload = text ? JSON.parse(text) : null; } catch { payload = null; }
+  if (!response.ok) {
+    const error = (payload && payload.error) || { code: response.status, message: text };
+    throw new Error(`${error.code}: ${error.message}`);
+  }
+  return payload ? payload.data : null;
+}
+
+function postJson(path, body) {
+  return api(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body === undefined ? {} : body),
+  });
+}
+
+async function waitJob(path, jobId, label) {
+  const deadline = Date.now() + 600000;
+  for (;;) {
+    const job = await api(`${path}/${jobId}`);
+    if (job.status === "succeeded") return job;
+    if (job.status === "failed" || job.status === "cancelled") {
+      throw new Error(`${label}${job.status}：${JSON.stringify(job.error)}`);
+    }
+    if (Date.now() > deadline) throw new Error(`${label}超时`);
+    await new Promise((resolve) => setTimeout(resolve, 800));
+  }
+}
+
+function requireKit() {
+  if (!state.kitId) throw new Error("请先创建套件");
+  return state.kitId;
+}
+
+$("btn-kit").onclick = async () => {
+  try {
+    const kit = await postJson("/api/v1/kits", { name: `简易前端 ${new Date().toLocaleString()}` });
+    state.kitId = kit.id;
+    state.template = null;
+    state.annotations = [];
+    $("kit").textContent = kit.id;
+    $("btn-confirm").disabled = true;
+    $("annotations").innerHTML = "";
+    $("evaluation").innerHTML = "";
+    $("standard-info").textContent = "";
+    $("detection-info").textContent = "";
+    log(`套件已创建 ${kit.id}`);
+  } catch (error) { log(`创建套件失败：${error.message}`); }
+};
+
+$("btn-standard").onclick = async () => {
+  try {
+    const kitId = requireKit();
+    const file = $("standard-file").files[0];
+    if (!file) throw new Error("请选择标准图");
+    $("standard-info").innerHTML = "";
+    $("annotations").innerHTML = "";
+
+    const form = new FormData();
+    form.append("file", file);
+    form.append("auto_annotate", "false");
+    log(`上传标准图 ${file.name} …`);
+    const uploaded = await api(`/api/v1/kits/${kitId}/standard-image`, { method: "POST", body: form });
+    log(`标准图已保存 image_id=${uploaded.image.id}`);
+
+    const created = await postJson(`/api/v1/kits/${kitId}/processing-jobs`, { image_id: uploaded.image.id });
+    const job = await waitJob("/api/v1/processing-jobs", created.job_id, "板面处理");
+    const prepared = job.result;
+    $("standard-info").textContent =
+      `矫正图 ${prepared.width}x${prepared.height}，板面质量通过=${!!(prepared.board && prepared.board.quality && prepared.board.quality.passed)}`;
+    log(`板面处理完成 ${prepared.width}x${prepared.height}`);
+
+    const frozen = await postJson(`/api/v1/kits/${kitId}/standard-template`, { preparation_id: prepared.preparation_id });
+    state.template = frozen.template;
+    log(`模板已冻结 v${frozen.template.version}`);
+    preview(prepared.rectified_image_url, "standard-info");
+
+    log("自动标注中…");
+    const autoJob = await postJson(`/api/v1/kits/${kitId}/annotations/auto`, {});
+    const auto = await waitJob("/api/v1/jobs", autoJob.job_id, "自动标注");
+    log(`自动标注完成 created=${auto.result.created} kept=${auto.result.kept} replaced=${auto.result.replaced}`);
+    await loadAnnotations(auto.result.image_id);
+  } catch (error) { log(`标准板流程失败：${error.message}`); }
+};
+
+function imageUrl(url) {
+  if (!url) return null;
+  return url.startsWith("/") ? url : `/${url}`;
+}
+
+function preview(url, targetId) {
+  const box = $(targetId);
+  const img = document.createElement("img");
+  img.src = imageUrl(url);
+  img.style.maxWidth = "100%";
+  img.style.marginTop = "8px";
+  img.style.display = "block";
+  box.appendChild(img);
+}
+
+async function loadAnnotations(imageId) {
+  const kitId = requireKit();
+  const envelope = await fetch(
+    `/api/v1/kits/${kitId}/annotations?image_id=${imageId}&limit=500`
+  ).then((response) => response.json());
+  const items = envelope.data || [];
+  state.annotations = items;
+  const counts = items.reduce((acc, item) => {
+    acc[item.status] = (acc[item.status] || 0) + 1;
+    return acc;
+  }, {});
+  $("annotation-info").textContent = `标注 ${items.length} 条：` +
+    Object.entries(counts).map(([k, v]) => `${k}=${v}`).join(" ");
+  $("btn-confirm").disabled = items.length === 0;
+  const rows = items.slice(0, 200).map((item) =>
+    `<tr><td>${item.component_name}</td><td>${item.status}</td>` +
+    `<td>${item.confidence ?? ""}</td></tr>`).join("");
+  $("annotations").innerHTML = `<table><tr><th>类别</th><th>状态</th><th>置信度</th></tr>${rows}</table>`;
+}
+
+$("btn-confirm").onclick = async () => {
+  try {
+    const kitId = requireKit();
+    const ids = state.annotations.map((item) => item.id);
+    if (!ids.length) throw new Error("没有可确认的标注");
+    const result = await postJson(`/api/v1/kits/${kitId}/annotations/bulk-review`, { annotation_ids: ids, action: "confirm" });
+    log(`已确认 ${result.updated} 条标注`);
+    await loadAnnotations(state.annotations[0].image_id);
+  } catch (error) { log(`确认标注失败：${error.message}`); }
+};
+
+$("btn-detect").onclick = async () => {
+  try {
+    const kitId = requireKit();
+    const file = $("moving-file").files[0];
+    if (!file) throw new Error("请选择待测图");
+    const form = new FormData();
+    form.append("file", file);
+    log(`上传待测图 ${file.name} …`);
+    const uploaded = await api(`/api/v1/kits/${kitId}/images`, { method: "POST", body: form });
+    const created = await postJson(`/api/v1/kits/${kitId}/detection-jobs`, { image_id: uploaded.image.id });
+    log(`检测中 job=${created.job_id} …`);
+    const job = await waitJob("/api/v1/detection-jobs", created.job_id, "检测");
+    const report = (await api(`/api/v1/detection-jobs/${created.job_id}/report`)) || {};
+    const evaluation = (report.report ? report.report.evaluation : report.evaluation) || job.result.evaluation || {};
+    const summary = evaluation.summary || {};
+    $("detection-info").textContent =
+      `检测完成 ${job.result.width}x${job.result.height}，评估状态=${evaluation.status}`;
+    renderEvaluation(evaluation, summary);
+    log(`评估 ${evaluation.status} total=${summary.total ?? 0} pass=${summary.pass ?? 0} ` +
+        `shifted=${summary.shifted ?? 0} changed=${summary.changed ?? 0} unknown=${summary.unknown ?? 0}`);
+  } catch (error) { log(`检测失败：${error.message}`); }
+};
+
+function renderEvaluation(evaluation, summary) {
+  const box = $("evaluation");
+  box.innerHTML = "";
+  if (evaluation.status !== "available") {
+    box.textContent = `评估不可用：${evaluation.status} ${evaluation.message || ""}`;
+    return;
+  }
+  const head = document.createElement("div");
+  head.textContent = `总计 ${summary.total ?? 0}：pass ${summary.pass ?? 0} / shifted ${summary.shifted ?? 0} / ` +
+    `changed ${summary.changed ?? 0} / unknown ${summary.unknown ?? 0}`;
+  box.appendChild(head);
+  if (evaluation.overlay_image_url) preview(evaluation.overlay_image_url, "evaluation");
+  const items = evaluation.items || [];
+  const rows = items.filter((item) => item.status !== "pass").map((item) =>
+    `<tr><td class="${item.status}">${item.status}</td><td>${item.component_name || ""}</td>` +
+    `<td>${item.score ?? ""}</td><td>${item.offset_px ?? ""}</td><td>${item.reason || ""}</td>` +
+    `<td>${item.evidence_image_url ? `<a href="${item.evidence_image_url}" target="_blank">证据图</a>` : ""}</td></tr>`
+  ).join("");
+  const table = document.createElement("table");
+  table.innerHTML = `<tr><th>状态</th><th>类别</th><th>分数</th><th>偏移px</th><th>原因</th><th>证据</th></tr>${rows}`;
+  box.appendChild(table);
+}
+
+fetch("/api/v1/health")
+  .then((r) => r.json())
+  .then((payload) => { $("health").textContent = `ok（${payload.data.app_version}）`; })
+  .catch(() => { $("health").textContent = "连接失败"; });
+</script>
+</body>
+</html>

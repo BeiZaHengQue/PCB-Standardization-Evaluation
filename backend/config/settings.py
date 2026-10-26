@@ -87,6 +87,9 @@ class Settings:
     # 参考框内近黑像素占比达到该比例即判为板外黑边，不参与结论。
     # 实测板内框 0~0.03，板边/四角框 0.49~0.77，取 0.3 留出余量。
     region_outside_dark_ratio: float = 0.3
+    # 一次性简易前端目录；存在时挂到根路径，和 API 同源。正式前端由
+    # 前端同事的 Vue 工程负责，这里只放能点通全流程的单页。
+    frontend_dir: Path | None = None
 
     @property
     def kits_dir(self) -> Path:
@@ -155,6 +158,7 @@ def load_settings(
     - PCB_REGION_SHIFT_PX：允许位移像素（默认 5；全局重投影误差实测 1~1.5px）
     - PCB_REGION_MIN_SIZE_PX：可评估框的最小边长（默认 8）
     - PCB_REGION_OUTSIDE_DARK_RATIO：参考框近黑像素占比达到该值判板外（默认 0.3）
+    - PCB_FRONTEND_DIR：简易前端静态目录（默认 ``frontend/mvp``；目录不存在则不挂载）
     """
 
     resolved_data_dir = data_dir or Path(
@@ -193,6 +197,8 @@ def load_settings(
         region_outside_dark_ratio=_env_float(
             "PCB_REGION_OUTSIDE_DARK_RATIO", 0.3
         ),
+        frontend_dir=_env_optional_path("PCB_FRONTEND_DIR")
+        or (PROJECT_ROOT / "frontend" / "mvp"),
     )
 
 

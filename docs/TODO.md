@@ -237,7 +237,10 @@
 - [ ] `POST /kits/{kit_id}/publish`：按 `publish_check` 规则阻塞或发布，返回风险
 - [ ] 标准图重传后 `ready → annotating` 的前端提示与重新发布流程
 - [x] 删除套件时检查运行中任务（`409 kit_has_running_jobs`，已在阶段 D 完成）
-- [ ] 前端实际联调，确认 CORS、错误码、字段结构
+- [x] 简易前端（2026-10-26）：`frontend/mvp/index.html` 零依赖单页，后端把
+      `frontend_dir`（默认 `frontend/mvp`）挂到 `/`，同源点通
+      套件→标准图→模板→自动标注→确认→待测图→检测→评估/证据图
+- [ ] 前端实际联调，确认 CORS、错误码、字段结构（正式版仍由前端同事的 Vue 工程做）
 
 ## 延后（本轮交付不做）
 

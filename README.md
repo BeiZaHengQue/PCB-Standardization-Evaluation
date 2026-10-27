@@ -556,8 +556,14 @@ docs/
 ├── 前端接口文档.md        # 面向前端同事的唯一接口文档
 └── ARCHITECTURE.md
 tools/
-├── stitching_selftest.py  # 无前端时的手动拼接自测脚本（相机）
-└── detection_selftest.py  # 无前端时的手动检测自测脚本（不需要相机）
+├── run_tests.py                    # 统一测试入口，留存 data/test_runs 记录
+├── stitching_selftest.py           # 手动拼接自测（相机）
+├── detection_selftest.py           # 手动检测自测（不需要相机）
+├── board_selftest.py               # 板面提取/矫正自测
+├── product_flow_selftest.py        # 真实 HTTP 全流程自测
+├── eval_generalization_selftest.py # 多板型泛化对比（网格标注）
+├── stage_c_selftest.py             # 两条输入路径一致性
+└── detector_smoke.py               # 权重加载冒烟检查
 ```
 
 其余开发记录（`DEVELOPMENT_LOG.md`、`TODO.md`、交接说明、计划文档）只保留在本机，

@@ -1,24 +1,9 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { workspaceNavGroups } from '../utils/workspace.js'
+import SidebarGallery from '../components/SidebarGallery.vue'
 
-const navGroups = [
-  {
-    label: '工作区',
-    items: [
-      { key: 'overview', label: '概览' },
-      { key: 'kits', label: '套件库' },
-      { key: 'inbox', label: '未分配池' },
-      { key: 'annotate', label: '标注任务' },
-    ],
-  },
-  {
-    label: '系统',
-    items: [
-      { key: 'reports', label: '检测报告' },
-      { key: 'system', label: '系统状态' },
-    ],
-  },
-]
+const navGroups = workspaceNavGroups
 
 const activeNav = ref('overview')
 const activeLabel = computed(() => {
@@ -64,22 +49,26 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <nav class="workspace__nav" aria-label="主导航">
-        <div v-for="group in navGroups" :key="group.label" class="workspace__nav-group">
-          <p class="workspace__nav-label">{{ group.label }}</p>
-          <button
-            v-for="item in group.items"
-            :key="item.key"
-            type="button"
-            class="workspace__nav-item"
-            :class="{ 'is-active': activeNav === item.key }"
-            @click="activeNav = item.key"
-          >
-            <span class="workspace__nav-dot" aria-hidden="true"></span>
-            <span>{{ item.label }}</span>
-          </button>
-        </div>
-      </nav>
+      <div class="workspace__nav-scroll">
+        <nav class="workspace__nav" aria-label="主导航">
+          <div v-for="group in navGroups" :key="group.label" class="workspace__nav-group">
+            <p class="workspace__nav-label">{{ group.label }}</p>
+            <button
+              v-for="item in group.items"
+              :key="item.key"
+              type="button"
+              class="workspace__nav-item"
+              :class="{ 'is-active': activeNav === item.key }"
+              @click="activeNav = item.key"
+            >
+              <span class="workspace__nav-dot" aria-hidden="true"></span>
+              <span>{{ item.label }}</span>
+            </button>
+          </div>
+        </nav>
+      </div>
+
+      <SidebarGallery />
 
       <div class="workspace__sidebar-footer">
         <span class="workspace__status-dot" aria-hidden="true"></span>
@@ -124,6 +113,26 @@ onBeforeUnmount(() => {
   grid-template-columns: 0 minmax(0, 1fr);
 }
 
+/* 路由切换：从下往上淡入。 */
+.workspace.page-enter-active {
+  transition:
+    opacity 520ms ease,
+    transform 560ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.workspace.page-enter-from {
+  opacity: 0;
+  transform: translateY(44px);
+}
+
+.workspace.page-leave-active {
+  transition: opacity 300ms ease;
+}
+
+.workspace.page-leave-to {
+  opacity: 0;
+}
+
 /* 侧栏：半透明白，让 App 的网格底纹隐约透出来。 */
 .workspace__sidebar {
   position: sticky;
@@ -132,8 +141,8 @@ onBeforeUnmount(() => {
   min-width: var(--sidebar-width);
   height: 100svh;
   display: grid;
-  grid-template-rows: auto 1fr auto;
-  gap: 28px;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  gap: 20px;
   padding: 32px 18px 24px;
   overflow: hidden;
   border-right: 1px solid rgba(0, 0, 0, 0.08);
@@ -196,6 +205,33 @@ onBeforeUnmount(() => {
   letter-spacing: 0.16em;
   text-transform: uppercase;
   white-space: nowrap;
+}
+
+/* 选项滚动容器：选项过长时只在这里滚，不挤压下方 200×200 图片容器。 */
+.workspace__nav-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, 0.32) transparent;
+}
+
+.workspace__nav-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+
+.workspace__nav-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.workspace__nav-scroll::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.32);
+  border-radius: 999px;
+}
+
+.workspace__nav-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.5);
 }
 
 .workspace__nav {
@@ -379,6 +415,10 @@ onBeforeUnmount(() => {
     gap: 18px;
     border-right: 0;
     border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+  }
+
+  .workspace__nav-scroll {
+    max-height: 280px;
   }
 
   .workspace.is-sidebar-hidden .workspace__sidebar {

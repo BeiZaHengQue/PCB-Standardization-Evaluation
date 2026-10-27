@@ -28,17 +28,17 @@ export const workspaceNavGroups = [
   {
     label: '工作区',
     items: [
-      { key: 'overview', label: '概览' },
-      { key: 'kits', label: '套件库' },
-      { key: 'inbox', label: '未分配池' },
-      { key: 'annotate', label: '标注任务' },
+      { key: 'overview', label: '概览', route: 'workspace-overview' },
+      { key: 'kits', label: '套件库', route: 'workspace-kits' },
+      { key: 'inbox', label: '未分配池', route: 'workspace-inbox' },
+      { key: 'annotate', label: '标注任务', route: 'workspace-annotate' },
     ],
   },
   {
     label: '系统',
     items: [
-      { key: 'reports', label: '检测报告' },
-      { key: 'system', label: '系统状态' },
+      { key: 'reports', label: '检测报告', route: 'workspace-reports' },
+      { key: 'system', label: '系统状态', route: 'workspace-system' },
     ],
   },
 ]

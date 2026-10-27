@@ -1,6 +1,12 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import HomeView from '../views/HomeView.vue'
 import WorkspaceView from '../views/WorkspaceView.vue'
+import OverviewView from '../views/workspace/OverviewView.vue'
+import KitsView from '../views/workspace/KitsView.vue'
+import InboxView from '../views/workspace/InboxView.vue'
+import AnnotateView from '../views/workspace/AnnotateView.vue'
+import ReportsView from '../views/workspace/ReportsView.vue'
+import SystemView from '../views/workspace/SystemView.vue'
 
 const routes = [
   {
@@ -13,7 +19,46 @@ const routes = [
     path: '/workspace',
     name: 'workspace',
     component: WorkspaceView,
-    meta: { title: '检测工作台' },
+    redirect: { name: 'workspace-overview' },
+    meta: { sidebar: true, title: '检测工作台' },
+    children: [
+      {
+        path: 'overview',
+        name: 'workspace-overview',
+        component: OverviewView,
+        meta: { title: '概览' },
+      },
+      {
+        path: 'kits',
+        name: 'workspace-kits',
+        component: KitsView,
+        meta: { title: '套件库' },
+      },
+      {
+        path: 'inbox',
+        name: 'workspace-inbox',
+        component: InboxView,
+        meta: { title: '未分配池' },
+      },
+      {
+        path: 'annotate',
+        name: 'workspace-annotate',
+        component: AnnotateView,
+        meta: { title: '标注任务' },
+      },
+      {
+        path: 'reports',
+        name: 'workspace-reports',
+        component: ReportsView,
+        meta: { title: '检测报告' },
+      },
+      {
+        path: 'system',
+        name: 'workspace-system',
+        component: SystemView,
+        meta: { title: '系统状态' },
+      },
+    ],
   },
   {
     path: '/:pathMatch(.*)*',

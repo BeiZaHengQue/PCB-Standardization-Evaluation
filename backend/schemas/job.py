@@ -223,6 +223,39 @@ class JobSummary(BaseModel):
     error: JobErrorData | None
 
 
+class DetectionRecordSource(BaseModel):
+    """本次检测的图片来源：采集帧拼接、已准备板面或单张图片。"""
+
+    kind: Literal["image", "preparation", "captures"]
+    image_id: str | None = None
+    preparation_id: str | None = None
+    capture_count: int = 0
+
+
+class DetectionRecordSummary(BaseModel):
+    """记录列表项：只放摘要，完整报告走详情接口。"""
+
+    id: str
+    job_id: str
+    status: Literal["succeeded", "failed"]
+    created_at: str
+    finished_at: str
+    source: DetectionRecordSource
+    template_id: str | None = None
+    aligned_image_url: str | None = None
+    overlay_image_url: str | None = None
+    report_url: str | None = None
+    evaluation: dict[str, Any] | None = None
+    warnings_count: int = 0
+    review_required: bool = False
+    error: JobErrorData | None = None
+
+
+class DetectionRecordDetail(BaseModel):
+    record: DetectionRecordSummary
+    report: dict[str, Any] | None = None
+
+
 class FromStitchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

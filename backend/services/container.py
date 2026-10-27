@@ -7,6 +7,7 @@ from backend.services.annotation_service import AnnotationService
 from backend.services.artifact_service import ArtifactService
 from backend.services.camera_service import CameraService
 from backend.services.capabilities_service import CapabilitiesService
+from backend.services.detection_record_service import DetectionRecordService
 from backend.services.detection_service import DetectionService
 from backend.services.evaluation_service import EvaluationService
 from backend.services.image_service import ImageService
@@ -47,6 +48,7 @@ class Container:
     evaluation_service: EvaluationService
     processing_pipeline: ProcessingPipeline
     report_service: ReportService
+    detection_record_service: DetectionRecordService
     camera_store: CameraStore
     camera_service: CameraService
     capabilities_service: CapabilitiesService
@@ -134,6 +136,9 @@ class Container:
             detection_service,
         )
         report_service = ReportService(settings, artifact_service)
+        detection_record_service = DetectionRecordService(
+            kit_store, image_service
+        )
 
         job_store = JobStore(settings)
         job_service = JobService(
@@ -150,6 +155,7 @@ class Container:
             artifact_service,
             annotation_service,
             evaluation_service,
+            detection_record_service,
             registry,
         )
         return cls(
@@ -169,6 +175,7 @@ class Container:
             evaluation_service=evaluation_service,
             processing_pipeline=processing_pipeline,
             report_service=report_service,
+            detection_record_service=detection_record_service,
             camera_store=camera_store,
             camera_service=camera_service,
             capabilities_service=capabilities_service,

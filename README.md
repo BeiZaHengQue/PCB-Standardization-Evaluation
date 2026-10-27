@@ -26,11 +26,13 @@
 - 标准模板冻结：从板面准备结果生成带版本的模板，检测只消费已冻结模板
 - 异步检测任务：加载标准模板 → 处理待测板 → 对齐，输出对齐图、叠加图与 JSON 报告
 - 检测报告：记录来源、模板版本、各阶段质量、产物与逐框元件评估结论
+- 检测记录：一次检测一条记录（成功与业务失败都记），摘要走列表、完整报告走详情
+- 检测互斥：同一套件同一时间只允许一个检测任务，以 `detection.claim` 文件为准，多进程有效
 - 元件评估：按已确认标注逐一做归一化互相关比对，输出 `pass/shifted/changed/unknown`
   与分数，只给逐框结论、不计算总分
 - 自动标注：YOLO 权重检测元器件，产出 `candidate` 候选框；支持人工增删、移动、缩放与批量复核
 - 标注 CRUD 与按图片/状态/来源过滤
-- pytest 自动化测试（264 个用例，2026-10-27 全量通过）
+- pytest 自动化测试（268 个用例，2026-10-27 全量通过）
 
 **未实现**：BOM 解析、元件类型识别、`archived` 入口。
 面向前端的完整接口说明见
@@ -184,6 +186,8 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | POST | `/api/v1/kits/{kit_id}/detection-jobs` |
 | GET | `/api/v1/detection-jobs/{job_id}` |
 | GET | `/api/v1/detection-jobs/{job_id}/report` |
+| GET | `/api/v1/kits/{kit_id}/detection-records` |
+| GET | `/api/v1/kits/{kit_id}/detection-records/{record_id}` |
 | POST | `/api/v1/kits/{kit_id}/annotations/auto` |
 | GET | `/api/v1/kits/{kit_id}/annotations` |
 | POST | `/api/v1/kits/{kit_id}/annotations` |
@@ -392,7 +396,23 @@ GET  /api/v1/jobs/{job_id}
 - 失败时保留阶段码 `normalize_reference_board_failed` /
   `normalize_moving_board_failed` / `normalize_alignment_failed`，
   `details.reason` 指明阶段，`details.quality` 给出完整指标和已生成产物 URL。
-- 服务重启后遗留任务按 `job_interrupted` 处理；当前没有取消接口。
+- 同一套件同一时间只允许一个检测任务：`data/kits/{kit_id}/detection.claim`
+  由 `O_CREAT|O_EXCL` 抢占，任务进入终态即释放，跨进程有效；没有对应任务的陈旧
+  标记超过 5 秒会在下次提交时清理。
+- `POST /api/v1/jobs/{job_id}/cancel`：排队任务直接删除；运行中任务在阶段检查点
+  收尾删除。取消和未知中断都不写检测记录；重启后遗留的检测任务同样直接删除。
+
+### 检测记录
+
+```text
+GET /api/v1/kits/{kit_id}/detection-records?limit=20&offset=0
+GET /api/v1/kits/{kit_id}/detection-records/{record_id}
+```
+
+- 每完成一次检测写一条记录到 `data/kits/{kit_id}/detection_records.json`；
+  成功与业务失败都记，取消/中断不记，同一任务重复落盘按 `job_id` 更新。
+- 列表只返回摘要（来源、模板、评估计数、告警数、`review_required`、错误）；
+  详情额外返回当时的完整报告快照，失败记录 `report=null`。
 
 ### 检测报告
 
@@ -496,6 +516,8 @@ data/
 │       ├── images.json
 │       ├── annotations.json     # 后续标注切片写入
 │       ├── preparations.json    # 板面处理结果（矫正图、板面几何、质量）
+│       ├── detection_records.json  # 检测记录摘要（一次检测一条）
+│       ├── detection.claim      # 检测互斥标记，任务结束即删除
 │       ├── standard/
 │       │   ├── uploads/         # 上传的标准原图 upload_{时间}_{短ID}.png|jpg
 │       │   └── runs/

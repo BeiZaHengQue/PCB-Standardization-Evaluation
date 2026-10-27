@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -30,6 +33,7 @@ from backend.core.errors import (
 )
 from backend.services.annotation_service import AnnotationService
 from backend.services.artifact_service import ArtifactService, ArtifactWriteError
+from backend.services.detection_record_service import DetectionRecordService
 from backend.services.evaluation_service import EvaluationOutcome, EvaluationService
 from backend.services.image_service import ImageService
 from backend.services.kit_service import KitService
@@ -55,6 +59,8 @@ _DIAGNOSTIC_JPEG_QUALITY = 90
 _TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
 # 还在占用工作线程的活跃状态，套件删除时据此拦截。
 _ACTIVE_STATUSES = frozenset({"queued", "running"})
+# 互斥标记没有对应任务时，这段时间内仍视为活跃：文件刚建好、任务尚未落盘。
+_CLAIM_GRACE_SECONDS = 5.0
 
 
 class _JobCancelled(Exception):
@@ -79,6 +85,7 @@ class JobService:
         artifact_service: ArtifactService,
         annotation_service: AnnotationService,
         evaluation_service: EvaluationService,
+        detection_record_service: DetectionRecordService,
         registry: FileRegistry,
     ) -> None:
         self.settings = settings
@@ -94,6 +101,7 @@ class JobService:
         self.artifact_service = artifact_service
         self.annotation_service = annotation_service
         self.evaluation_service = evaluation_service
+        self.detection_record_service = detection_record_service
         self.registry = registry
         self._lock = threading.RLock()
         # 运行中任务的取消标记；排队任务直接删记录，不走这里。
@@ -300,20 +308,6 @@ class JobService:
                     "deduplicated": True,
                 }
 
-            # 同一套件同一时间只允许一个检测任务，避免两张板争用同一模板缓存。
-            if job_type == "detection":
-                running = self._find_active_job_of_type(job_type, kit_id)
-                if running is not None:
-                    raise AppError(
-                        409,
-                        DETECTION_JOB_RUNNING,
-                        "该套件已有排队或运行中的检测任务，请等待完成",
-                        details={
-                            "job_id": running.get("id"),
-                            "status": running.get("status"),
-                        },
-                    )
-
             job_id = str(uuid4())
             timestamp = now_iso()
             run = RunWorkspace.create(
@@ -336,8 +330,18 @@ class JobService:
                 "created_at": timestamp,
                 "updated_at": timestamp,
             }
-            self.store.create(job)
-            self._write_run_manifest(job_id)
+            try:
+                # 同一套件同一时间只允许一个检测任务，避免两张板争用同一
+                # 模板缓存；claim 文件跨进程生效（多 worker 部署）。
+                if job_type == "detection":
+                    self._acquire_detection_claim(kit_id, job_id)
+                self.store.create(job)
+                self._write_run_manifest(job_id)
+            except Exception:
+                # 任务没落地就别继续占着套件，否则该套件再也提交不了检测。
+                if job_type == "detection":
+                    self._release_detection_claim(kit_id, job_id)
+                raise
         try:
             self._executor.submit(runner, job_id)
         except RuntimeError:
@@ -361,17 +365,90 @@ class JobService:
                 return job
         return None
 
-    def _find_active_job_of_type(
-        self, job_type: str, kit_id: str
-    ) -> dict[str, Any] | None:
-        """同套件、同类型仍活跃的任务，不看输入参数；用于检测任务互斥。"""
+    def _claim_path(self, kit_id: str) -> Path:
+        return self.kit_store.kit_dir(kit_id) / "detection.claim"
 
-        for job in self.store.list_jobs():
-            if job.get("status") not in _ACTIVE_STATUSES:
-                continue
-            if job.get("type") == job_type and job.get("kit_id") == kit_id:
-                return job
-        return None
+    def _acquire_detection_claim(self, kit_id: str, job_id: str) -> None:
+        """用 ``O_CREAT|O_EXCL`` 抢套件检测权；文件即锁，跨进程有效。"""
+
+        path = self._claim_path(kit_id)
+        payload = json.dumps(
+            {"job_id": job_id, "acquired_at": now_iso()}, ensure_ascii=False
+        ).encode("utf-8")
+        for attempt in (0, 1):
+            try:
+                handle = os.fdopen(
+                    os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644),
+                    "wb",
+                )
+            except FileExistsError:
+                if attempt == 0 and self._claim_is_stale(path):
+                    # 上次进程被杀等异常留下的标记：清理后重试一次。
+                    logger.info(
+                        "清理陈旧检测互斥标记 kit_id=%s path=%s", kit_id, path
+                    )
+                    path.unlink(missing_ok=True)
+                    continue
+                holder = self._claim_job_id(path)
+                raise AppError(
+                    409,
+                    DETECTION_JOB_RUNNING,
+                    "该套件已有排队或运行中的检测任务，请等待完成",
+                    details={
+                        "job_id": holder,
+                        "status": self._claim_holder_status(holder),
+                    },
+                ) from None
+            try:
+                with handle:
+                    handle.write(payload)
+            except OSError:
+                # 写不进去就别占坑，让后续请求还能正常提交。
+                path.unlink(missing_ok=True)
+                raise
+            return
+
+    def _release_detection_claim(self, kit_id: str, job_id: str) -> None:
+        """只删除属于本任务的标记，避免误删别人的锁。"""
+
+        path = self._claim_path(kit_id)
+        if self._claim_job_id(path) != job_id:
+            return
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.exception(
+                "释放检测互斥标记失败 kit_id=%s path=%s", kit_id, path
+            )
+
+    def _claim_job_id(self, path: Path) -> str | None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        value = data.get("job_id") if isinstance(data, dict) else None
+        return str(value) if value else None
+
+    def _claim_holder_status(self, holder: str | None) -> str | None:
+        if not holder:
+            return None
+        try:
+            job = self.store.get(holder)
+        except Exception:
+            return None
+        return job.get("status") if job is not None else None
+
+    def _claim_is_stale(self, path: Path) -> bool:
+        holder = self._claim_job_id(path)
+        status = self._claim_holder_status(holder)
+        if status is not None:
+            return status not in _ACTIVE_STATUSES
+        # 没有可核对的任务（内容损坏或写入与落盘之间）：按文件年龄判断。
+        try:
+            age = time.time() - path.stat().st_mtime
+        except OSError:
+            return True
+        return age > _CLAIM_GRACE_SECONDS
 
     def get_job(self, job_id: str) -> dict[str, Any]:
         canonical = self._canonical_id(job_id)
@@ -458,6 +535,8 @@ class JobService:
             self.store.delete(canonical)
         # 排队任务的取消标记可一并清掉，避免 worker 稍后误读。
         self._cancel_events.pop(canonical, None)
+        if job.get("type") == "detection" and job.get("kit_id"):
+            self._release_detection_claim(str(job["kit_id"]), canonical)
         self._purge_job_artifacts(job)
         logger.info(
             "取消排队任务并删除 job_id=%s type=%s", canonical, job.get("type")
@@ -934,6 +1013,9 @@ class JobService:
                 "quality": detection.quality,
             }
             self._raise_if_cancelled(job_id)
+            # 先落记录再改任务状态：成功的检测必须留得下一条记录，即使随后
+            # 任务落盘失败也不会出现"检测完成但查不到记录"。
+            self._record_detection_success(job, result, report)
             self._update(
                 job_id,
                 status="succeeded",
@@ -956,12 +1038,12 @@ class JobService:
             logger.info("检测任务被取消，删除任务与产物 job_id=%s", job_id)
             self._discard_job(job_id)
         except PipelineError as exc:
-            self._fail(job_id, exc.code, exc.message, exc.details)
+            self._fail_detection(job_id, exc.code, exc.message, exc.details)
         except AppError as exc:
-            self._fail(job_id, exc.code, exc.message, exc.details)
+            self._fail_detection(job_id, exc.code, exc.message, exc.details)
         except ArtifactWriteError:
             logger.exception("检测结果保存失败 job_id=%s", job_id)
-            self._fail(
+            self._fail_detection(
                 job_id,
                 DETECTION_FAILED,
                 "检测结果保存失败",
@@ -1081,8 +1163,12 @@ class JobService:
             job = self.store.get(job_id)
             if job is None:
                 return
-            self._purge_job_artifacts(job)
-            self.store.delete(job_id)
+            try:
+                self._purge_job_artifacts(job)
+                self.store.delete(job_id)
+            finally:
+                if job.get("type") == "detection" and job.get("kit_id"):
+                    self._release_detection_claim(str(job["kit_id"]), job_id)
         logger.info(
             "删除任务及产物 job_id=%s type=%s", job_id, job.get("type")
         )
@@ -1136,6 +1222,13 @@ class JobService:
             if changes.get("status") in _TERMINAL_STATUSES:
                 self._write_run_manifest(job_id, job=job)
             self.store.save(job)
+            # 检测任务结束即释放套件检测权，后续检测才能提交。
+            if (
+                changes.get("status") in _TERMINAL_STATUSES
+                and job.get("type") == "detection"
+                and job.get("kit_id")
+            ):
+                self._release_detection_claim(str(job["kit_id"]), job_id)
 
     def _fail(
         self,
@@ -1158,6 +1251,45 @@ class JobService:
                 "details": details or {},
             },
         )
+
+    def _record_detection_success(
+        self,
+        job: dict[str, Any],
+        result: dict[str, Any],
+        report: dict[str, Any],
+    ) -> None:
+        """写检测记录；记录失败只记日志，不影响检测任务本身。"""
+
+        try:
+            self.detection_record_service.record_success(
+                job=job, result=result, report=report
+            )
+        except Exception:
+            logger.exception("写入检测记录失败 job_id=%s", job.get("id"))
+
+    def _fail_detection(
+        self,
+        job_id: str,
+        code: str,
+        message: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        """业务失败也要留一条检测记录；取消与未知中断走删除路径，不记录。"""
+
+        try:
+            job = self.store.get(job_id)
+            if job is not None:
+                self.detection_record_service.record_failure(
+                    job=job,
+                    error={
+                        "code": code,
+                        "message": message,
+                        "details": details or {},
+                    },
+                )
+        except Exception:
+            logger.exception("写入检测失败记录失败 job_id=%s", job_id)
+        self._fail(job_id, code, message, details)
 
     def _write_run_manifest(
         self, job_id: str, *, job: dict[str, Any] | None = None

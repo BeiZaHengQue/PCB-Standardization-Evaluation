@@ -75,6 +75,14 @@ class JobCreatedData(BaseModel):
     deduplicated: bool = False
 
 
+class CancelJobData(BaseModel):
+    """取消结果；运行中任务要等检查点才删除，所以单独给出 deleted。"""
+
+    job_id: str
+    cancelled: bool = True
+    deleted: bool
+
+
 class JobErrorData(BaseModel):
     code: str
     message: str

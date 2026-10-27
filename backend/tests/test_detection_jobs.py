@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from backend.config.settings import Settings
 from backend.main import create_app
+from backend.services.pipeline_errors import PipelineError
 from backend.tests.helpers import (
     encode_image,
     make_board_scene,
@@ -680,3 +681,95 @@ def test_only_one_active_detection_job_per_kit(
         assert error["details"]["job_id"] == first["job_id"]
     finally:
         release.set()
+
+
+def _wait_until_missing(client: TestClient, job_id: str, timeout: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if client.get(f"/api/v1/jobs/{job_id}").status_code == 404:
+            return
+        time.sleep(0.02)
+    pytest.fail("任务没有被删除")
+
+
+def test_cancel_running_detection_job_deletes_job_and_artifacts(
+    detection_client: TestClient, monkeypatch
+) -> None:
+    client = detection_client
+    kit = create_kit(client)
+    upload_standard_image(client, kit["id"], auto_annotate=False)
+    image = upload_detection_image(client, kit["id"])["image"]
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_run(kit_id, source, *, run=None, progress=None):
+        progress(0.2, "preparing", "提取待测板面")
+        started.set()
+        release.wait(timeout=10)
+        # 取消标记在这里生效，抛内部取消异常。
+        progress(0.4, "aligning", "配准到标准模板")
+        pytest.fail("取消后不应继续执行")
+
+    container = client.app.state.container
+    monkeypatch.setattr(
+        container.job_service.pipeline, "run_detection", slow_run
+    )
+    job = submit_detection_job(client, kit["id"], image["id"])
+    assert started.wait(timeout=5), "检测任务没有进入执行"
+    raw = container.job_service.store.get(job["job_id"])
+    run_dir = container.settings.data_dir / "kits" / kit["id"] / raw["run_dir"]
+    assert run_dir.is_dir()
+
+    try:
+        response = client.post(f"/api/v1/jobs/{job['job_id']}/cancel")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["deleted"] is False
+    finally:
+        release.set()
+
+    _wait_until_missing(client, job["job_id"])
+    assert not run_dir.exists()
+    listed = client.get("/api/v1/jobs", params={"kit_id": kit["id"]}).json()
+    assert listed["meta"]["total"] == 0
+
+
+def test_unknown_detection_error_deletes_job(
+    detection_client: TestClient, monkeypatch
+) -> None:
+    client = detection_client
+    kit = create_kit(client)
+    upload_standard_image(client, kit["id"], auto_annotate=False)
+    image = upload_detection_image(client, kit["id"])["image"]
+
+    def boom(kit_id, source, *, run=None, progress=None):
+        raise RuntimeError("意外崩溃")
+
+    container = client.app.state.container
+    monkeypatch.setattr(container.job_service.pipeline, "run_detection", boom)
+    job = submit_detection_job(client, kit["id"], image["id"])
+
+    _wait_until_missing(client, job["job_id"])
+    assert client.get("/api/v1/jobs").json()["meta"]["total"] == 0
+
+
+def test_business_detection_failure_keeps_job(
+    detection_client: TestClient, monkeypatch
+) -> None:
+    client = detection_client
+    kit = create_kit(client)
+    upload_standard_image(client, kit["id"], auto_annotate=False)
+    image = upload_detection_image(client, kit["id"])["image"]
+
+    def fail(kit_id, source, *, run=None, progress=None):
+        raise PipelineError(
+            "detection_failed", "待测板面提取失败", stage="preparing"
+        )
+
+    container = client.app.state.container
+    monkeypatch.setattr(container.job_service.pipeline, "run_detection", fail)
+    job = submit_detection_job(client, kit["id"], image["id"])
+
+    detail = wait_for_detection_job(client, job["job_id"])
+    assert detail["status"] == "failed"
+    assert detail["error"]["code"] == "detection_failed"

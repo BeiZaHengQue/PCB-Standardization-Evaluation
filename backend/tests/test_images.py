@@ -452,3 +452,19 @@ def test_delete_image_rejects_published_kit(client: TestClient) -> None:
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "kit_published_locked"
+
+
+def test_published_kit_rejects_detection_image_upload(client: TestClient) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    add_confirmed_annotation(client, kit["id"], image["id"])
+    assert client.post(f"/api/v1/kits/{kit['id']}/publish").status_code == 200
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/images",
+        files={"file": ("board.png", make_image(), "image/png")},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "kit_published_locked"
+    assert client.get(f"/api/v1/kits/{kit['id']}/images").json()["meta"]["total"] == 1

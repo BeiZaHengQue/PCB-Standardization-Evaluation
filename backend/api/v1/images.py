@@ -98,6 +98,10 @@ async def upload_detection_image(
 ) -> SingleResponse[DetectionImageUploadData]:
     """上传待测板图片；不会修改套件的标准图或标准模板引用。"""
 
+    # 新增待测图同样改动了套件内容，已发布时先下线。
+    kit = container.kit_service.get(str(kit_id))
+    container.kit_service.assert_editable(kit, action="新增待测图片")
+
     data = await read_upload_limited(file, container.settings.max_upload_bytes)
     result = container.image_service.upload_detection_image(
         str(kit_id), filename=file.filename, data=data

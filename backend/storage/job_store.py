@@ -42,6 +42,11 @@ class JobStore:
         with self._lock:
             JsonFile(self._path(job_id)).write(job)
 
+    def delete(self, job_id: str) -> None:
+        canonical = self._canonical_id(job_id)
+        with self._lock:
+            self._path(canonical).unlink(missing_ok=True)
+
     def list_jobs(self) -> list[dict[str, Any]]:
         jobs: list[dict[str, Any]] = []
         with self._lock:

@@ -30,9 +30,9 @@
   与分数，只给逐框结论、不计算总分
 - 自动标注：YOLO 权重检测元器件，产出 `candidate` 候选框；支持人工增删、移动、缩放与批量复核
 - 标注 CRUD 与按图片/状态/来源过滤
-- pytest 自动化测试（257 个用例，2026-10-27 全量通过）
+- pytest 自动化测试（264 个用例，2026-10-27 全量通过）
 
-**未实现**：BOM 解析、元件类型识别、`archived` 入口、运行中任务中断。
+**未实现**：BOM 解析、元件类型识别、`archived` 入口。
 面向前端的完整接口说明见
 `docs/前端接口文档.md`（含未实现清单）。
 
@@ -286,7 +286,9 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
   自动补配预测重叠 ≥15% 的非相邻帧对，额外帧对配准失败只丢弃该边。
 - 至少 2 张；重复、非 UUID、不属于任何采集会话的 `capture_id` 返回 `422`。
 - 任务在单工作线程中串行执行，避免与相机抓帧线程抢满 CPU；状态和进度写入 `data/jobs/{job_id}.json`。
-- 轮询 `GET /api/v1/stitching-jobs/{job_id}`，状态为 `queued`、`running`、`succeeded`、`failed`、`cancelled`。当前没有取消接口，不会产生 `cancelled`。
+- 轮询 `GET /api/v1/stitching-jobs/{job_id}`，状态为 `queued`、`running`、`succeeded`、`failed`。
+  `POST /api/v1/jobs/{job_id}/cancel` 会直接删除任务记录与 run 目录（运行中的任务在阶段检查点删除），
+  因此不会产生 `cancelled` 终态；轮询收到 `404` 即表示任务已取消。
 - 失败时 `error.code` 为 `stitching_failed`，`error.details.reason` 给出具体原因，`error.details.quality` 给出数值指标，失败诊断图 URL 在 `error.details.diagnostic_image_url`。
 - 成功时 `result` 包含 `image_id`、尺寸、`relative_url`、质量摘要和诊断图 URL；拼接图会追加到套件图片列表，`kind=standard_stitched`。
 - 无论成功还是失败，逐帧/逐对指标都会写成质量 JSON：

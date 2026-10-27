@@ -180,8 +180,11 @@ class InboxService:
             )
 
         kit = self.kit_service.get(kit_id)
-        if target_role == ROLE_STANDARD:
-            self.kit_service.assert_editable(kit, action="更换标准图")
+        # 分配会把图片移进套件，标准图与待测图都属于改动套件内容。
+        self.kit_service.assert_editable(
+            kit,
+            action="更换标准图" if target_role == ROLE_STANDARD else "新增待测图片",
+        )
         records = [self._require(file_id) for file_id in unique_ids]
 
         subdir = (

@@ -262,3 +262,51 @@ def test_published_kit_rejects_standard_image_replacement(
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "kit_published_locked"
+
+
+def test_published_kit_rejects_metadata_and_annotation_changes(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    annotation = add_confirmed_annotation(client, kit["id"], image["id"])
+    assert client.post(f"/api/v1/kits/{kit['id']}/publish").status_code == 200
+
+    patch = client.patch(f"/api/v1/kits/{kit['id']}", json={"name": "改名"})
+    assert patch.status_code == 409
+    assert patch.json()["error"]["code"] == "kit_published_locked"
+
+    create = client.post(
+        f"/api/v1/kits/{kit['id']}/annotations",
+        json={
+            "image_id": image["id"],
+            "component_name": "电容",
+            "bbox_norm": {"x": 0.5, "y": 0.5, "width": 0.1, "height": 0.1},
+            "status": "candidate",
+        },
+    )
+    assert create.status_code == 409
+    assert create.json()["error"]["code"] == "kit_published_locked"
+
+    update = client.patch(
+        f"/api/v1/kits/{kit['id']}/annotations/{annotation['id']}",
+        json={"status": "rejected"},
+    )
+    assert update.status_code == 409
+
+    delete = client.delete(
+        f"/api/v1/kits/{kit['id']}/annotations/{annotation['id']}"
+    )
+    assert delete.status_code == 409
+
+    bulk = client.post(
+        f"/api/v1/kits/{kit['id']}/annotations/bulk-review",
+        json={"annotation_ids": [annotation["id"]], "action": "reject"},
+    )
+    assert bulk.status_code == 409
+    assert bulk.json()["error"]["code"] == "kit_published_locked"
+
+    # 查询与检测入口不受影响（这里只验证标注列表可读）。
+    listed = client.get(f"/api/v1/kits/{kit['id']}/annotations")
+    assert listed.status_code == 200
+    assert listed.json()["meta"]["total"] == 1

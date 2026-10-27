@@ -302,3 +302,22 @@ def test_assign_standard_rejected_for_published_kit(client: TestClient) -> None:
     assert response.json()["error"]["code"] == "kit_published_locked"
     # 分配被拒时未分配池里的图保持原样。
     assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 1
+
+
+def test_assign_detection_rejected_for_published_kit(client: TestClient) -> None:
+    kit = create_kit(client)
+    standard = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    add_confirmed_annotation(client, kit["id"], standard["id"])
+    assert client.post(f"/api/v1/kits/{kit['id']}/publish").status_code == 200
+
+    inbox_image = upload_ok(client, role="detection")
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/inbox-images",
+        json={"image_ids": [inbox_image["file_id"]], "role": "detection"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "kit_published_locked"
+    assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 1

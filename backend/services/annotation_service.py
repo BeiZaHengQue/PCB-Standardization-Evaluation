@@ -72,6 +72,7 @@ class AnnotationService:
 
     def create(self, kit_id: str, payload: AnnotationCreate) -> dict[str, Any]:
         kit = self.kit_service.get(kit_id)
+        self.kit_service.assert_editable(kit, action="修改标注")
         image_id = str(payload.image_id)
         self._require_kit_image(kit["id"], image_id)
 
@@ -104,6 +105,7 @@ class AnnotationService:
         self, kit_id: str, annotation_id: str, payload: AnnotationPatch
     ) -> dict[str, Any]:
         kit = self.kit_service.get(kit_id)
+        self.kit_service.assert_editable(kit, action="修改标注")
         records = self.kit_store.list_annotations(kit["id"])
         record = next(
             (item for item in records if item.get("id") == annotation_id), None
@@ -134,6 +136,7 @@ class AnnotationService:
 
     def delete(self, kit_id: str, annotation_id: str) -> dict[str, Any]:
         kit = self.kit_service.get(kit_id)
+        self.kit_service.assert_editable(kit, action="修改标注")
         records = self.kit_store.list_annotations(kit["id"])
         remaining = [
             item for item in records if item.get("id") != annotation_id
@@ -153,6 +156,7 @@ class AnnotationService:
                 422, VALIDATION_ERROR, "action 只支持 confirm/reject/needs_review"
             )
         kit = self.kit_service.get(kit_id)
+        self.kit_service.assert_editable(kit, action="修改标注")
         records = self.kit_store.list_annotations(kit["id"])
         by_id = {str(item.get("id")): item for item in records}
         updated = 0
@@ -196,6 +200,7 @@ class AnnotationService:
         """
 
         kit = self.kit_service.get(kit_id)
+        self.kit_service.assert_editable(kit, action="修改标注")
         if self.detector is None or not self.detector.available():
             raise AppError(
                 503,

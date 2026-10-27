@@ -9,7 +9,7 @@ from backend.api.deps import ContainerDep, RequestIdDep
 from backend.api.responses import DETECTION_ERROR_RESPONSES, JOB_ERROR_RESPONSES
 from backend.schemas.common import ListResponse, ResponseMeta, SingleResponse
 from backend.schemas.image import JobStatus
-from backend.schemas.job import JobData, JobSummary, JobType
+from backend.schemas.job import CancelJobData, JobData, JobSummary, JobType
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
@@ -58,15 +58,17 @@ def get_job(
 
 @router.post(
     "/{job_id}/cancel",
-    response_model=SingleResponse[JobData],
+    response_model=SingleResponse[CancelJobData],
     responses=DETECTION_ERROR_RESPONSES,
 )
 def cancel_job(
     job_id: UUID,
     container: ContainerDep,
     request_id: RequestIdDep,
-) -> SingleResponse[JobData]:
-    """取消排队中的任务；已取消的任务重复取消返回当前状态。"""
+) -> SingleResponse[CancelJobData]:
+    """取消任务并删除记录；运行中任务在下一个阶段检查点收尾。"""
 
-    job = container.job_service.cancel_job(str(job_id))
-    return SingleResponse[JobData](data=JobData(**job), request_id=request_id)
+    result = container.job_service.cancel_job(str(job_id))
+    return SingleResponse[CancelJobData](
+        data=CancelJobData(**result), request_id=request_id
+    )

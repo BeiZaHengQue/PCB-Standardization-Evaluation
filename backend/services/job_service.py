@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -41,6 +42,7 @@ from backend.services.run_workspace import RunKind, RunWorkspace
 from backend.services.stitching_service import StitchingService
 from backend.services.template_service import TemplateService
 from backend.services.warning_tags import with_stage
+from backend.storage.file_registry import FileRegistry
 from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
 from backend.utils.time import now_iso
@@ -53,6 +55,10 @@ _DIAGNOSTIC_JPEG_QUALITY = 90
 _TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
 # 还在占用工作线程的活跃状态，套件删除时据此拦截。
 _ACTIVE_STATUSES = frozenset({"queued", "running"})
+
+
+class _JobCancelled(Exception):
+    """用户取消任务；只在进度回调的检查点抛出，由任务线程自行收尾。"""
 
 
 class JobService:
@@ -73,6 +79,7 @@ class JobService:
         artifact_service: ArtifactService,
         annotation_service: AnnotationService,
         evaluation_service: EvaluationService,
+        registry: FileRegistry,
     ) -> None:
         self.settings = settings
         self.store = store
@@ -87,7 +94,10 @@ class JobService:
         self.artifact_service = artifact_service
         self.annotation_service = annotation_service
         self.evaluation_service = evaluation_service
+        self.registry = registry
         self._lock = threading.RLock()
+        # 运行中任务的取消标记；排队任务直接删记录，不走这里。
+        self._cancel_events: dict[str, threading.Event] = {}
         self._executor = ThreadPoolExecutor(
             max_workers=max(1, settings.job_worker_count),
             thread_name_prefix="pcb-job",
@@ -232,6 +242,7 @@ class JobService:
         replace_existing_candidates: bool = False,
     ) -> dict[str, Any]:
         kit = self.kit_service.get(kit_id)
+        self.kit_service.assert_editable(kit, action="修改标注")
         detector = self.annotation_service.detector
         if detector is None or not detector.available():
             raise AppError(
@@ -414,10 +425,11 @@ class JobService:
         }
 
     def cancel_job(self, job_id: str) -> dict[str, Any]:
-        """取消排队中的任务；已取消的任务重复取消按幂等处理。
+        """取消任务并删除任务记录。
 
-        ThreadPoolExecutor 无法从队列里摘掉已提交的任务，所以这里只改状态，
-        真正跳过执行由 ``_begin_run`` 在任务开始时判断。
+        排队中：直接删除任务与 run 目录，返回 ``deleted=True``。
+        运行中：只置取消标记（线程无法强杀），任务在下一个阶段检查点自行
+        收尾删除，返回 ``deleted=False``。已结束的任务仍然返回 409。
         """
 
         canonical = self._canonical_id(job_id)
@@ -426,24 +438,31 @@ class JobService:
             if job is None:
                 raise AppError(404, JOB_NOT_FOUND, "未找到该任务")
             status = job.get("status")
-            if status == "cancelled":
-                return self._view(job)
-            if status == "running":
-                raise AppError(
-                    409, JOB_NOT_CANCELLABLE, "任务正在执行，当前不支持取消"
-                )
             if status in _TERMINAL_STATUSES:
                 raise AppError(409, JOB_NOT_CANCELLABLE, "任务已结束，无法取消")
-            self._update(
-                canonical,
-                status="cancelled",
-                stage="cancelled",
-                message="任务已取消",
-                result=None,
-                error=None,
-            )
-        logger.info("取消任务 job_id=%s type=%s", canonical, job.get("type"))
-        return self.get_job(canonical)
+            if status == "running":
+                self._cancel_events.setdefault(
+                    canonical, threading.Event()
+                ).set()
+                logger.info(
+                    "请求取消运行中任务 job_id=%s type=%s",
+                    canonical,
+                    job.get("type"),
+                )
+                return {
+                    "job_id": canonical,
+                    "cancelled": True,
+                    "deleted": False,
+                }
+
+            self.store.delete(canonical)
+        # 排队任务的取消标记可一并清掉，避免 worker 稍后误读。
+        self._cancel_events.pop(canonical, None)
+        self._purge_job_artifacts(job)
+        logger.info(
+            "取消排队任务并删除 job_id=%s type=%s", canonical, job.get("type")
+        )
+        return {"job_id": canonical, "cancelled": True, "deleted": True}
 
     def assert_kit_idle(self, kit_id: str) -> None:
         """删除套件前的一致性检查：有排队或运行中的任务就不允许删。"""
@@ -617,7 +636,8 @@ class JobService:
         with self._lock:
             job = self.store.get(job_id)
             if job is None:
-                logger.error("任务不存在 job_id=%s", job_id)
+                # 排队期间被取消删除的任务会走到这里，属于正常路径。
+                logger.info("任务已删除，跳过执行 job_id=%s", job_id)
                 return None
             if job.get("status") == "cancelled":
                 logger.info("任务已取消，跳过执行 job_id=%s", job_id)
@@ -913,6 +933,7 @@ class JobService:
                 "evaluation": report["evaluation"],
                 "quality": detection.quality,
             }
+            self._raise_if_cancelled(job_id)
             self._update(
                 job_id,
                 status="succeeded",
@@ -931,6 +952,9 @@ class JobService:
                 detection.aligned_image.shape[0],
                 detection.reference_cache_hit,
             )
+        except _JobCancelled:
+            logger.info("检测任务被取消，删除任务与产物 job_id=%s", job_id)
+            self._discard_job(job_id)
         except PipelineError as exc:
             self._fail(job_id, exc.code, exc.message, exc.details)
         except AppError as exc:
@@ -944,8 +968,10 @@ class JobService:
                 {"reason": "artifact_save_failed"},
             )
         except Exception:
-            logger.exception("检测任务异常 job_id=%s", job_id)
-            self._fail(job_id, DETECTION_FAILED, "检测任务异常，请查看服务日志")
+            # 未知原因中断（含服务内异常）按北子的规则直接删除任务，避免留下
+            # 半成品记录；排查线索写在服务日志里。
+            logger.exception("检测任务异常，删除任务 job_id=%s", job_id)
+            self._discard_job(job_id)
 
     def _save_evaluation_evidence(
         self,
@@ -1031,6 +1057,7 @@ class JobService:
         self, job_id: str
     ) -> Callable[[float, str, str], None]:
         def report(value: float, stage: str, message: str) -> None:
+            self._raise_if_cancelled(job_id)
             self._update(
                 job_id,
                 status="running",
@@ -1040,6 +1067,61 @@ class JobService:
             )
 
         return report
+
+    def _raise_if_cancelled(self, job_id: str) -> None:
+        event = self._cancel_events.get(job_id)
+        if event is not None and event.is_set():
+            raise _JobCancelled()
+
+    def _discard_job(self, job_id: str) -> None:
+        """删除任务记录及其 run 目录产物；未知原因中断与用户取消都走这里。"""
+
+        with self._lock:
+            self._cancel_events.pop(job_id, None)
+            job = self.store.get(job_id)
+            if job is None:
+                return
+            self._purge_job_artifacts(job)
+            self.store.delete(job_id)
+        logger.info(
+            "删除任务及产物 job_id=%s type=%s", job_id, job.get("type")
+        )
+
+    def _purge_job_artifacts(self, job: dict[str, Any]) -> None:
+        """清掉一次任务产生的文件登记、板面处理记录和 run 目录。
+
+        失败只记日志：任务记录已经不可用，清理不完整也不应阻挡取消操作。
+        """
+
+        kit_id = job.get("kit_id")
+        run_dir = job.get("run_dir")
+        if not kit_id or not run_dir:
+            return
+        prefix = f"kits/{kit_id}/{run_dir}/"
+        try:
+            removed_ids = set(self.registry.remove_under(prefix))
+        except Exception:
+            logger.exception("清理任务文件登记失败 job_id=%s", job.get("id"))
+            removed_ids = set()
+        if removed_ids:
+            try:
+                records = self.kit_store.list_preparations(kit_id)
+                kept = [
+                    record
+                    for record in records
+                    if record.get("rectified_image_id") not in removed_ids
+                ]
+                if len(kept) != len(records):
+                    self.kit_store.save_preparations(kit_id, kept)
+            except Exception:
+                logger.exception(
+                    "清理任务板面处理记录失败 job_id=%s", job.get("id")
+                )
+        target = self.settings.data_dir / "kits" / kit_id / str(run_dir)
+        try:
+            shutil.rmtree(target, ignore_errors=True)
+        except Exception:
+            logger.exception("删除任务目录失败 job_id=%s path=%s", job.get("id"), target)
 
     def _update(self, job_id: str, **changes: Any) -> None:
         with self._lock:
@@ -1139,6 +1221,20 @@ class JobService:
     def _reconcile_interrupted_jobs(self) -> None:
         for job in self.store.list_jobs():
             if job.get("status") not in ("queued", "running"):
+                continue
+            if job.get("type") == "detection":
+                # 重启属于未知原因中断：检测任务按规则直接删除，不留半成品记录。
+                try:
+                    self._discard_job(job["id"])
+                    logger.info(
+                        "重启后删除遗留检测任务 job_id=%s status=%s",
+                        job.get("id"),
+                        job.get("status"),
+                    )
+                except Exception:
+                    logger.exception(
+                        "重启后删除遗留检测任务失败 job_id=%s", job.get("id")
+                    )
                 continue
             job["status"] = "failed"
             job["progress"] = 1.0

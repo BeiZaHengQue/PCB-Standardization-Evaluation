@@ -128,34 +128,42 @@ def test_list_jobs_rejects_unknown_type(client: TestClient) -> None:
     assert response.status_code == 422
 
 
-def test_cancel_queued_job_and_repeat_is_idempotent(client: TestClient) -> None:
+def test_cancel_queued_job_deletes_record(client: TestClient) -> None:
     kit = create_kit(client)
     job = _seed_job(client, kit["id"])
 
     response = client.post(f"/api/v1/jobs/{job['id']}/cancel")
 
     assert response.status_code == 200, response.text
-    data = response.json()["data"]
-    assert data["status"] == "cancelled"
-    assert data["stage"] == "cancelled"
-    assert data["message"] == "任务已取消"
+    assert response.json()["data"] == {
+        "job_id": job["id"],
+        "cancelled": True,
+        "deleted": True,
+    }
+
+    # 取消即删除：详情、列表里都不再出现。
+    assert client.get(f"/api/v1/jobs/{job['id']}").status_code == 404
+    listed = client.get("/api/v1/jobs", params={"kit_id": kit["id"]}).json()
+    assert listed["meta"]["total"] == 0
 
     again = client.post(f"/api/v1/jobs/{job['id']}/cancel")
-    assert again.status_code == 200
-    assert again.json()["data"]["status"] == "cancelled"
-
-    fetched = client.get(f"/api/v1/jobs/{job['id']}").json()["data"]
-    assert fetched["status"] == "cancelled"
+    assert again.status_code == 404
+    assert again.json()["error"]["code"] == "job_not_found"
 
 
-def test_cancel_running_job_returns_conflict(client: TestClient) -> None:
+def test_cancel_running_job_waits_for_checkpoint(client: TestClient) -> None:
     kit = create_kit(client)
     job = _seed_job(client, kit["id"], status="running")
 
     response = client.post(f"/api/v1/jobs/{job['id']}/cancel")
 
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "job_not_cancellable"
+    assert response.status_code == 200, response.text
+    # 线程无法强杀，先返回已受理，任务记录等检查点才删。
+    assert response.json()["data"] == {
+        "job_id": job["id"],
+        "cancelled": True,
+        "deleted": False,
+    }
     assert client.get(f"/api/v1/jobs/{job['id']}").json()["data"]["status"] == "running"
 
 
@@ -176,7 +184,7 @@ def test_cancel_missing_job_returns_not_found(client: TestClient) -> None:
     assert response.json()["error"]["code"] == "job_not_found"
 
 
-def test_cancelled_job_is_skipped_when_worker_starts(client: TestClient) -> None:
+def test_deleted_job_is_skipped_when_worker_starts(client: TestClient) -> None:
     kit = create_kit(client)
     job = _seed_job(client, kit["id"])
     service = client.app.state.container.job_service
@@ -187,9 +195,7 @@ def test_cancelled_job_is_skipped_when_worker_starts(client: TestClient) -> None
     )
 
     assert started is None
-    assert client.get(f"/api/v1/jobs/{job['id']}").json()["data"]["status"] == (
-        "cancelled"
-    )
+    assert client.get(f"/api/v1/jobs/{job['id']}").status_code == 404
 
 
 def test_delete_kit_blocked_by_active_jobs(client: TestClient) -> None:
@@ -323,3 +329,15 @@ def test_processing_job_submission_reuses_active_job(client: TestClient) -> None
     assert data["job_id"] == active["id"]
     assert data["deduplicated"] is True
     assert data["status"] == "queued"
+
+
+def test_restart_discards_interrupted_detection_job(
+    client: TestClient, client_factory
+) -> None:
+    kit = create_kit(client)
+    job = _seed_job(client, kit["id"], status="running")
+
+    restarted = client_factory()
+
+    assert restarted.get(f"/api/v1/jobs/{job['id']}").status_code == 404
+    assert restarted.get("/api/v1/jobs").json()["meta"]["total"] == 0

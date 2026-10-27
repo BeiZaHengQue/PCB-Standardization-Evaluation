@@ -69,6 +69,7 @@ class KitService:
 
     def patch(self, kit_id: str, payload: KitPatch) -> dict[str, Any]:
         kit = self.store.require(kit_id)
+        self.assert_editable(kit, action="修改套件")
         fields_set = payload.model_fields_set
 
         if "name" in fields_set and payload.name is not None:

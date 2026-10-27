@@ -150,6 +150,7 @@ class Container:
             artifact_service,
             annotation_service,
             evaluation_service,
+            registry,
         )
         return cls(
             settings=settings,

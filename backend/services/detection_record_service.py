@@ -129,6 +129,60 @@ class DetectionRecordService:
             raise AppError(404, DETECTION_RECORD_NOT_FOUND, "未找到该检测记录")
         return {"record": record, "report": self._load_report(record)}
 
+    def delete_record(self, kit_id: str, record_id: str) -> dict[str, Any]:
+        """删除一条记录；只删记录条目，报告与图片仍归任务 run 目录管理。"""
+
+        kit = self.kit_store.require(kit_id)
+        canonical = self._canonical_record_id(record_id)
+        with self._lock:
+            records = self.kit_store.list_detection_records(kit["id"])
+            kept = [
+                record
+                for record in records
+                if record.get("id") != canonical
+            ]
+            if len(kept) == len(records):
+                raise AppError(
+                    404, DETECTION_RECORD_NOT_FOUND, "未找到该检测记录"
+                )
+            self.kit_store.save_detection_records(kit["id"], kept)
+        logger.info("删除检测记录 kit_id=%s record_id=%s", kit["id"], canonical)
+        return {"deleted": True, "record_id": canonical}
+
+    def delete_records(
+        self, kit_id: str, record_ids: list[str]
+    ) -> dict[str, Any]:
+        """批量删除；不存在的 id 不报错，放在 ``missing`` 里由前端提示。"""
+
+        kit = self.kit_store.require(kit_id)
+        targets = {
+            self._canonical_record_id(record_id) for record_id in record_ids
+        }
+        with self._lock:
+            records = self.kit_store.list_detection_records(kit["id"])
+            removed = {
+                str(record.get("id"))
+                for record in records
+                if record.get("id") in targets
+            }
+            if removed:
+                self.kit_store.save_detection_records(
+                    kit["id"],
+                    [
+                        record
+                        for record in records
+                        if record.get("id") not in removed
+                    ],
+                )
+        missing = sorted(targets - removed)
+        logger.info(
+            "批量删除检测记录 kit_id=%s deleted=%s missing=%s",
+            kit["id"],
+            len(removed),
+            len(missing),
+        )
+        return {"deleted": len(removed), "missing": missing}
+
     def _upsert(self, kit_id: str, record: dict[str, Any]) -> dict[str, Any]:
         """同一任务重复落记录时更新原记录，保持一次检测一条记录。"""
 

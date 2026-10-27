@@ -9,6 +9,9 @@ from backend.api.deps import ContainerDep, RequestIdDep
 from backend.api.responses import DETECTION_ERROR_RESPONSES
 from backend.schemas.common import ListResponse, ResponseMeta, SingleResponse
 from backend.schemas.job import (
+    BulkDeleteDetectionRecords,
+    BulkDeleteDetectionRecordsData,
+    DeleteDetectionRecordData,
     DetectionJobCreate,
     DetectionRecordDetail,
     DetectionRecordSummary,
@@ -119,4 +122,46 @@ def get_detection_record(
             report=detail["report"],
         ),
         request_id=request_id,
+    )
+
+
+@router.delete(
+    "/kits/{kit_id}/detection-records/{record_id}",
+    response_model=SingleResponse[DeleteDetectionRecordData],
+    responses=DETECTION_ERROR_RESPONSES,
+)
+def delete_detection_record(
+    kit_id: UUID,
+    record_id: UUID,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+) -> SingleResponse[DeleteDetectionRecordData]:
+    """删除一条检测记录；报告与图片仍归任务 run 目录管理。"""
+
+    result = container.detection_record_service.delete_record(
+        str(kit_id), str(record_id)
+    )
+    return SingleResponse[DeleteDetectionRecordData](
+        data=DeleteDetectionRecordData(**result), request_id=request_id
+    )
+
+
+@router.post(
+    "/kits/{kit_id}/detection-records/bulk-delete",
+    response_model=SingleResponse[BulkDeleteDetectionRecordsData],
+    responses=DETECTION_ERROR_RESPONSES,
+)
+def bulk_delete_detection_records(
+    kit_id: UUID,
+    payload: BulkDeleteDetectionRecords,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+) -> SingleResponse[BulkDeleteDetectionRecordsData]:
+    """批量删除检测记录；个别 id 不存在时返回在 missing 里，不整批失败。"""
+
+    result = container.detection_record_service.delete_records(
+        str(kit_id), [str(record_id) for record_id in payload.record_ids]
+    )
+    return SingleResponse[BulkDeleteDetectionRecordsData](
+        data=BulkDeleteDetectionRecordsData(**result), request_id=request_id
     )

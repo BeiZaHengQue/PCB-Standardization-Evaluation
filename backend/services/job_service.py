@@ -111,6 +111,7 @@ class JobService:
             thread_name_prefix="pcb-job",
         )
         self._reconcile_interrupted_jobs()
+        self.purge_expired_job_archives()
 
     def create_stitching_job(
         self, kit_id: str, capture_ids: list[str], set_as_standard: bool
@@ -700,6 +701,37 @@ class JobService:
                 }
             )
         return {"template": template, "image": image, "warnings": warnings}
+
+    def archive_kit_jobs(self, kit_id: str) -> int:
+        """套件删除后归档其任务记录；归档失败只记日志，不影响删除结果。"""
+
+        try:
+            archived = self.store.archive_kit(kit_id, archived_at=now_iso())
+        except Exception:
+            logger.exception("归档套件任务失败 kit_id=%s", kit_id)
+            return 0
+        if archived:
+            logger.info("归档套件任务 kit_id=%s count=%s", kit_id, archived)
+        self.purge_expired_job_archives()
+        return archived
+
+    def purge_expired_job_archives(self) -> int:
+        """清理超过保留期的任务归档；启动时和每次归档后各跑一次。"""
+
+        try:
+            removed = self.store.purge_expired_archives(
+                retention_days=self.settings.job_archive_retention_days
+            )
+        except Exception:
+            logger.exception("清理过期任务归档失败")
+            return 0
+        if removed:
+            logger.info(
+                "清理过期任务归档 %s 个套件（保留 %s 天）",
+                removed,
+                self.settings.job_archive_retention_days,
+            )
+        return removed
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)

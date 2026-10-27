@@ -26,13 +26,14 @@
 - 标准模板冻结：从板面准备结果生成带版本的模板，检测只消费已冻结模板
 - 异步检测任务：加载标准模板 → 处理待测板 → 对齐，输出对齐图、叠加图与 JSON 报告
 - 检测报告：记录来源、模板版本、各阶段质量、产物与逐框元件评估结论
-- 检测记录：一次检测一条记录（成功与业务失败都记），摘要走列表、完整报告走详情
+- 检测记录：一次检测一条记录（成功与业务失败都记），摘要走列表、完整报告走详情，
+  支持单条删除与批量删除，不设容量上限
 - 检测互斥：同一套件同一时间只允许一个检测任务，以 `detection.claim` 文件为准，多进程有效
 - 元件评估：按已确认标注逐一做归一化互相关比对，输出 `pass/shifted/changed/unknown`
   与分数，只给逐框结论、不计算总分
 - 自动标注：YOLO 权重检测元器件，产出 `candidate` 候选框；支持人工增删、移动、缩放与批量复核
 - 标注 CRUD 与按图片/状态/来源过滤
-- pytest 自动化测试（268 个用例，2026-10-27 全量通过）
+- pytest 自动化测试（271 个用例，2026-10-27 全量通过）
 
 **未实现**：BOM 解析、元件类型识别、`archived` 入口。
 面向前端的完整接口说明见
@@ -188,6 +189,8 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | GET | `/api/v1/detection-jobs/{job_id}/report` |
 | GET | `/api/v1/kits/{kit_id}/detection-records` |
 | GET | `/api/v1/kits/{kit_id}/detection-records/{record_id}` |
+| DELETE | `/api/v1/kits/{kit_id}/detection-records/{record_id}` |
+| POST | `/api/v1/kits/{kit_id}/detection-records/bulk-delete` |
 | POST | `/api/v1/kits/{kit_id}/annotations/auto` |
 | GET | `/api/v1/kits/{kit_id}/annotations` |
 | POST | `/api/v1/kits/{kit_id}/annotations` |
@@ -413,6 +416,13 @@ GET /api/v1/kits/{kit_id}/detection-records/{record_id}
   成功与业务失败都记，取消/中断不记，同一任务重复落盘按 `job_id` 更新。
 - 列表只返回摘要（来源、模板、评估计数、告警数、`review_required`、错误）；
   详情额外返回当时的完整报告快照，失败记录 `report=null`。
+- 删除：`DELETE .../detection-records/{record_id}` 删一条，不存在返回 404；
+  `POST .../detection-records/bulk-delete` 传 `{"record_ids": [...]}`，个别 id
+  不存在放 `missing` 里不整批失败。只删记录条目，任务报告与图片不受影响。
+- 记录没有容量上限，由用户自行删除；删除不受发布锁定影响。
+- 删除套件时，其任务 JSON 先移到 `data/jobs_archive/{kit_id}/`（`meta.json` 记归档
+  时间），超过 `PCB_JOB_ARCHIVE_RETENTION_DAYS`（默认 7 天）在下次启动或下次归档时
+  清理；归档目录没有对外接口，仅供排查。检测记录随套件目录一起删除，不归档。
 
 ### 检测报告
 
@@ -540,6 +550,10 @@ data/
 │               └── {序号}_{采集短ID}.jpg  # 每帧独立保存，JPEG 质量 95
 ├── jobs/
 │   └── {job_id}.json                 # 异步任务状态、进度、结果或失败原因
+├── jobs_archive/
+│   └── {kit_id}/
+│       ├── {job_id}.json             # 删套件后移入的任务记录，到期自动清理
+│       └── meta.json                 # 归档时间与任务数
 ├── inbox/
 │   ├── index.json                    # 未分配图元数据（含 uploaded_at、intended_role）
 │   ├── images/                       # 手机上传原图（HEIC 已转 JPEG）

@@ -905,6 +905,77 @@ def test_failed_detection_writes_record_without_report(
     assert not detection_claim_path(client, kit["id"]).exists()
 
 
+def test_delete_detection_records_single_and_bulk(
+    detection_client: TestClient,
+) -> None:
+    """记录可单删或批量删；删记录不动任务与报告。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    moving = upload_scene(
+        client,
+        kit["id"],
+        make_board_scene(angle=9.0, offset=(90, -40))[0],
+        "moving.png",
+    )
+    upload_scene(client, kit["id"], make_board_scene(offset=(-188, 0))[0], "standard.png")
+
+    jobs = [
+        wait_for_detection_job(
+            client,
+            submit_detection_job(client, kit["id"], moving["image"]["id"])["job_id"],
+        )
+        for _ in range(3)
+    ]
+    records = list_detection_records(client, kit["id"])["data"]
+    assert len(records) == 3
+
+    deleted = client.delete(
+        f"/api/v1/kits/{kit['id']}/detection-records/{records[0]['id']}"
+    )
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["data"] == {
+        "deleted": True,
+        "record_id": records[0]["id"],
+    }
+    assert list_detection_records(client, kit["id"])["meta"]["total"] == 2
+    # 记录删了，任务报告仍按任务 id 可读。
+    job_id = next(job["id"] for job in jobs if job["id"] == records[0]["job_id"])
+    assert (
+        client.get(f"/api/v1/detection-jobs/{job_id}/report").status_code == 200
+    )
+
+    again = client.delete(
+        f"/api/v1/kits/{kit['id']}/detection-records/{records[0]['id']}"
+    )
+    assert again.status_code == 404
+    assert again.json()["error"]["code"] == "detection_record_not_found"
+
+    unknown = str(uuid4())
+    remaining = [record["id"] for record in records[1:]]
+    bulk = client.post(
+        f"/api/v1/kits/{kit['id']}/detection-records/bulk-delete",
+        json={"record_ids": [*remaining, unknown]},
+    )
+    assert bulk.status_code == 200, bulk.text
+    assert bulk.json()["data"] == {"deleted": 2, "missing": [unknown]}
+    assert list_detection_records(client, kit["id"])["meta"]["total"] == 0
+
+    empty = client.post(
+        f"/api/v1/kits/{kit['id']}/detection-records/bulk-delete",
+        json={"record_ids": []},
+    )
+    assert empty.status_code == 422
+    assert empty.json()["error"]["code"] == "validation_error"
+
+    malformed = client.post(
+        f"/api/v1/kits/{kit['id']}/detection-records/bulk-delete",
+        json={"record_ids": ["not-a-uuid"]},
+    )
+    assert malformed.status_code == 422
+    assert malformed.json()["error"]["code"] == "validation_error"
+
+
 def test_detection_records_are_validated(detection_client: TestClient) -> None:
     client = detection_client
     kit = create_kit(client)

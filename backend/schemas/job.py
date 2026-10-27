@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -254,6 +255,23 @@ class DetectionRecordSummary(BaseModel):
 class DetectionRecordDetail(BaseModel):
     record: DetectionRecordSummary
     report: dict[str, Any] | None = None
+
+
+class DeleteDetectionRecordData(BaseModel):
+    deleted: bool = True
+    record_id: str
+
+
+class BulkDeleteDetectionRecords(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    record_ids: list[UUID] = Field(min_length=1)
+
+
+class BulkDeleteDetectionRecordsData(BaseModel):
+    deleted: int
+    # 记录不存在或已被删掉的 id；批量删除不因个别缺失整批失败。
+    missing: list[str] = Field(default_factory=list)
 
 
 class FromStitchRequest(BaseModel):

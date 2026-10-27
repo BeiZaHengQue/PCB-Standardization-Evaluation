@@ -6,7 +6,11 @@ from uuid import UUID
 from fastapi import APIRouter, Query
 
 from backend.api.deps import ContainerDep, RequestIdDep
-from backend.api.responses import KIT_DELETE_ERROR_RESPONSES, KIT_ERROR_RESPONSES
+from backend.api.responses import (
+    KIT_DELETE_ERROR_RESPONSES,
+    KIT_ERROR_RESPONSES,
+    KIT_PUBLISH_ERROR_RESPONSES,
+)
 from backend.schemas.common import ListResponse, ResponseMeta, SingleResponse
 from backend.schemas.kit import (
     DeleteKitData,
@@ -91,6 +95,40 @@ def patch_kit(
     request_id: RequestIdDep,
 ) -> SingleResponse[KitDetail]:
     kit = container.kit_service.patch(str(kit_id), payload)
+    return SingleResponse[KitDetail](
+        data=KitDetail(**container.kit_service.detail_view(kit)),
+        request_id=request_id,
+    )
+
+
+@router.post(
+    "/{kit_id}/publish",
+    response_model=SingleResponse[KitDetail],
+    responses=KIT_PUBLISH_ERROR_RESPONSES,
+)
+def publish_kit(
+    kit_id: UUID,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+) -> SingleResponse[KitDetail]:
+    kit = container.kit_service.publish(str(kit_id))
+    return SingleResponse[KitDetail](
+        data=KitDetail(**container.kit_service.detail_view(kit)),
+        request_id=request_id,
+    )
+
+
+@router.post(
+    "/{kit_id}/unpublish",
+    response_model=SingleResponse[KitDetail],
+    responses=KIT_PUBLISH_ERROR_RESPONSES,
+)
+def unpublish_kit(
+    kit_id: UUID,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+) -> SingleResponse[KitDetail]:
+    kit = container.kit_service.unpublish(str(kit_id))
     return SingleResponse[KitDetail](
         data=KitDetail(**container.kit_service.detail_view(kit)),
         request_id=request_id,

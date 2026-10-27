@@ -6,6 +6,7 @@ from collections import Counter
 from typing import Any
 from uuid import uuid4
 
+from backend.core.errors import KIT_NOT_PUBLISHABLE, KIT_PUBLISHED_LOCKED, AppError
 from backend.schemas.common import Issue
 from backend.schemas.kit import KitCreate, KitPatch
 from backend.storage.file_registry import FileRegistry
@@ -86,8 +87,57 @@ class KitService:
         logger.info("修改套件 kit_id=%s fields=%s", kit["id"], sorted(fields_set))
         return kit
 
+    def assert_editable(self, kit: dict[str, Any], *, action: str) -> None:
+        """已发布套件必须先下线才能改动标准图、图片或删除自身。"""
+
+        if kit.get("status") == "ready":
+            raise AppError(
+                409,
+                KIT_PUBLISHED_LOCKED,
+                f"套件已发布，请先下线再{action}",
+                details={"status": "ready"},
+            )
+
+    def publish(self, kit_id: str) -> dict[str, Any]:
+        """把通过发布检查的套件置为 ready；重复发布幂等。"""
+
+        kit = self.store.require(kit_id)
+        if kit.get("status") == "ready":
+            return kit
+
+        annotations = self.store.list_annotations(kit["id"])
+        check = self.publish_check(kit, annotations)
+        if not check["publishable"]:
+            raise AppError(
+                409,
+                KIT_NOT_PUBLISHABLE,
+                "套件未通过发布检查",
+                details={
+                    "blocking_issues": check["blocking_issues"],
+                    "warnings": check["warnings"],
+                },
+            )
+
+        kit["status"] = "ready"
+        kit["updated_at"] = now_iso()
+        self.store.save(kit)
+        logger.info("发布套件 kit_id=%s", kit["id"])
+        return kit
+
+    def unpublish(self, kit_id: str) -> dict[str, Any]:
+        """下线回 annotating，保留标准图、模板和标注；重复下线幂等。"""
+
+        kit = self.store.require(kit_id)
+        if kit.get("status") == "ready":
+            kit["status"] = "annotating"
+            kit["updated_at"] = now_iso()
+            self.store.save(kit)
+            logger.info("下线套件 kit_id=%s", kit["id"])
+        return kit
+
     def delete(self, kit_id: str) -> dict[str, Any]:
         kit = self.store.require(kit_id)
+        self.assert_editable(kit, action="删除套件")
         canonical = kit["id"]
         self.store.delete(canonical)
         self.registry.remove_by_kit(canonical)

@@ -30,9 +30,10 @@
   与分数，只给逐框结论、不计算总分
 - 自动标注：YOLO 权重检测元器件，产出 `candidate` 候选框；支持人工增删、移动、缩放与批量复核
 - 标注 CRUD 与按图片/状态/来源过滤
-- pytest 自动化测试（248 个用例，2026-10-27 全量通过）
+- pytest 自动化测试（257 个用例，2026-10-27 全量通过）
 
-**未实现**：BOM 解析、发布接口、元件类型识别。面向前端的完整接口说明见
+**未实现**：BOM 解析、元件类型识别、`archived` 入口、运行中任务中断。
+面向前端的完整接口说明见
 `docs/前端接口文档.md`（含未实现清单）。
 
 **分工（2026-10-27 起）**：正式 Vue 前端与检测模型训练由两位同事负责；本仓库后端
@@ -151,9 +152,12 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | GET | `/api/v1/kits/{kit_id}` |
 | PATCH | `/api/v1/kits/{kit_id}` |
 | DELETE | `/api/v1/kits/{kit_id}` |
+| POST | `/api/v1/kits/{kit_id}/publish` |
+| POST | `/api/v1/kits/{kit_id}/unpublish` |
 | POST | `/api/v1/kits/{kit_id}/standard-image` |
 | POST | `/api/v1/kits/{kit_id}/images` |
 | GET | `/api/v1/kits/{kit_id}/images` |
+| DELETE | `/api/v1/kits/{kit_id}/images/{image_id}` |
 | GET | `/api/v1/files/{file_id}` |
 | POST | `/api/v1/inbox/images` |
 | GET | `/api/v1/inbox/images` |
@@ -358,6 +362,7 @@ POST /api/v1/kits/{kit_id}/standard-template
 
 - 从板面处理结果生成带版本的 `standard_template`，并让标准图指向模板来源图。
 - 冻结后套件状态变为 `annotating`；再次冻结同一套件版本号递增。
+- 已发布（`ready`）的套件需先 `POST /kits/{kit_id}/unpublish` 才能冻结/更换模板。
 - 重新上传/更换标准图会清空旧模板，避免检测继续使用失效坐标基准。
 - 返回 `template`、`image` 和告警。来源图片已不在套件列表时返回 `standard_source_image_missing` 告警。
 

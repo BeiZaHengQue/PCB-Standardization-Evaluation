@@ -9,7 +9,12 @@ from PIL import Image
 
 from backend.config.settings import Settings
 from backend.main import create_app
-from backend.tests.helpers import create_kit, make_image
+from backend.tests.helpers import (
+    add_confirmed_annotation,
+    create_kit,
+    make_image,
+    upload_standard_image,
+)
 
 
 def upload_inbox(
@@ -277,3 +282,23 @@ def test_expired_images_are_purged_on_list(
     assert listed["meta"]["total"] == 0
     assert client.get(image["relative_url"]).status_code == 404
     assert list((settings.data_dir / "inbox" / "thumbnails").iterdir()) == []
+
+
+def test_assign_standard_rejected_for_published_kit(client: TestClient) -> None:
+    kit = create_kit(client)
+    standard = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    add_confirmed_annotation(client, kit["id"], standard["id"])
+    assert client.post(f"/api/v1/kits/{kit['id']}/publish").status_code == 200
+
+    inbox_image = upload_ok(client, role="standard")
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/inbox-images",
+        json={"image_ids": [inbox_image["file_id"]], "role": "standard"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "kit_published_locked"
+    # 分配被拒时未分配池里的图保持原样。
+    assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 1

@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 from backend.config.settings import Settings
 from backend.core.errors import (
     DETECTION_FAILED,
+    DETECTION_JOB_RUNNING,
     FILE_NOT_FOUND,
     IMAGE_QUALITY_REJECTED,
     INFERENCE_FAILED,
@@ -288,6 +289,20 @@ class JobService:
                     "deduplicated": True,
                 }
 
+            # 同一套件同一时间只允许一个检测任务，避免两张板争用同一模板缓存。
+            if job_type == "detection":
+                running = self._find_active_job_of_type(job_type, kit_id)
+                if running is not None:
+                    raise AppError(
+                        409,
+                        DETECTION_JOB_RUNNING,
+                        "该套件已有排队或运行中的检测任务，请等待完成",
+                        details={
+                            "job_id": running.get("id"),
+                            "status": running.get("status"),
+                        },
+                    )
+
             job_id = str(uuid4())
             timestamp = now_iso()
             run = RunWorkspace.create(
@@ -332,6 +347,18 @@ class JobService:
             if job.get("type") != job_type or job.get("kit_id") != kit_id:
                 continue
             if _payload_fingerprint(job.get("payload") or {}) == target:
+                return job
+        return None
+
+    def _find_active_job_of_type(
+        self, job_type: str, kit_id: str
+    ) -> dict[str, Any] | None:
+        """同套件、同类型仍活跃的任务，不看输入参数；用于检测任务互斥。"""
+
+        for job in self.store.list_jobs():
+            if job.get("status") not in _ACTIVE_STATUSES:
+                continue
+            if job.get("type") == job_type and job.get("kit_id") == kit_id:
                 return job
         return None
 
@@ -501,6 +528,8 @@ class JobService:
         self, kit_id: str, image_id: str, *, auto_annotate: bool
     ) -> dict[str, Any]:
         kit = self.kit_service.get(kit_id)
+        self.kit_service.assert_editable(kit, action="更换标准图")
+        self.assert_kit_idle(kit["id"])
         try:
             canonical_image = str(UUID(image_id))
         except (ValueError, TypeError) as exc:
@@ -554,8 +583,10 @@ class JobService:
     def freeze_standard_template(
         self, kit_id: str, preparation_id: str
     ) -> dict[str, Any]:
-        template = self.template_service.freeze(kit_id, preparation_id)
         kit = self.kit_service.get(kit_id)
+        self.kit_service.assert_editable(kit, action="冻结标准模板")
+        self.assert_kit_idle(kit["id"])
+        template = self.template_service.freeze(kit_id, preparation_id)
         source_image_id = template.get("source_image_id")
         image = (
             self.image_service.get_image_asset(kit["id"], str(source_image_id))

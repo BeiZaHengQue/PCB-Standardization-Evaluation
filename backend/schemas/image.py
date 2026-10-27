@@ -43,3 +43,12 @@ class StandardImageUploadData(BaseModel):
 
 class DetectionImageUploadData(BaseModel):
     image: ImageAsset
+
+
+class DeleteImageData(BaseModel):
+    deleted: bool
+    kit_id: str
+    image_id: str
+    was_standard: bool
+    removed_annotations: int
+    removed_preparations: int

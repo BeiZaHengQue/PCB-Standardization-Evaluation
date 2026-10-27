@@ -281,10 +281,12 @@ def test_different_input_kit_or_type_is_not_deduplicated(
             runner=lambda job_id: None,
         )
 
-    base = create("detection", kit["id"], "image-a")
-    different_image = create("detection", kit["id"], "image-b")
-    different_kit = create("detection", other["id"], "image-a")
-    different_type = create("processing", kit["id"], "image-a")
+    # 用 processing 作基准：detection 有同套件互斥限制（见 test_detection_jobs），
+    # 会掩盖“不同输入各自建任务”这条去重维度。
+    base = create("processing", kit["id"], "image-a")
+    different_image = create("processing", kit["id"], "image-b")
+    different_kit = create("processing", other["id"], "image-a")
+    different_type = create("detection", kit["id"], "image-a")
 
     job_ids = {
         base["job_id"],

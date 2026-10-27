@@ -150,6 +150,11 @@ class KitStore:
         records.append(record)
         self._preparations_file(kit_id).write(records)
 
+    def save_preparations(
+        self, kit_id: str, preparations: list[dict[str, Any]]
+    ) -> None:
+        self._preparations_file(kit_id).write(preparations)
+
     def write_image_bytes(
         self, kit_id: str, filename: str, data: bytes, *, subdir: str = "images"
     ) -> Path:

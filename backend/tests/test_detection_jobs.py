@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Iterator
 from uuid import uuid4
@@ -638,3 +639,44 @@ def test_detection_report_skips_annotations_outside_template_frame(
     assert evaluation["reason"] == "annotations_not_in_template_coordinates"
     assert evaluation["skipped"] == 1
     assert evaluation["items"] == []
+
+
+def test_only_one_active_detection_job_per_kit(
+    detection_client: TestClient, monkeypatch
+) -> None:
+    client = detection_client
+    kit = create_kit(client)
+    upload_standard_image(client, kit["id"], auto_annotate=False)
+    first_image = upload_detection_image(client, kit["id"])["image"]
+    second_image = upload_detection_image(client, kit["id"])["image"]
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocked_run(job_id: str) -> None:
+        # 把任务挂在 running 之前，模拟一个长耗时检测；任务状态留在 queued。
+        started.set()
+        release.wait(timeout=10)
+
+    container = client.app.state.container
+    monkeypatch.setattr(container.job_service, "_run_detection", blocked_run)
+    try:
+        first = submit_detection_job(client, kit["id"], first_image["id"])
+        assert started.wait(timeout=5), "检测任务没有进入执行"
+
+        # 同输入的重复提交仍是幂等复用，不算第二个任务。
+        duplicate = submit_detection_job(client, kit["id"], first_image["id"])
+        assert duplicate["job_id"] == first["job_id"]
+        assert duplicate["deduplicated"] is True
+
+        # 不同输入的第二个检测任务被互斥拒绝。
+        conflict = client.post(
+            f"/api/v1/kits/{kit['id']}/detection-jobs",
+            json={"image_id": second_image["id"]},
+        )
+        assert conflict.status_code == 409, conflict.text
+        error = conflict.json()["error"]
+        assert error["code"] == "detection_job_running"
+        assert error["details"]["job_id"] == first["job_id"]
+    finally:
+        release.set()

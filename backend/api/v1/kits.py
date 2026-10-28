@@ -150,6 +150,8 @@ def delete_kit(
     result = container.kit_service.delete(str(kit_id))
     # 套件目录已删，其任务文件一并删除，之后用 job_id 查询返回 404。
     container.job_service.delete_kit_jobs(result["kit_id"])
+    # 回收站里属于该套件的条目也一并物理删除：套件已不存在，留着只会不可达。
+    container.trash_store.clear_kit(result["kit_id"])
     return SingleResponse[DeleteKitData](
         data=DeleteKitData(**result), request_id=request_id
     )

@@ -369,3 +369,22 @@ def test_deleted_kit_only_removes_its_own_jobs(client: TestClient) -> None:
 
     assert client.get(f"/api/v1/jobs/{doomed['id']}").status_code == 404
     assert client.get(f"/api/v1/jobs/{kept['id']}").status_code == 200
+
+
+def test_deleted_kit_clears_its_trash(client: TestClient) -> None:
+    """套件删除后它的回收站条目一并物理删除，别的套件不受影响。"""
+
+    settings = client.app.state.settings
+    kit = create_kit(client)
+    other = create_kit(client)
+    doomed = settings.trash_dir / kit["id"] / str(uuid4())
+    kept = settings.trash_dir / other["id"] / str(uuid4())
+    for entry in (doomed, kept):
+        entry.mkdir(parents=True)
+        (entry / "record.json").write_text("{}", encoding="utf-8")
+        (entry / "meta.json").write_text("{}", encoding="utf-8")
+
+    assert client.delete(f"/api/v1/kits/{kit['id']}").status_code == 200
+
+    assert not doomed.exists()
+    assert (kept / "record.json").is_file()

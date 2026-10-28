@@ -86,6 +86,8 @@ data/kits/{kit_id}/kit.json          套件主记录
 data/kits/{kit_id}/images.json       图片资产列表（按上传顺序）
 data/kits/{kit_id}/annotations.json  后续标注切片使用
 data/kits/{kit_id}/preparations.json 板面处理记录（矫正图、板面几何、质量）
+data/kits/{kit_id}/detection_records.json 检测记录摘要（一次检测一条）
+data/kits/{kit_id}/detection.claim   检测互斥标记（O_CREAT|O_EXCL，崩溃残留自愈）
 data/kits/{kit_id}/standard/uploads/ 上传的标准原图（upload_{时间}_{短ID}.png|jpg）
 data/kits/{kit_id}/detection/uploads/ 上传的待测原图（不改写标准图引用）
 data/kits/{kit_id}/standard/runs/{时间}_{任务短ID}/   标准侧任务产物
@@ -102,6 +104,10 @@ data/file_registry.json              file_id → 相对路径/类型/套件
 data/camera/sessions/{时间}_{会话短ID}/session.json  会话状态与帧元数据
 data/camera/sessions/{时间}_{会话短ID}/frames/{序号}_{采集短ID}.jpg 相机原始帧（逐帧独立保存）
 data/jobs/{job_id}.json              任务状态、进度、结果/错误
+data/trash/{kit_id}/{record_id}/     检测记录回收站：记录、任务、被摘除的登记与 run 产物
+data/inbox/index.json                未分配池索引（uploaded_at、intended_role）
+data/inbox/images/                   手机上传原图（HEIC 已转 JPEG）
+data/inbox/thumbnails/               列表用长边 480 缩略图
 ```
 
 - 每次任务产出一个独立目录：`{标准|待测}/runs/{时间}_{任务短ID}/`，时间前缀保证按时间排序，
@@ -114,6 +120,9 @@ data/jobs/{job_id}.json              任务状态、进度、结果/错误
 - JSON 写入使用同目录临时文件 + `os.replace`，避免读到半截文件。
 - 写入失败不静默返回空数据：损坏 JSON 会抛 `StorageError`，最终表现为 500 并记录日志。
 - 图片上传失败时回滚：登记表、`images.json`、物理文件按顺序清理。
+- 套件删图是「退回未分配池」：原图移回 `data/inbox/images/`，重建缩略图与索引，
+  `uploaded_at` 重置为退回时刻，`file_id` 不变；套件侧标注、处理记录与派生矫正图
+  一并清掉。真删只发生在未分配池删图，且图片 7 天后由惰性清理。
 
 ## 套件状态
 
@@ -121,7 +130,9 @@ data/jobs/{job_id}.json              任务状态、进度、结果/错误
 - 上传/更换标准图：`draft` 或 `ready` → `annotating`，并清空 `standard_template`
 - 冻结标准模板：`draft` 或 `ready` → `annotating`；模板版本递增
 - `ready` 套件更换标准图/模板后必须重新发布，不能继续冒充已验证模板
-- 发布接口尚未实现；当前没有路径把状态设为 `ready` 或 `archived`
+- 发布/下线接口已实现（2026-10-27）：`publish` 先跑 `publish_check`，
+  未通过返回 `409 kit_not_publishable`；`unpublish` 回到 `annotating`。
+  `archived` 仍只是状态位，没有接口会写入。
 
 `publish_check` 是详情响应中的只读计算结果，当前规则：
 
@@ -205,14 +216,17 @@ data/jobs/{job_id}.json              任务状态、进度、结果/错误
 - 执行时重新解析每个采集帧；若帧在任务排队后被删除，任务以 `stitching_failed`、`details.reason=capture_missing` 失败。
 - 任务状态：`queued` → `running` → `succeeded` / `failed` / `cancelled`；`stage` 依次为 `queued`、`loading`、`matching`、`saving`、`completed`/`failed`/`cancelled`。
 - 进度和阶段在任务线程内写回 JSON；同一任务的更新由服务级锁串行化，读取方轮询接口看到的是最近一次持久化状态。
-- 取消只支持排队中的任务：`ThreadPoolExecutor` 无法从队列摘除已提交任务，`cancel` 只把状态改为 `cancelled`，任务被工作线程取出时由 `_begin_run` 在同一把锁内复核状态并直接跳过，避免取消与开跑交错时覆盖状态。运行中任务返回 `409 job_not_cancellable`。
-- 删除套件前检查该套件是否有 `queued`/`running` 任务，有则返回 `409 kit_has_running_jobs`，防止任务在套件目录被删后继续写盘。
+- 取消：排队任务直接删除；运行中任务在阶段检查点收尾删除（`detect_prepared`
+  内部不可打断，延迟取决于当前阶段）。运行中任务的检查点删除与检测互斥共用
+  `detection.claim` 的释放逻辑。
+- 删除套件前检查该套件是否有 `queued`/`running` 任务，有则返回 `409 kit_has_running_jobs`，防止任务在套件目录被删后继续写盘。检查通过后任务 JSON 直接物理删除（不归档），套件目录、图片、标注、检测记录与 run 产物一并删除。
 - 成功：写拼接 JPEG（质量 95）到本次任务的 `standard/runs/{运行目录}/stitched/`、登记文件、追加 `images.json`（`kind=standard_stitched`），可选切换标准图；诊断图单独登记，不进入 `images.json`。
 - 每个任务目录同时写 `run.json`（输入、状态、结果摘要），任务结束或失败时更新；不进入文件登记表。
 - `set_as_standard=true` 时，若拼接成功但切换标准图失败，任务仍记为 `succeeded` 并在 `quality.warnings` 附加 `set_standard_failed`，避免丢失已生成的拼接图。
 - 失败：`error` 写入稳定错误码、中文消息、`details.reason`、完整质量指标和诊断图 URL；不生成拼接图资产。
 - `from-stitch` 会核对“该图片属于本套件且来自成功拼接任务”，通过后才切换标准图；任意其他图片返回 `422 image_quality_rejected`。
-- 启动时扫描任务目录，把遗留 `queued`/`running` 任务改为 `failed`，错误码 `job_interrupted`，不尝试恢复半成品。
+- 启动时扫描任务目录：拼接/处理任务的遗留 `queued`/`running` 改为 `failed`，
+  错误码 `job_interrupted`；检测任务按规则直接删除任务与产物，不留记录。
 - 进程退出时 `shutdown(wait=False, cancel_futures=True)`；被取消的排队任务在下次启动时按中断处理。
 
 ## 板面处理流水线
@@ -253,6 +267,22 @@ data/jobs/{job_id}.json              任务状态、进度、结果/错误
 - 模板逐框比对是 MVP 备用引擎（`engine=template_compare`），不做元件识别，
   阈值只经合成场景验证；标注不在模板坐标系时只计数跳过。
 
+## 检测记录与回收站
+
+- 每完成一次检测写一条记录到 `detection_records.json`：成功与业务失败都写，
+  取消与未知中断不写（后两者任务和产物已被删除）；按 `job_id` upsert。
+- 记录只存摘要（来源、模板、评估计数、告警数、`review_required`、错误），
+  详情按 `report_file_id` 回读 run 目录里的报告快照，列表接口不被大 JSON 撑大。
+- 删除记录进回收站：`TrashStore` 把 run 目录整体移入
+  `data/trash/{kit_id}/{record_id}/run/`，同时暂存记录原文、任务 JSON、
+  被摘除的 `file_registry` 登记项和关联的 `preparations.json` 记录；
+  `file_id` 保持不变，还原时按反向顺序写回。
+- 还原先移回 run 目录，再写回登记、任务、处理记录与记录条目；目标已存在时
+  直接失败，避免写脏。条目损坏或记录已存在时返回 `trash_record_not_found`。
+- 过期清理（`PCB_TRASH_RETENTION_DAYS`，默认 7 天）在启动时与每次删除/还原后
+  各跑一次；`list`、`restore`、彻底删、清空都按套件隔离。
+- 套件删除不走回收站：套件目录与任务 JSON 直接物理删除。
+
 ## 旧代码边界
 
 - `backend/ui/`、`main_teacher.py`、`main_student.py`、`core/` 下的旧业务模块保留原位作为参考。
@@ -275,8 +305,8 @@ data/jobs/{job_id}.json              任务状态、进度、结果/错误
   （分类阈值 + 板外黑边过滤），但缺少真实缺陷样本，漏检率尚未验证。
 - 标注必须绑定标准模板 ID/版本；模板变更后的标注失效提示尚未实现。
 - BOM 解析与逐位号展开（已确认方向：`R1-R6` 展开为 6 条 Item）。
-- 发布接口（`publish_check` 规则已实现，发布动作未实现）。
-- 任务优先级与并发数配置；取消仅支持排队任务（`ThreadPoolExecutor` 无法中断执行中的任务）。
+- 任务优先级与并发数配置；运行中取消只在阶段检查点生效，`detect_prepared`
+  内部无法打断，真实生效延迟待真实相机实测（约定 2026-10-30）。
 - 相机参数锁定（曝光/白平衡/对焦）与设备友好名称。
 - 元件类型识别与计分规则；逐框评估（`RegionEvaluator`）已实现，但没有总分。
 - 正式 Vue 工程（`frontend/src`）尚未接入接口并由后端托管；当前只有

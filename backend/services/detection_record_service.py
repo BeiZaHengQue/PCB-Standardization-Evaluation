@@ -6,16 +6,23 @@ import threading
 from typing import Any
 from uuid import UUID, uuid4
 
+from backend.config.settings import Settings
 from backend.core.errors import (
     DETECTION_RECORD_NOT_FOUND,
     VALIDATION_ERROR,
     AppError,
+    StorageError,
 )
 from backend.services.image_service import ImageService
+from backend.storage.file_registry import FileRegistry
+from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
+from backend.storage.trash_store import TrashStore
 from backend.utils.time import now_iso
 
 logger = logging.getLogger(__name__)
+
+TRASH_RECORD_NOT_FOUND = "trash_record_not_found"
 
 
 class DetectionRecordService:
@@ -23,12 +30,25 @@ class DetectionRecordService:
 
     ``detection_records.json`` 只存摘要（评估计数、报告链接、错误），完整
     报告仍留在 run 目录，由 ``report_file_id`` 回读，避免列表接口被大 JSON
-    撑大。记录独立于任务记录：任务被删除时，已产出的检测记录仍然保留。
+    撑大。删除记录时连同任务与产物移入回收站，保留期内可还原。
     """
 
-    def __init__(self, kit_store: KitStore, image_service: ImageService) -> None:
+    def __init__(
+        self,
+        kit_store: KitStore,
+        image_service: ImageService,
+        *,
+        job_store: JobStore,
+        trash_store: TrashStore,
+        registry: FileRegistry,
+        settings: Settings,
+    ) -> None:
         self.kit_store = kit_store
         self.image_service = image_service
+        self.job_store = job_store
+        self.trash_store = trash_store
+        self.registry = registry
+        self.settings = settings
         # 同一套件的检测任务互斥，但记录写入可能落在互斥释放之后；
         # 读改写用进程内锁串行化，避免并发覆盖整个 JSON。
         self._lock = threading.RLock()
@@ -130,58 +150,223 @@ class DetectionRecordService:
         return {"record": record, "report": self._load_report(record)}
 
     def delete_record(self, kit_id: str, record_id: str) -> dict[str, Any]:
-        """删除一条记录；只删记录条目，报告与图片仍归任务 run 目录管理。"""
+        """删除一条记录：连同任务 JSON 与 run 产物移入回收站，保留期内可还原。"""
 
         kit = self.kit_store.require(kit_id)
         canonical = self._canonical_record_id(record_id)
         with self._lock:
             records = self.kit_store.list_detection_records(kit["id"])
-            kept = [
-                record
-                for record in records
-                if record.get("id") != canonical
-            ]
-            if len(kept) == len(records):
+            record = next(
+                (item for item in records if item.get("id") == canonical), None
+            )
+            if record is None:
                 raise AppError(
                     404, DETECTION_RECORD_NOT_FOUND, "未找到该检测记录"
                 )
-            self.kit_store.save_detection_records(kit["id"], kept)
-        logger.info("删除检测记录 kit_id=%s record_id=%s", kit["id"], canonical)
-        return {"deleted": True, "record_id": canonical}
+            self._trash_record(kit["id"], record)
+            self.kit_store.save_detection_records(
+                kit["id"],
+                [item for item in records if item.get("id") != canonical],
+            )
+        self.purge_expired_trash()
+        logger.info(
+            "检测记录移入回收站 kit_id=%s record_id=%s", kit["id"], canonical
+        )
+        return {"deleted": True, "record_id": canonical, "trashed": True}
 
     def delete_records(
-        self, kit_id: str, record_ids: list[str]
+        self,
+        kit_id: str,
+        record_ids: list[str],
+        *,
+        delete_all: bool = False,
     ) -> dict[str, Any]:
         """批量删除；不存在的 id 不报错，放在 ``missing`` 里由前端提示。"""
 
         kit = self.kit_store.require(kit_id)
-        targets = {
-            self._canonical_record_id(record_id) for record_id in record_ids
-        }
         with self._lock:
             records = self.kit_store.list_detection_records(kit["id"])
-            removed = {
-                str(record.get("id"))
-                for record in records
-                if record.get("id") in targets
-            }
-            if removed:
-                self.kit_store.save_detection_records(
-                    kit["id"],
-                    [
-                        record
-                        for record in records
-                        if record.get("id") not in removed
-                    ],
-                )
-        missing = sorted(targets - removed)
+            if delete_all:
+                targets = {str(item.get("id")) for item in records}
+            else:
+                targets = {
+                    self._canonical_record_id(record_id)
+                    for record_id in record_ids
+                }
+            removed = [
+                item for item in records if item.get("id") in targets
+            ]
+            for record in removed:
+                self._trash_record(kit["id"], record)
+            kept = [
+                item for item in records if item.get("id") not in targets
+            ]
+            if len(kept) != len(records):
+                self.kit_store.save_detection_records(kit["id"], kept)
+        missing = sorted(
+            targets - {str(item.get("id")) for item in removed}
+        )
+        self.purge_expired_trash()
         logger.info(
             "批量删除检测记录 kit_id=%s deleted=%s missing=%s",
             kit["id"],
             len(removed),
             len(missing),
         )
-        return {"deleted": len(removed), "missing": missing}
+        return {
+            "deleted": len(removed),
+            "missing": missing,
+            "trashed": len(removed),
+        }
+
+    # ---------------- 回收站 ----------------
+
+    def list_trash(
+        self, kit_id: str, *, limit: int, offset: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        """回收站列表：条目元数据按删除时间倒序，含原记录摘要。"""
+
+        kit = self.kit_store.require(kit_id)
+        entries = self.trash_store.list_entries(kit["id"])
+        return entries[offset : offset + limit], len(entries)
+
+    def restore_record(self, kit_id: str, record_id: str) -> dict[str, Any]:
+        """把回收站条目还原：run 目录、任务 JSON、文件登记、处理记录与记录条目。"""
+
+        kit = self.kit_store.require(kit_id)
+        canonical = self._canonical_record_id(record_id)
+        if not self.trash_store.has_entry(kit["id"], canonical):
+            raise AppError(
+                404, TRASH_RECORD_NOT_FOUND, "回收站中没有该记录"
+            )
+        entry = self.trash_store.read_entry(kit["id"], canonical)
+        record = entry["record"]
+        run_dir = entry["meta"].get("run_dir")
+        with self._lock:
+            records = self.kit_store.list_detection_records(kit["id"])
+            if any(item.get("id") == canonical for item in records):
+                raise AppError(
+                    409,
+                    TRASH_RECORD_NOT_FOUND,
+                    "该记录已存在，无需还原",
+                )
+            # 先移 run 目录：目标冲突会在这里失败，避免后续登记写脏。
+            self.trash_store.restore_run(kit["id"], canonical, run_dir)
+            for item in entry["files"]:
+                self.registry.register(item)
+            if entry["job"] is not None:
+                self.job_store.restore(entry["job"])
+            preparations = self.kit_store.list_preparations(kit["id"])
+            known = {
+                str(item.get("rectified_image_id"))
+                for item in preparations
+            }
+            merged = preparations + [
+                item
+                for item in entry["preparations"]
+                if str(item.get("rectified_image_id")) not in known
+            ]
+            if len(merged) != len(preparations):
+                self.kit_store.save_preparations(kit["id"], merged)
+            records.append(record)
+            self.kit_store.save_detection_records(kit["id"], records)
+            self.trash_store.remove_entry(kit["id"], canonical)
+        logger.info(
+            "还原检测记录 kit_id=%s record_id=%s", kit["id"], canonical
+        )
+        return {"restored": True, "record_id": canonical}
+
+    def purge_record(self, kit_id: str, record_id: str) -> dict[str, Any]:
+        """立即彻底删除回收站条目，不等保留期。"""
+
+        kit = self.kit_store.require(kit_id)
+        canonical = self._canonical_record_id(record_id)
+        if not self.trash_store.remove_entry(kit["id"], canonical):
+            raise AppError(
+                404, TRASH_RECORD_NOT_FOUND, "回收站中没有该记录"
+            )
+        logger.info(
+            "彻底删除回收站条目 kit_id=%s record_id=%s",
+            kit["id"],
+            canonical,
+        )
+        return {"deleted": True, "record_id": canonical}
+
+    def clear_trash(self, kit_id: str) -> dict[str, Any]:
+        """清空该套件的回收站，返回删除条目数。"""
+
+        kit = self.kit_store.require(kit_id)
+        removed = self.trash_store.clear_kit(kit["id"])
+        logger.info(
+            "清空检测记录回收站 kit_id=%s count=%s", kit["id"], removed
+        )
+        return {"deleted": removed}
+
+    def purge_expired_trash(self) -> int:
+        """清理超过保留期的回收站条目；启动时与每次删除/还原后各跑一次。"""
+
+        try:
+            removed = self.trash_store.purge_expired(
+                retention_days=self.settings.trash_retention_days
+            )
+        except Exception:
+            logger.exception("清理过期回收站失败")
+            return 0
+        if removed:
+            logger.info(
+                "清理过期回收站 %s 条（保留 %s 天）",
+                removed,
+                self.settings.trash_retention_days,
+            )
+        return removed
+
+    def _trash_record(self, kit_id: str, record: dict[str, Any]) -> None:
+        """把记录、任务与 run 产物移入回收站；失败时回滚已摘除的登记。"""
+
+        record_id = str(record["id"])
+        job = None
+        run_dir = None
+        job_id = record.get("job_id")
+        if isinstance(job_id, str):
+            job = self.job_store.take(job_id)
+            if job is not None:
+                run_dir = job.get("run_dir")
+        prefix = f"kits/{kit_id}/{run_dir}/" if run_dir else None
+        files = self.registry.detach_under(prefix) if prefix else []
+        removed_ids = {str(item.get("file_id")) for item in files}
+        preparations = self.kit_store.list_preparations(kit_id)
+        related = [
+            item
+            for item in preparations
+            if str(item.get("rectified_image_id")) in removed_ids
+        ]
+        if related:
+            self.kit_store.save_preparations(
+                kit_id,
+                [item for item in preparations if item not in related],
+            )
+        try:
+            self.trash_store.store(
+                kit_id=kit_id,
+                record_id=record_id,
+                record=record,
+                job=job,
+                files=files,
+                preparations=related,
+                run_dir=run_dir,
+                deleted_at=now_iso(),
+            )
+        except Exception:
+            for item in files:
+                self.registry.register(item)
+            if related:
+                self.kit_store.save_preparations(
+                    kit_id,
+                    self.kit_store.list_preparations(kit_id) + related,
+                )
+            if job is not None:
+                self.job_store.restore(job)
+            raise
 
     def _upsert(self, kit_id: str, record: dict[str, Any]) -> dict[str, Any]:
         """同一任务重复落记录时更新原记录，保持一次检测一条记录。"""

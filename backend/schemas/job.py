@@ -260,18 +260,59 @@ class DetectionRecordDetail(BaseModel):
 class DeleteDetectionRecordData(BaseModel):
     deleted: bool = True
     record_id: str
+    # 记录连同任务与产物移入回收站，保留期内可还原。
+    trashed: bool = True
 
 
 class BulkDeleteDetectionRecords(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    record_ids: list[UUID] = Field(min_length=1)
+    record_ids: list[UUID] = Field(default_factory=list)
+    # 删除该套件当前全部记录；与 record_ids 二选一，优先 all。
+    all: bool = False
+
+    @model_validator(mode="after")
+    def _require_targets(self) -> "BulkDeleteDetectionRecords":
+        if not self.all and not self.record_ids:
+            raise ValueError("record_ids 不能为空；删除全部请传 all=true")
+        return self
 
 
 class BulkDeleteDetectionRecordsData(BaseModel):
     deleted: int
     # 记录不存在或已被删掉的 id；批量删除不因个别缺失整批失败。
     missing: list[str] = Field(default_factory=list)
+    trashed: int = 0
+
+
+class TrashRecordSummary(BaseModel):
+    """回收站条目：原记录的摘要 + 删除时间，不含完整报告。"""
+
+    record_id: str
+    kit_id: str
+    job_id: str | None = None
+    deleted_at: str
+    status: Literal["succeeded", "failed"] | None = None
+    source: DetectionRecordSource | None = None
+    finished_at: str | None = None
+    evaluation: dict[str, Any] | None = None
+    warnings_count: int | None = None
+    review_required: bool | None = None
+    error: JobErrorData | None = None
+
+
+class RestoreTrashRecordData(BaseModel):
+    restored: bool = True
+    record_id: str
+
+
+class PurgeTrashRecordData(BaseModel):
+    deleted: bool = True
+    record_id: str
+
+
+class ClearTrashData(BaseModel):
+    deleted: int
 
 
 class FromStitchRequest(BaseModel):

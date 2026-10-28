@@ -47,6 +47,28 @@ class JobStore:
         with self._lock:
             self._path(canonical).unlink(missing_ok=True)
 
+    def take(self, job_id: str) -> dict[str, Any] | None:
+        """取出并删除任务文件，返回其内容；用于回收站暂存。"""
+
+        canonical = self._canonical_id(job_id)
+        with self._lock:
+            path = self._path(canonical)
+            if not path.is_file():
+                return None
+            data = JsonFile(path).read({})
+            path.unlink(missing_ok=True)
+        if not isinstance(data, dict) or not data:
+            return None
+        return data
+
+    def restore(self, job: dict[str, Any]) -> None:
+        """把回收站里的任务内容写回任务目录，按 ``job_id`` 覆盖。"""
+
+        job_id = self._canonical_id(job.get("id"))
+        with self._lock:
+            self._root.mkdir(parents=True, exist_ok=True)
+            JsonFile(self._path(job_id)).write(job)
+
     def list_jobs(self) -> list[dict[str, Any]]:
         jobs: list[dict[str, Any]] = []
         with self._lock:

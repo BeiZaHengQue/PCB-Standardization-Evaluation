@@ -24,6 +24,7 @@ from backend.storage.file_registry import FileRegistry
 from backend.storage.inbox_store import InboxStore
 from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
+from backend.storage.trash_store import TrashStore
 from backend.vision.alignment import AlignOptions
 from backend.vision.camera import CameraBackend
 from backend.vision.detector import YoloDetector, first_detector_weights
@@ -53,6 +54,7 @@ class Container:
     camera_service: CameraService
     capabilities_service: CapabilitiesService
     job_store: JobStore
+    trash_store: TrashStore
     job_service: JobService
 
     @classmethod
@@ -136,11 +138,17 @@ class Container:
             detection_service,
         )
         report_service = ReportService(settings, artifact_service)
+        job_store = JobStore(settings)
+        trash_store = TrashStore(settings)
         detection_record_service = DetectionRecordService(
-            kit_store, image_service
+            kit_store,
+            image_service,
+            job_store=job_store,
+            trash_store=trash_store,
+            registry=registry,
+            settings=settings,
         )
 
-        job_store = JobStore(settings)
         job_service = JobService(
             settings,
             job_store,
@@ -180,5 +188,6 @@ class Container:
             camera_service=camera_service,
             capabilities_service=capabilities_service,
             job_store=job_store,
+            trash_store=trash_store,
             job_service=job_service,
         )

@@ -341,9 +341,11 @@ def test_declared_png_with_truncated_data_is_rejected(client: TestClient) -> Non
     assert response.json()["error"]["code"] == "image_decode_failed"
 
 
-def test_delete_detection_image_removes_file_and_registration(
+def test_delete_detection_image_returns_to_inbox(
     client: TestClient, settings: Settings
 ) -> None:
+    """删除套件图片 = 退回未分配池：文件移走、登记改指向 inbox、URL 仍可访问。"""
+
     kit = create_kit(client)
     image = upload_detection_image(client, kit["id"])["image"]
     upload_dir = settings.data_dir / "kits" / kit["id"] / "detection" / "uploads"
@@ -352,18 +354,27 @@ def test_delete_detection_image_removes_file_and_registration(
     response = client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}")
 
     assert response.status_code == 200, response.text
-    assert response.json()["data"] == {
-        "deleted": True,
-        "kit_id": kit["id"],
-        "image_id": image["id"],
-        "was_standard": False,
-        "removed_annotations": 0,
-        "removed_preparations": 0,
-    }
+    data = response.json()["data"]
+    assert data["deleted"] is True
+    assert data["returned_to_inbox"] is True
+    assert data["kit_id"] == kit["id"]
+    assert data["image_id"] == image["id"]
+    assert data["was_standard"] is False
+    assert data["removed_annotations"] == 0
+    assert data["removed_preparations"] == 0
+    assert data["inbox_image"]["file_id"] == image["id"]
+    assert data["inbox_image"]["intended_role"] == "detection"
+    # 原文件已离开套件目录，搬进未分配池，但 file_id 不变，原 URL 仍可用。
     assert not stored.exists()
-    assert client.get(image["relative_url"]).status_code == 404
+    assert client.get(image["relative_url"]).status_code == 200
     listed = client.get(f"/api/v1/kits/{kit['id']}/images").json()
     assert listed["meta"]["total"] == 0
+    inbox = client.get("/api/v1/inbox/images").json()
+    assert [item["file_id"] for item in inbox["data"]] == [image["id"]]
+    assert (
+        client.get(f"/api/v1/inbox/images/{image['id']}/thumbnail").status_code
+        == 200
+    )
 
 
 def test_delete_standard_image_clears_template_and_annotations(

@@ -124,7 +124,8 @@ def delete_image(
 ) -> SingleResponse[DeleteImageData]:
     # 有排队/运行中的任务时删图会让任务读到已删除的文件。
     container.job_service.assert_kit_idle(str(kit_id))
-    result = container.image_service.delete_image(str(kit_id), str(image_id))
+    # 删除图片不再是物理删除：图退回未分配池，7 天内可重新分配或手动删除。
+    result = container.inbox_service.return_from_kit(str(kit_id), str(image_id))
     return SingleResponse[DeleteImageData](
         data=DeleteImageData(**result), request_id=request_id
     )

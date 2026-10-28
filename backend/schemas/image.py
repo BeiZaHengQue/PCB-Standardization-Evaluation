@@ -13,6 +13,23 @@ ImageKind = Literal[
     "detection_uploaded",
 ]
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
+InboxRole = Literal["standard", "detection"]
+
+
+class InboxImage(BaseModel):
+    """未分配池里的一张图；尚未归属任何套件，因此没有 kind。"""
+
+    file_id: str
+    relative_url: str
+    thumbnail_url: str
+    original_filename: str
+    source_format: str
+    content_type: str
+    width: int
+    height: int
+    size_bytes: int
+    intended_role: InboxRole | None = None
+    uploaded_at: str
 
 
 class ImageAsset(BaseModel):
@@ -46,9 +63,13 @@ class DetectionImageUploadData(BaseModel):
 
 
 class DeleteImageData(BaseModel):
+    """删除图片的结果；图片退回未分配池，不再物理删除。"""
+
     deleted: bool
+    returned_to_inbox: bool
     kit_id: str
     image_id: str
     was_standard: bool
     removed_annotations: int
     removed_preparations: int
+    inbox_image: InboxImage

@@ -173,9 +173,11 @@ class ImageService:
         images = self.store.list_images(kit["id"])
         return images[offset : offset + limit], len(images)
 
-    def delete_image(self, kit_id: str, image_id: str) -> dict[str, Any]:
-        """删除一张套件图片，并清理该图产生的标注、板面处理记录和派生图。
+    def detach_image(self, kit_id: str, image_id: str) -> dict[str, Any]:
+        """把一张图片从套件摘除，返回移动文件所需信息；不删除原图。
 
+        用于"删除图片"的退回未分配池语义：清理该图的标注、板面处理记录、
+        派生矫正图与套件引用，原图由调用方移回未分配池。
         已发布套件必须先下线；调用方还要确保套件没有排队/运行中的任务。
         """
 
@@ -184,6 +186,15 @@ class ImageService:
         asset = self.get_image_asset(kit["id"], image_id)
         if asset is None:
             raise AppError(404, FILE_NOT_FOUND, "未找到该套件的图片")
+
+        registry_record = self.registry.get(image_id)
+        relative_path = (registry_record or {}).get("relative_path")
+        if not isinstance(relative_path, str):
+            raise AppError(404, FILE_NOT_FOUND, "图片文件登记缺失")
+        data_root = self.settings.data_dir.resolve()
+        source_path = (data_root / relative_path).resolve()
+        if not source_path.is_relative_to(data_root) or not source_path.is_file():
+            raise AppError(404, FILE_NOT_FOUND, "图片文件已丢失")
 
         annotations = self.store.list_annotations(kit["id"])
         kept_annotations = [
@@ -202,7 +213,7 @@ class ImageService:
         ]
         is_standard = (kit.get("standard_image") or {}).get("id") == image_id
 
-        # 先写元数据，再删文件：中途失败最多留下无引用的文件，不会留下悬空记录。
+        # 先写元数据，再删派生文件：中途失败最多留下无引用的文件，不会留下悬空记录。
         if len(kept_annotations) != len(annotations):
             self.store.save_annotations(kit["id"], kept_annotations)
         if related_preparations:
@@ -215,7 +226,6 @@ class ImageService:
             kit["updated_at"] = now_iso()
             self.store.save(kit)
 
-        self._remove_registered_file(image_id)
         for preparation in related_preparations:
             rectified_id = preparation.get("rectified_image_id")
             if isinstance(rectified_id, str):
@@ -223,7 +233,7 @@ class ImageService:
 
         removed_annotations = len(annotations) - len(kept_annotations)
         logger.info(
-            "删除套件图片 kit_id=%s file_id=%s standard=%s annotations=%s preparations=%s",
+            "图片移出套件 kit_id=%s file_id=%s standard=%s annotations=%s preparations=%s",
             kit["id"],
             image_id,
             is_standard,
@@ -231,9 +241,9 @@ class ImageService:
             len(related_preparations),
         )
         return {
-            "deleted": True,
-            "kit_id": kit["id"],
-            "image_id": image_id,
+            "asset": asset,
+            "source_path": source_path,
+            "registry_record": registry_record,
             "was_standard": is_standard,
             "removed_annotations": removed_annotations,
             "removed_preparations": len(related_preparations),

@@ -13,6 +13,7 @@ from backend.tests.helpers import (
     add_confirmed_annotation,
     create_kit,
     make_image,
+    upload_detection_image,
     upload_standard_image,
 )
 
@@ -282,6 +283,57 @@ def test_expired_images_are_purged_on_list(
     assert listed["meta"]["total"] == 0
     assert client.get(image["relative_url"]).status_code == 404
     assert list((settings.data_dir / "inbox" / "thumbnails").iterdir()) == []
+
+
+def test_returned_image_can_be_reassigned(client: TestClient) -> None:
+    """删图退回未分配池后能原样分配给套件，file_id 与 URL 不变。"""
+
+    kit = create_kit(client)
+    image = upload_detection_image(client, kit["id"])["image"]
+
+    deleted = client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}")
+    assert deleted.status_code == 200, deleted.text
+
+    assigned = client.post(
+        f"/api/v1/kits/{kit['id']}/inbox-images",
+        json={"image_ids": [image["id"]], "role": "detection"},
+    )
+
+    assert assigned.status_code == 201, assigned.text
+    assert assigned.json()["data"]["images"][0]["id"] == image["id"]
+    listed = client.get(f"/api/v1/kits/{kit['id']}/images").json()
+    assert [item["id"] for item in listed["data"]] == [image["id"]]
+    assert client.get(image["relative_url"]).status_code == 200
+    assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 0
+
+
+def test_returned_image_restarts_inbox_retention(
+    client: TestClient, settings: Settings
+) -> None:
+    """退回池子的图从退回时刻重新计 7 天，不按原上传时间过期。"""
+
+    kit = create_kit(client)
+    image = upload_detection_image(client, kit["id"])["image"]
+    # 模拟这张图很早就进了套件：登记时间改成 30 天前。
+    registry_path = settings.file_registry_path
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    registry[image["id"]]["created_at"] = (
+        datetime.now().astimezone() - timedelta(days=30)
+    ).isoformat()
+    registry_path.write_text(
+        json.dumps(registry, ensure_ascii=False), encoding="utf-8"
+    )
+
+    assert (
+        client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}").status_code
+        == 200
+    )
+
+    # 列表入口会顺带清理过期图；退回时刻是刚刚，所以必须还在。
+    listed = client.get("/api/v1/inbox/images").json()
+    assert [item["file_id"] for item in listed["data"]] == [image["id"]]
+    uploaded_at = datetime.fromisoformat(listed["data"][0]["uploaded_at"])
+    assert datetime.now().astimezone() - uploaded_at < timedelta(minutes=1)
 
 
 def test_assign_standard_rejected_for_published_kit(client: TestClient) -> None:

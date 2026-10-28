@@ -191,6 +191,10 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | GET | `/api/v1/kits/{kit_id}/detection-records/{record_id}` |
 | DELETE | `/api/v1/kits/{kit_id}/detection-records/{record_id}` |
 | POST | `/api/v1/kits/{kit_id}/detection-records/bulk-delete` |
+| GET | `/api/v1/kits/{kit_id}/detection-records/trash` |
+| POST | `/api/v1/kits/{kit_id}/detection-records/trash/{record_id}/restore` |
+| DELETE | `/api/v1/kits/{kit_id}/detection-records/trash/{record_id}` |
+| DELETE | `/api/v1/kits/{kit_id}/detection-records/trash` |
 | POST | `/api/v1/kits/{kit_id}/annotations/auto` |
 | GET | `/api/v1/kits/{kit_id}/annotations` |
 | POST | `/api/v1/kits/{kit_id}/annotations` |
@@ -208,6 +212,9 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 - 未分配图记录在 `data/inbox/index.json`，与套件无关；`file_registry.json` 里 `kit_id=None`。
 - `GET /api/v1/inbox/images` 列缩略图，`GET .../thumbnail` 返回长边 480 的 JPEG。
 - 超过 `PCB_INBOX_RETENTION_DAYS`（默认 7 天）的图在下次访问时惰性清理。
+- `DELETE /api/v1/inbox/images/{file_id}` 是物理删除。套件里「删除图片」只是退回
+  未分配池：原图移回 `data/inbox/images/`，`file_id` 不变，`uploaded_at` 重置为
+  退回时刻，7 天保留从退回时重新计时。
 - `POST /api/v1/kits/{kit_id}/inbox-images` 把选中的图移入套件；`role=standard`
   必须恰好 1 张，会切换标准图并清空模板，需要重新走板面处理 → 冻结 → 自动标注。
   任一张失败整体回滚。
@@ -417,12 +424,17 @@ GET /api/v1/kits/{kit_id}/detection-records/{record_id}
 - 列表只返回摘要（来源、模板、评估计数、告警数、`review_required`、错误）；
   详情额外返回当时的完整报告快照，失败记录 `report=null`。
 - 删除：`DELETE .../detection-records/{record_id}` 删一条，不存在返回 404；
-  `POST .../detection-records/bulk-delete` 传 `{"record_ids": [...]}`，个别 id
-  不存在放 `missing` 里不整批失败。只删记录条目，任务报告与图片不受影响。
+  `POST .../detection-records/bulk-delete` 传 `{"record_ids": [...]}` 或
+  `{"all": true}`，个别 id 不存在放 `missing` 里不整批失败。
+- 删除进回收站：记录连同任务 JSON 与 run 产物移到
+  `data/trash/{kit_id}/{record_id}/`，超过 `PCB_TRASH_RETENTION_DAYS`（默认 7 天）
+  在启动时与每次删除/还原后清理。回收站接口：`GET .../detection-records/trash`、
+  `POST .../trash/{record_id}/restore`、`DELETE .../trash/{record_id}`、
+  `DELETE .../trash`（清空）。
 - 记录没有容量上限，由用户自行删除；删除不受发布锁定影响。
-- 删除套件时，其任务 JSON 先移到 `data/jobs_archive/{kit_id}/`（`meta.json` 记归档
-  时间），超过 `PCB_JOB_ARCHIVE_RETENTION_DAYS`（默认 7 天）在下次启动或下次归档时
-  清理；归档目录没有对外接口，仅供排查。检测记录随套件目录一起删除，不归档。
+- 删除套件时其任务 JSON 直接删除，不保留归档；检测记录与 run 产物随套件目录一起
+  物理删除。历史遗留的孤儿任务可用 `tools/cleanup_orphan_jobs.py` 清理（默认
+  dry-run）。
 
 ### 检测报告
 
@@ -550,10 +562,15 @@ data/
 │               └── {序号}_{采集短ID}.jpg  # 每帧独立保存，JPEG 质量 95
 ├── jobs/
 │   └── {job_id}.json                 # 异步任务状态、进度、结果或失败原因
-├── jobs_archive/
+├── trash/
 │   └── {kit_id}/
-│       ├── {job_id}.json             # 删套件后移入的任务记录，到期自动清理
-│       └── meta.json                 # 归档时间与任务数
+│       └── {record_id}/              # 回收站：记录的 run 目录、任务、登记与元数据
+│           ├── record.json
+│           ├── job.json
+│           ├── files.json            # 被摘除的 file_registry 登记项，还原时写回
+│           ├── preparations.json
+│           ├── meta.json             # 删除时间与原记录摘要
+│           └── run/                  # 从套件目录移入的 run 产物
 ├── inbox/
 │   ├── index.json                    # 未分配图元数据（含 uploaded_at、intended_role）
 │   ├── images/                       # 手机上传原图（HEIC 已转 JPEG）

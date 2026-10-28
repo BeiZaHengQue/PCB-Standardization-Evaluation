@@ -148,8 +148,8 @@ def delete_kit(
     # 有排队/运行中的任务时删套件会让任务在磁盘上越界写入，先拦下来。
     container.job_service.assert_kit_idle(str(kit_id))
     result = container.kit_service.delete(str(kit_id))
-    # 套件目录已删，任务记录转归档，保留几天后由后台清理。
-    container.job_service.archive_kit_jobs(result["kit_id"])
+    # 套件目录已删，其任务文件一并删除，之后用 job_id 查询返回 404。
+    container.job_service.delete_kit_jobs(result["kit_id"])
     return SingleResponse[DeleteKitData](
         data=DeleteKitData(**result), request_id=request_id
     )

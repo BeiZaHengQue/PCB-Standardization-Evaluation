@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -344,8 +343,8 @@ def test_restart_discards_interrupted_detection_job(
     assert restarted.get("/api/v1/jobs").json()["meta"]["total"] == 0
 
 
-def test_deleted_kit_jobs_are_archived(client: TestClient) -> None:
-    """套件删除后任务记录进归档目录，任务接口不再可见。"""
+def test_deleted_kit_jobs_are_removed(client: TestClient) -> None:
+    """套件删除后任务文件一并删除，任务接口返回 404。"""
 
     kit = create_kit(client)
     job = _seed_job(client, kit["id"], status="succeeded")
@@ -353,40 +352,20 @@ def test_deleted_kit_jobs_are_archived(client: TestClient) -> None:
     deleted = client.delete(f"/api/v1/kits/{kit['id']}")
 
     assert deleted.status_code == 200, deleted.text
-    archive = client.app.state.settings.jobs_archive_dir / kit["id"]
-    assert (archive / f"{job['id']}.json").is_file()
-    meta = json.loads((archive / "meta.json").read_text(encoding="utf-8"))
-    assert meta["kit_id"] == kit["id"]
-    assert meta["job_count"] == 1
-    datetime.fromisoformat(meta["archived_at"])
     assert client.get(f"/api/v1/jobs/{job['id']}").status_code == 404
-    # 别的套件的任务不受影响。
     assert client.get("/api/v1/jobs").json()["meta"]["total"] == 0
+    assert not list(client.app.state.settings.jobs_dir.glob("*.json"))
 
 
-def test_expired_job_archive_is_purged_on_startup(
-    client: TestClient, client_factory
-) -> None:
-    """归档超过保留期后，下次启动清理掉；未到期的不动。"""
+def test_deleted_kit_only_removes_its_own_jobs(client: TestClient) -> None:
+    """删套件只删自己的任务，别的套件的任务不受影响。"""
 
     kit = create_kit(client)
-    _seed_job(client, kit["id"], status="succeeded")
+    other = create_kit(client)
+    doomed = _seed_job(client, kit["id"], status="succeeded")
+    kept = _seed_job(client, other["id"], status="succeeded")
+
     assert client.delete(f"/api/v1/kits/{kit['id']}").status_code == 200
 
-    settings = client.app.state.settings
-    archive = settings.jobs_archive_dir / kit["id"]
-    meta_path = archive / "meta.json"
-
-    client_factory()
-    assert archive.is_dir()
-
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    meta["archived_at"] = (
-        datetime.now(timezone.utc)
-        - timedelta(days=settings.job_archive_retention_days + 1)
-    ).isoformat()
-    meta_path.write_text(json.dumps(meta), encoding="utf-8")
-
-    client_factory()
-
-    assert not archive.exists()
+    assert client.get(f"/api/v1/jobs/{doomed['id']}").status_code == 404
+    assert client.get(f"/api/v1/jobs/{kept['id']}").status_code == 200

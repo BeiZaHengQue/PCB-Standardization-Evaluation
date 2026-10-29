@@ -61,6 +61,9 @@ class KitStore:
     def _detection_records_file(self, kit_id: str) -> JsonFile:
         return JsonFile(self.kit_dir(kit_id) / "detection_records.json")
 
+    def _model_results_file(self, kit_id: str) -> JsonFile:
+        return JsonFile(self.kit_dir(kit_id) / "model_results.json")
+
     def create(self, record: dict[str, Any]) -> None:
         self.kit_dir(record["id"]).mkdir(parents=True, exist_ok=True)
         self._images_file(record["id"]).write([])
@@ -168,6 +171,19 @@ class KitStore:
         self, kit_id: str, records: list[dict[str, Any]]
     ) -> None:
         self._detection_records_file(kit_id).write(records)
+
+    def list_model_results(self, kit_id: str) -> dict[str, dict[str, Any]]:
+        """按 image_id 索引的模型结果快照；键是图片 ID。"""
+
+        data = self._model_results_file(kit_id).read({})
+        if not isinstance(data, dict):
+            raise ValueError("model_results.json 格式错误")
+        return data
+
+    def save_model_results(
+        self, kit_id: str, records: dict[str, dict[str, Any]]
+    ) -> None:
+        self._model_results_file(kit_id).write(records)
 
     def write_image_bytes(
         self, kit_id: str, filename: str, data: bytes, *, subdir: str = "images"

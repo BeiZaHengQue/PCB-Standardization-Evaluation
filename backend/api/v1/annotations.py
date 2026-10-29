@@ -10,6 +10,12 @@ from backend.api.responses import (
     ANNOTATION_ERROR_RESPONSES,
     JOB_ERROR_RESPONSES,
 )
+from backend.core.errors import (
+    FILE_NOT_FOUND,
+    MODEL_NOT_READY,
+    MODEL_RESULT_NOT_FOUND,
+    AppError,
+)
 from backend.schemas.annotation import (
     AnnotationCreate,
     AnnotationPatch,
@@ -21,6 +27,7 @@ from backend.schemas.annotation import (
 )
 from backend.schemas.common import ListResponse, ResponseMeta, SingleResponse
 from backend.schemas.job import JobCreatedData
+from backend.schemas.model_result import ModelResultView
 
 router = APIRouter(prefix="/kits", tags=["annotations"])
 
@@ -75,6 +82,41 @@ def list_annotations(
         data=[AnnotationView(**record) for record in records],
         meta=ResponseMeta(total=total, limit=limit, offset=offset),
         request_id=request_id,
+    )
+
+
+@router.get(
+    "/{kit_id}/model-result",
+    response_model=SingleResponse[ModelResultView],
+    responses=ANNOTATION_ERROR_RESPONSES,
+)
+def get_model_result(
+    kit_id: UUID,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+    image_id: Annotated[UUID, Query()],
+) -> SingleResponse[ModelResultView]:
+    """模型对这张图的原始输出快照；人工确认/拒绝状态不影响这张图。"""
+
+    kit = container.kit_service.get(str(kit_id))
+    if not _image_belongs_to_kit(container, kit, str(image_id)):
+        raise AppError(404, FILE_NOT_FOUND, "图片不属于该套件")
+    record = container.model_result_service.get(kit["id"], str(image_id))
+    if record is None:
+        detector = container.annotation_service.detector
+        if detector is None or not detector.available():
+            raise AppError(
+                503,
+                MODEL_NOT_READY,
+                "检测模型不可用：请检查权重与推理依赖",
+            )
+        raise AppError(
+            404,
+            MODEL_RESULT_NOT_FOUND,
+            "该图尚无模型结果，请先运行自动标注",
+        )
+    return SingleResponse[ModelResultView](
+        data=ModelResultView(**record), request_id=request_id
     )
 
 
@@ -152,3 +194,12 @@ def bulk_review_annotations(
     return SingleResponse[BulkReviewResult](
         data=BulkReviewResult(**data), request_id=request_id
     )
+
+
+def _image_belongs_to_kit(container: ContainerDep, kit: dict, image_id: str) -> bool:
+    """图片可以来自套件图片列表，也可以是冻结模板的矫正图。"""
+
+    if container.image_service.get_image_asset(kit["id"], image_id) is not None:
+        return True
+    template = kit.get("standard_template") or {}
+    return template.get("rectified_image_id") == image_id

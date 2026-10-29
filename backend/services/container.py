@@ -14,6 +14,7 @@ from backend.services.image_service import ImageService
 from backend.services.inbox_service import InboxService
 from backend.services.job_service import JobService
 from backend.services.kit_service import KitService
+from backend.services.model_result_service import ModelResultService
 from backend.services.preparation_service import PreparationService
 from backend.services.processing_pipeline import ProcessingPipeline
 from backend.services.report_service import ReportService
@@ -46,6 +47,7 @@ class Container:
     template_service: TemplateService
     detection_service: DetectionService
     annotation_service: AnnotationService
+    model_result_service: ModelResultService
     evaluation_service: EvaluationService
     processing_pipeline: ProcessingPipeline
     report_service: ReportService
@@ -114,8 +116,15 @@ class Container:
             if weights is not None
             else None
         )
+        model_result_service = ModelResultService(
+            settings, kit_store, registry, artifact_service
+        )
         annotation_service = AnnotationService(
-            kit_service, kit_store, image_service, detector
+            kit_service,
+            kit_store,
+            image_service,
+            detector,
+            model_result_service=model_result_service,
         )
         evaluation_service = EvaluationService(
             annotation_service,
@@ -180,6 +189,7 @@ class Container:
             template_service=template_service,
             detection_service=detection_service,
             annotation_service=annotation_service,
+            model_result_service=model_result_service,
             evaluation_service=evaluation_service,
             processing_pipeline=processing_pipeline,
             report_service=report_service,

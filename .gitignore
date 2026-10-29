@@ -25,6 +25,7 @@ docs/plans/
 # 内部开发文档
 docs/TODO.md
 docs/DEVELOPMENT_LOG.md
+docs/项目收尾待办_*.md
 docs/API_CONTRACT.md
 docs/后端工程交接说明.txt
 docs/开发记录与 Git 管理规则.txt

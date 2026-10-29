@@ -218,6 +218,15 @@ class ImageService:
             self.store.save_annotations(kit["id"], kept_annotations)
         if related_preparations:
             self.store.save_preparations(kit["id"], kept_preparations)
+
+        # 模型结果快照跟随图片一起失效；模板矫正图也一并清掉。
+        related_image_ids = [image_id]
+        for preparation in related_preparations:
+            rectified_id = preparation.get("rectified_image_id")
+            if isinstance(rectified_id, str):
+                related_image_ids.append(rectified_id)
+        self._remove_model_results(kit["id"], related_image_ids)
+
         self.store.remove_image(kit["id"], image_id)
         if is_standard:
             kit["standard_image"] = None
@@ -248,6 +257,23 @@ class ImageService:
             "removed_annotations": removed_annotations,
             "removed_preparations": len(related_preparations),
         }
+
+    def _remove_model_results(self, kit_id: str, image_ids: list[str]) -> int:
+        """删除这些图片的模型结果快照；返回删除条目数。"""
+
+        entries = self.store.list_model_results(kit_id)
+        removed = 0
+        for image_id in image_ids:
+            entry = entries.pop(image_id, None)
+            if entry is None:
+                continue
+            file_id = entry.get("file_id")
+            if isinstance(file_id, str):
+                self._remove_registered_file(file_id)
+            removed += 1
+        if removed:
+            self.store.save_model_results(kit_id, entries)
+        return removed
 
     def _remove_registered_file(self, file_id: str) -> None:
         """删除登记表条目和磁盘文件；文件删不掉只记日志，避免残留记录指向空文件。"""

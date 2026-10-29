@@ -48,6 +48,8 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/services/quality_review.py` | `review_required` 判定：质量未通过、命中配置的风险告警码，或闭环残差超阈值 |
 | `backend/services/warning_tags.py` | 告警统一补来源阶段，保留上游更具体标记 |
 | `backend/services/report_service.py` | 生成并保存带溯源信息的检测报告 JSON |
+| `backend/services/model_result_service.py` | 自动标注成功后保存模型原始输出的整图快照，按 `image_id` 覆盖与清理 |
+| `backend/vision/model_result_draw.py` | 把检测框、类别名与置信度画到整图上（OpenCV ASCII 标签） |
 | `backend/storage/kit_store.py` | 套件目录与 JSON 文件唯一入口 |
 | `backend/storage/file_registry.py` | `file_id → 相对路径` 登记表 |
 | `backend/storage/json_store.py` | 进程内锁 + 临时文件 + `os.replace` 原子写 |
@@ -87,6 +89,8 @@ data/kits/{kit_id}/images.json       图片资产列表（按上传顺序）
 data/kits/{kit_id}/annotations.json  后续标注切片使用
 data/kits/{kit_id}/preparations.json 板面处理记录（矫正图、板面几何、质量）
 data/kits/{kit_id}/detection_records.json 检测记录摘要（一次检测一条）
+data/kits/{kit_id}/model_results.json 模型结果快照索引（image_id → 文件与模型信息）
+data/kits/{kit_id}/model_results/    模型原始输出叠加图（自动标注成功后按图覆盖）
 data/kits/{kit_id}/detection.claim   检测互斥标记（O_CREAT|O_EXCL，崩溃残留自愈）
 data/kits/{kit_id}/standard/uploads/ 上传的标准原图（upload_{时间}_{短ID}.png|jpg）
 data/kits/{kit_id}/detection/uploads/ 上传的待测原图（不改写标准图引用）
@@ -121,8 +125,10 @@ data/inbox/thumbnails/               列表用长边 480 缩略图
 - 写入失败不静默返回空数据：损坏 JSON 会抛 `StorageError`，最终表现为 500 并记录日志。
 - 图片上传失败时回滚：登记表、`images.json`、物理文件按顺序清理。
 - 套件删图是「退回未分配池」：原图移回 `data/inbox/images/`，重建缩略图与索引，
-  `uploaded_at` 重置为退回时刻，`file_id` 不变；套件侧标注、处理记录与派生矫正图
-  一并清掉。真删只发生在未分配池删图，且图片 7 天后由惰性清理。
+  `uploaded_at` 重置为退回时刻，`file_id` 不变；套件侧标注、处理记录、派生矫正图与
+  该图的模型结果快照一并清掉。真删只发生在未分配池删图，且图片 7 天后由惰性清理。
+- 模型结果快照是旁路产物：生成失败只记日志，不影响自动标注写入的标注数据；
+  查询接口只读，不会触发生成。
 
 ## 套件状态
 

@@ -23,6 +23,7 @@ from backend.core.errors import (
 from backend.schemas.annotation import AnnotationCreate, AnnotationPatch
 from backend.services.image_service import ImageService
 from backend.services.kit_service import KitService
+from backend.services.model_result_service import ModelResultService
 from backend.storage.kit_store import KitStore
 from backend.utils.time import now_iso
 from backend.vision.detector import DetectorAdapter, DetectorError
@@ -43,11 +44,13 @@ class AnnotationService:
         kit_store: KitStore,
         image_service: ImageService,
         detector: DetectorAdapter | None,
+        model_result_service: ModelResultService | None = None,
     ) -> None:
         self.kit_service = kit_service
         self.kit_store = kit_store
         self.image_service = image_service
         self.detector = detector
+        self.model_result_service = model_result_service
 
     def list(
         self,
@@ -251,6 +254,23 @@ class AnnotationService:
         kept = self._keep_after_auto(existing, replace_existing_candidates)
         self.kit_store.save_annotations(kit["id"], kept + created)
         self._touch_kit(kit)
+
+        # 快照是旁路产物：生成失败不影响已经写入的标注，只留日志。
+        if self.model_result_service is not None:
+            try:
+                self.model_result_service.save(
+                    kit["id"],
+                    resolved_image_id,
+                    image,
+                    created,
+                    self.detector.name,
+                )
+            except Exception:
+                logger.exception(
+                    "保存模型结果图失败 kit_id=%s image_id=%s",
+                    kit["id"],
+                    resolved_image_id,
+                )
 
         result: dict[str, Any] = {
             "image_id": resolved_image_id,

@@ -1,7 +1,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { annotateViewApi } from '../api/annotateview_api.js'
 import { kitsViewApi } from '../api/kitsview_api.js'
-import { annotationsForImage, boxStyle, buildImageOptions } from '../utils/annotation.js'
+import { boxStyle, buildImageOptions } from '../utils/annotation.js'
 
 /** AnnotateView 的数据流：套件、图片、标注、模型结果图。页面只绑定与渲染。 */
 export function useAnnotate() {
@@ -25,9 +25,7 @@ export function useAnnotate() {
     () => imageOptions.value.find((item) => item.id === currentImageId.value) || null,
   )
 
-  const imageAnnotations = computed(() =>
-    annotationsForImage(annotations.value, currentImageId.value),
-  )
+  const imageAnnotations = computed(() => annotations.value)
 
   const selectedAnnotation = computed(
     () => imageAnnotations.value.find((item) => item.id === selectedAnnotationId.value) || null,
@@ -57,6 +55,23 @@ export function useAnnotate() {
     }
   }
 
+  async function loadAnnotations() {
+    if (!kitId.value || !currentImageId.value) {
+      annotations.value = []
+      return
+    }
+    try {
+      const payload = await annotateViewApi.listAnnotations(kitId.value, {
+        image_id: currentImageId.value,
+        limit: 500,
+      })
+      annotations.value = payload?.data || []
+    } catch (err) {
+      annotations.value = []
+      error.value = err
+    }
+  }
+
   async function loadKit() {
     if (!kitId.value) {
       kit.value = null
@@ -70,14 +85,12 @@ export function useAnnotate() {
     loading.value = true
     error.value = null
     try {
-      const [kitPayload, imagePayload, annotationPayload] = await Promise.all([
+      const [kitPayload, imagePayload] = await Promise.all([
         annotateViewApi.getKit(kitId.value),
         annotateViewApi.listImages(kitId.value, { limit: 100 }),
-        annotateViewApi.listAnnotations(kitId.value, { limit: 500 }),
       ])
       kit.value = kitPayload?.data || null
       images.value = imagePayload?.data || []
-      annotations.value = annotationPayload?.data || []
 
       const templateImageId = kit.value?.standard_template?.rectified_image_id
       const standardImageId = kit.value?.standard_image?.id
@@ -88,6 +101,7 @@ export function useAnnotate() {
       selectedAnnotationId.value = ''
       modelResult.value = null
       modelResultError.value = ''
+      await loadAnnotations()
     } catch (err) {
       error.value = err
     } finally {
@@ -99,11 +113,12 @@ export function useAnnotate() {
     selectedAnnotationId.value = annotationId
   }
 
-  function selectImage(imageId) {
+  async function selectImage(imageId) {
     currentImageId.value = imageId
     selectedAnnotationId.value = ''
     modelResult.value = null
     modelResultError.value = ''
+    await loadAnnotations()
   }
 
   async function loadModelResult() {

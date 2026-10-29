@@ -42,7 +42,7 @@ const navGroups = workspaceNavGroups
 
     <div class="app-sidebar__footer">
       <span class="app-sidebar__status-dot" aria-hidden="true"></span>
-      <span>后端未连接</span>
+      <span>我们相信编程是可爱且有趣的，而不是总是严肃，而是能给大家带来欢乐的</span>
     </div>
   </aside>
 </template>

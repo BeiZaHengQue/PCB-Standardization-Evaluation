@@ -5,6 +5,7 @@ import { fileUrl } from '../../api/client.js'
 import { annotationSummaryText } from '../../utils/display.js'
 import AsyncState from '../../components/AsyncState.vue'
 import BaseButton from '../../components/BaseButton.vue'
+import ConfirmDialog from '../../components/ConfirmDialog.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
 import { formatDate } from '../../utils/format.js'
 
@@ -25,6 +26,14 @@ const {
   goPage,
   resetCreate,
   create,
+  deleteTarget,
+  deleteInfo,
+  deleteLoading,
+  deleteBusy,
+  deleteError,
+  prepareDelete,
+  confirmDelete,
+  cancelDelete,
 } = useKits()
 
 const showCreate = ref(false)
@@ -97,6 +106,11 @@ async function submitCreate() {
             <p v-if="kit.description" class="kit-card__desc">{{ kit.description }}</p>
             <p class="kit-card__meta">标注：{{ annotationSummaryText(kit.annotation_summary) }}</p>
             <p class="kit-card__meta">更新：{{ formatDate(kit.updated_at) }}</p>
+            <div class="kit-card__actions">
+              <button type="button" class="kit-card__delete" @click="prepareDelete(kit)">
+                删除套件
+              </button>
+            </div>
           </div>
         </article>
       </div>
@@ -141,6 +155,34 @@ async function submitCreate() {
         </div>
       </div>
     </div>
+
+    <ConfirmDialog
+      :open="!!deleteTarget"
+      title="删除套件"
+      :message="
+        deleteTarget
+          ? `确定删除「${deleteTarget.name}」？图片、标注、检测记录会一起物理删除，不可恢复。`
+          : ''
+      "
+      confirm-text="确认删除"
+      :cooldown-ms="5000"
+      danger
+      :busy="deleteBusy"
+      @confirm="confirmDelete"
+      @cancel="cancelDelete"
+    >
+      <div class="delete-summary">
+        <p v-if="deleteLoading">正在统计将删除的数据…</p>
+        <template v-else-if="deleteInfo">
+          <p>图片：{{ deleteInfo.images }} 张</p>
+          <p>标注：{{ deleteInfo.annotations }} 个</p>
+          <p>检测记录：{{ deleteInfo.records }} 条</p>
+        </template>
+        <p v-if="deleteError" class="delete-summary__error">
+          {{ deleteError.message || deleteError }}
+        </p>
+      </div>
+    </ConfirmDialog>
   </section>
 </template>
 
@@ -313,6 +355,43 @@ async function submitCreate() {
   color: #8a8f8c;
   font-size: 11px;
   font-weight: 300;
+}
+
+.kit-card__actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 2px;
+}
+
+.kit-card__delete {
+  padding: 3px 10px;
+  border: 1px solid rgba(180, 35, 24, 0.18);
+  border-radius: 999px;
+  background: transparent;
+  color: #b42318;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.kit-card__delete:hover {
+  background: rgba(180, 35, 24, 0.06);
+}
+
+.delete-summary {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.02);
+  color: #5d6561;
+  font-size: 12px;
+  font-weight: 300;
+  line-height: 1.7;
+}
+
+.delete-summary__error {
+  color: #b42318;
 }
 
 .kits-view__pager {

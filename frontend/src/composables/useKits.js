@@ -1,5 +1,7 @@
 import { computed, reactive, ref } from 'vue'
 import { kitsViewApi } from '../api/kitsview_api.js'
+import { kitDetailViewApi } from '../api/kitdetailview_api.js'
+import { reportsViewApi } from '../api/reportsview_api.js'
 
 /** KitsView 的数据流：列表、筛选、分页、创建。页面只绑定状态和事件。 */
 export function useKits({ pageSize = 12 } = {}) {
@@ -12,6 +14,12 @@ export function useKits({ pageSize = 12 } = {}) {
   const creating = ref(false)
   const createError = ref(null)
   const createForm = reactive({ name: '', description: '' })
+
+  const deleteTarget = ref(null)
+  const deleteInfo = ref(null)
+  const deleteLoading = ref(false)
+  const deleteBusy = ref(false)
+  const deleteError = ref(null)
 
   const page = computed(() => Math.floor(meta.value.offset / meta.value.limit) + 1)
   const pageCount = computed(() => Math.max(1, Math.ceil(meta.value.total / meta.value.limit)))
@@ -80,6 +88,63 @@ export function useKits({ pageSize = 12 } = {}) {
     }
   }
 
+  /** 打开删除确认前，先统计会一起删掉的图片 / 标注 / 检测记录数量。 */
+  async function prepareDelete(kit) {
+    deleteTarget.value = kit
+    deleteInfo.value = null
+    deleteError.value = null
+    deleteLoading.value = true
+    try {
+      const [detailPayload, recordPayload] = await Promise.all([
+        kitDetailViewApi.getKit(kit.id),
+        reportsViewApi.listRecords(kit.id, { limit: 1 }),
+      ])
+      const detail = detailPayload?.data
+      deleteInfo.value = {
+        images: detail?.images_count ?? '—',
+        annotations:
+          detail?.annotation_summary?.total ?? kit.annotation_summary?.total ?? '—',
+        records: recordPayload?.meta?.total ?? '—',
+      }
+    } catch (err) {
+      // 统计失败不阻塞删除，用列表里已有的标注数兜底。
+      deleteInfo.value = {
+        images: '—',
+        annotations: kit.annotation_summary?.total ?? '—',
+        records: '—',
+      }
+    } finally {
+      deleteLoading.value = false
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleteTarget.value) return
+    deleteBusy.value = true
+    deleteError.value = null
+    try {
+      await kitsViewApi.remove(deleteTarget.value.id)
+      // 删掉当前页最后一条时回退一页，避免停在空页。
+      if (kits.value.length === 1 && filters.offset > 0) {
+        filters.offset = Math.max(0, filters.offset - pageSize)
+      }
+      deleteTarget.value = null
+      deleteInfo.value = null
+      await load()
+    } catch (err) {
+      deleteError.value = err
+    } finally {
+      deleteBusy.value = false
+    }
+  }
+
+  function cancelDelete() {
+    if (deleteBusy.value) return
+    deleteTarget.value = null
+    deleteInfo.value = null
+    deleteError.value = null
+  }
+
   return {
     kits,
     meta,
@@ -89,6 +154,11 @@ export function useKits({ pageSize = 12 } = {}) {
     creating,
     createError,
     createForm,
+    deleteTarget,
+    deleteInfo,
+    deleteLoading,
+    deleteBusy,
+    deleteError,
     page,
     pageCount,
     isEmpty,
@@ -97,5 +167,8 @@ export function useKits({ pageSize = 12 } = {}) {
     goPage,
     resetCreate,
     create,
+    prepareDelete,
+    confirmDelete,
+    cancelDelete,
   }
 }

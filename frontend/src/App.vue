@@ -10,7 +10,7 @@ const compactQuery = window.matchMedia('(max-width: 900px)')
 let pointerFrame = 0
 
 /** 屏幕左侧 30% 是唤出区，右侧 70% 自动收起侧栏。 */
-const SIDEBAR_REVEAL_RATIO = 0.15
+const SIDEBAR_REVEAL_RATIO = 0.2
 
 function handlePointerMove(event) {
   if (!showSidebar.value || compactQuery.matches) return

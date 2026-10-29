@@ -3,7 +3,11 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.tests.helpers import create_kit, upload_standard_image
+from backend.tests.helpers import (
+    add_confirmed_annotation,
+    create_kit,
+    upload_standard_image,
+)
 
 
 def test_create_kit_returns_defaults(client: TestClient) -> None:
@@ -176,3 +180,133 @@ def test_standard_image_updates_kit_state_and_publish_check(client: TestClient) 
         issue["code"] for issue in detail["publish_check"]["blocking_issues"]
     }
     assert blocking_codes == {"no_confirmed_annotations"}
+
+
+def test_publish_requires_confirmed_annotations_and_unpublish_restores_annotating(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+
+    blocked = client.post(f"/api/v1/kits/{kit['id']}/publish")
+    assert blocked.status_code == 409
+    error = blocked.json()["error"]
+    assert error["code"] == "kit_not_publishable"
+    assert {
+        issue["code"] for issue in error["details"]["blocking_issues"]
+    } == {"no_confirmed_annotations"}
+
+    add_confirmed_annotation(client, kit["id"], image["id"])
+    published = client.post(f"/api/v1/kits/{kit['id']}/publish")
+    assert published.status_code == 200, published.text
+    assert published.json()["data"]["status"] == "ready"
+    assert published.json()["data"]["publish_check"]["publishable"] is True
+
+    # 重复发布幂等，不报错。
+    again = client.post(f"/api/v1/kits/{kit['id']}/publish")
+    assert again.status_code == 200
+    assert again.json()["data"]["status"] == "ready"
+
+    # 已发布状态不允许删套件。
+    deleted = client.delete(f"/api/v1/kits/{kit['id']}")
+    assert deleted.status_code == 409
+    assert deleted.json()["error"]["code"] == "kit_published_locked"
+
+    unpublished = client.post(f"/api/v1/kits/{kit['id']}/unpublish")
+    assert unpublished.status_code == 200
+    assert unpublished.json()["data"]["status"] == "annotating"
+
+    # 下线后恢复可编辑。
+    assert client.delete(f"/api/v1/kits/{kit['id']}").status_code == 200
+
+
+def test_publish_rejects_duplicate_reference_designators(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    add_confirmed_annotation(
+        client, kit["id"], image["id"], reference_designator="R1"
+    )
+    add_confirmed_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        reference_designator="r1",
+        bbox_norm={"x": 0.4, "y": 0.4, "width": 0.2, "height": 0.2},
+    )
+
+    response = client.post(f"/api/v1/kits/{kit['id']}/publish")
+
+    assert response.status_code == 409
+    blocking = {
+        issue["code"]
+        for issue in response.json()["error"]["details"]["blocking_issues"]
+    }
+    assert blocking == {"duplicate_reference_designator"}
+
+
+def test_published_kit_rejects_standard_image_replacement(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    add_confirmed_annotation(client, kit["id"], image["id"])
+    assert client.post(f"/api/v1/kits/{kit['id']}/publish").status_code == 200
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/standard-image",
+        files={"file": ("new.png", b"not-an-image", "image/png")},
+        data={"auto_annotate": "false"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "kit_published_locked"
+
+
+def test_published_kit_rejects_metadata_and_annotation_changes(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    annotation = add_confirmed_annotation(client, kit["id"], image["id"])
+    assert client.post(f"/api/v1/kits/{kit['id']}/publish").status_code == 200
+
+    patch = client.patch(f"/api/v1/kits/{kit['id']}", json={"name": "改名"})
+    assert patch.status_code == 409
+    assert patch.json()["error"]["code"] == "kit_published_locked"
+
+    create = client.post(
+        f"/api/v1/kits/{kit['id']}/annotations",
+        json={
+            "image_id": image["id"],
+            "component_name": "电容",
+            "bbox_norm": {"x": 0.5, "y": 0.5, "width": 0.1, "height": 0.1},
+            "status": "candidate",
+        },
+    )
+    assert create.status_code == 409
+    assert create.json()["error"]["code"] == "kit_published_locked"
+
+    update = client.patch(
+        f"/api/v1/kits/{kit['id']}/annotations/{annotation['id']}",
+        json={"status": "rejected"},
+    )
+    assert update.status_code == 409
+
+    delete = client.delete(
+        f"/api/v1/kits/{kit['id']}/annotations/{annotation['id']}"
+    )
+    assert delete.status_code == 409
+
+    bulk = client.post(
+        f"/api/v1/kits/{kit['id']}/annotations/bulk-review",
+        json={"annotation_ids": [annotation["id"]], "action": "reject"},
+    )
+    assert bulk.status_code == 409
+    assert bulk.json()["error"]["code"] == "kit_published_locked"
+
+    # 查询与检测入口不受影响（这里只验证标注列表可读）。
+    listed = client.get(f"/api/v1/kits/{kit['id']}/annotations")
+    assert listed.status_code == 200
+    assert listed.json()["meta"]["total"] == 1

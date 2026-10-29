@@ -45,6 +45,8 @@ class Settings:
     max_image_pixels: int = 0
     # 未分配池保留天数：超期的手机上传图连同缩略图与文件登记一起惰性清理。
     inbox_retention_days: int = 7
+    # 检测记录回收站保留天数：删除的记录连同任务与产物暂存，超期物理删除。
+    trash_retention_days: int = 7
     default_page_size: int = 50
     max_page_size: int = 100
     cors_origin_regex: str = r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$"
@@ -139,6 +141,12 @@ class Settings:
         return self.data_dir / "jobs"
 
     @property
+    def trash_dir(self) -> Path:
+        """检测记录回收站：按套件分组，到期清理或按需还原。"""
+
+        return self.data_dir / "trash"
+
+    @property
     def detector_weight_candidates(self) -> tuple[Path, ...]:
         """按顺序扫描的权重位置。
 
@@ -174,6 +182,7 @@ def load_settings(
     - PCB_MAX_UPLOAD_BYTES / PCB_MAX_IMAGE_PIXELS：上传大小与像素上限，
       默认 0 表示不限制
     - PCB_INBOX_RETENTION_DAYS：未分配池保留天数（默认 7）
+    - PCB_TRASH_RETENTION_DAYS：检测记录回收站保留天数（默认 7）
     - PCB_CAMERA_WIDTH / PCB_CAMERA_HEIGHT：未指定分辨率时的请求值
     - PCB_CAMERA_FPS：请求的采集帧率
     - PCB_CAMERA_FOURCC：请求的像素格式（默认 MJPG；设为空字符串则不请求）
@@ -212,6 +221,7 @@ def load_settings(
         max_upload_bytes=_env_int("PCB_MAX_UPLOAD_BYTES", 0),
         max_image_pixels=_env_int("PCB_MAX_IMAGE_PIXELS", 0),
         inbox_retention_days=_env_int("PCB_INBOX_RETENTION_DAYS", 7),
+        trash_retention_days=_env_int("PCB_TRASH_RETENTION_DAYS", 7),
         camera_default_width=_env_int("PCB_CAMERA_WIDTH", 1280),
         camera_default_height=_env_int("PCB_CAMERA_HEIGHT", 720),
         camera_target_fps=_env_int("PCB_CAMERA_FPS", 30),

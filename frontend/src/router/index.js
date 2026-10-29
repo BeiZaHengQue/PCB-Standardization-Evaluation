@@ -4,6 +4,7 @@ import WorkspaceView from '../views/WorkspaceView.vue'
 import OverviewView from '../views/workspace/OverviewView.vue'
 import KitsView from '../views/workspace/KitsView.vue'
 import InboxView from '../views/workspace/InboxView.vue'
+import UploadView from '../views/workspace/UploadView.vue'
 import AnnotateView from '../views/workspace/AnnotateView.vue'
 import ReportsView from '../views/workspace/ReportsView.vue'
 import SystemView from '../views/workspace/SystemView.vue'
@@ -41,10 +42,16 @@ const routes = [
         meta: { title: '未分配池' },
       },
       {
+        path: 'upload',
+        name: 'workspace-upload',
+        component: UploadView,
+        meta: { title: '上传图片' },
+      },
+      {
         path: 'annotate',
         name: 'workspace-annotate',
         component: AnnotateView,
-        meta: { title: '标注任务' },
+        meta: { title: '标注查看' },
       },
       {
         path: 'reports',

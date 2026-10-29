@@ -58,6 +58,9 @@ class KitStore:
     def _preparations_file(self, kit_id: str) -> JsonFile:
         return JsonFile(self.kit_dir(kit_id) / "preparations.json")
 
+    def _detection_records_file(self, kit_id: str) -> JsonFile:
+        return JsonFile(self.kit_dir(kit_id) / "detection_records.json")
+
     def create(self, record: dict[str, Any]) -> None:
         self.kit_dir(record["id"]).mkdir(parents=True, exist_ok=True)
         self._images_file(record["id"]).write([])
@@ -149,6 +152,22 @@ class KitStore:
         records = self.list_preparations(kit_id)
         records.append(record)
         self._preparations_file(kit_id).write(records)
+
+    def save_preparations(
+        self, kit_id: str, preparations: list[dict[str, Any]]
+    ) -> None:
+        self._preparations_file(kit_id).write(preparations)
+
+    def list_detection_records(self, kit_id: str) -> list[dict[str, Any]]:
+        data = self._detection_records_file(kit_id).read([])
+        if not isinstance(data, list):
+            raise ValueError("detection_records.json 格式错误")
+        return data
+
+    def save_detection_records(
+        self, kit_id: str, records: list[dict[str, Any]]
+    ) -> None:
+        self._detection_records_file(kit_id).write(records)
 
     def write_image_bytes(
         self, kit_id: str, filename: str, data: bytes, *, subdir: str = "images"

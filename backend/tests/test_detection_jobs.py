@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import os
+import threading
 import time
 from collections.abc import Iterator
 from uuid import uuid4
@@ -11,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from backend.config.settings import Settings
 from backend.main import create_app
+from backend.services.pipeline_errors import PipelineError
 from backend.tests.helpers import (
     encode_image,
     make_board_scene,
@@ -638,3 +642,594 @@ def test_detection_report_skips_annotations_outside_template_frame(
     assert evaluation["reason"] == "annotations_not_in_template_coordinates"
     assert evaluation["skipped"] == 1
     assert evaluation["items"] == []
+
+
+def test_only_one_active_detection_job_per_kit(
+    detection_client: TestClient, monkeypatch
+) -> None:
+    client = detection_client
+    kit = create_kit(client)
+    upload_standard_image(client, kit["id"], auto_annotate=False)
+    first_image = upload_detection_image(client, kit["id"])["image"]
+    second_image = upload_detection_image(client, kit["id"])["image"]
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocked_run(job_id: str) -> None:
+        # 把任务挂在 running 之前，模拟一个长耗时检测；任务状态留在 queued。
+        started.set()
+        release.wait(timeout=10)
+
+    container = client.app.state.container
+    monkeypatch.setattr(container.job_service, "_run_detection", blocked_run)
+    try:
+        first = submit_detection_job(client, kit["id"], first_image["id"])
+        assert started.wait(timeout=5), "检测任务没有进入执行"
+
+        # 同输入的重复提交仍是幂等复用，不算第二个任务。
+        duplicate = submit_detection_job(client, kit["id"], first_image["id"])
+        assert duplicate["job_id"] == first["job_id"]
+        assert duplicate["deduplicated"] is True
+
+        # 不同输入的第二个检测任务被互斥拒绝。
+        conflict = client.post(
+            f"/api/v1/kits/{kit['id']}/detection-jobs",
+            json={"image_id": second_image["id"]},
+        )
+        assert conflict.status_code == 409, conflict.text
+        error = conflict.json()["error"]
+        assert error["code"] == "detection_job_running"
+        assert error["details"]["job_id"] == first["job_id"]
+    finally:
+        release.set()
+
+
+def _wait_until_missing(client: TestClient, job_id: str, timeout: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if client.get(f"/api/v1/jobs/{job_id}").status_code == 404:
+            return
+        time.sleep(0.02)
+    pytest.fail("任务没有被删除")
+
+
+def test_cancel_running_detection_job_deletes_job_and_artifacts(
+    detection_client: TestClient, monkeypatch
+) -> None:
+    client = detection_client
+    kit = create_kit(client)
+    upload_standard_image(client, kit["id"], auto_annotate=False)
+    image = upload_detection_image(client, kit["id"])["image"]
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_run(kit_id, source, *, run=None, progress=None):
+        progress(0.2, "preparing", "提取待测板面")
+        started.set()
+        release.wait(timeout=10)
+        # 取消标记在这里生效，抛内部取消异常。
+        progress(0.4, "aligning", "配准到标准模板")
+        pytest.fail("取消后不应继续执行")
+
+    container = client.app.state.container
+    monkeypatch.setattr(
+        container.job_service.pipeline, "run_detection", slow_run
+    )
+    job = submit_detection_job(client, kit["id"], image["id"])
+    assert started.wait(timeout=5), "检测任务没有进入执行"
+    raw = container.job_service.store.get(job["job_id"])
+    run_dir = container.settings.data_dir / "kits" / kit["id"] / raw["run_dir"]
+    assert run_dir.is_dir()
+
+    try:
+        response = client.post(f"/api/v1/jobs/{job['job_id']}/cancel")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["deleted"] is False
+    finally:
+        release.set()
+
+    _wait_until_missing(client, job["job_id"])
+    assert not run_dir.exists()
+    listed = client.get("/api/v1/jobs", params={"kit_id": kit["id"]}).json()
+    assert listed["meta"]["total"] == 0
+    # 取消不写检测记录，套件检测权也已释放。
+    assert list_detection_records(client, kit["id"])["meta"]["total"] == 0
+    assert not detection_claim_path(client, kit["id"]).exists()
+
+
+def test_unknown_detection_error_deletes_job(
+    detection_client: TestClient, monkeypatch
+) -> None:
+    client = detection_client
+    kit = create_kit(client)
+    upload_standard_image(client, kit["id"], auto_annotate=False)
+    image = upload_detection_image(client, kit["id"])["image"]
+
+    def boom(kit_id, source, *, run=None, progress=None):
+        raise RuntimeError("意外崩溃")
+
+    container = client.app.state.container
+    monkeypatch.setattr(container.job_service.pipeline, "run_detection", boom)
+    job = submit_detection_job(client, kit["id"], image["id"])
+
+    _wait_until_missing(client, job["job_id"])
+    assert client.get("/api/v1/jobs").json()["meta"]["total"] == 0
+    # 未知中断同样不写记录，且不能让套件一直卡在"检测中"。
+    assert list_detection_records(client, kit["id"])["meta"]["total"] == 0
+    assert not detection_claim_path(client, kit["id"]).exists()
+
+
+def test_business_detection_failure_keeps_job(
+    detection_client: TestClient, monkeypatch
+) -> None:
+    client = detection_client
+    kit = create_kit(client)
+    upload_standard_image(client, kit["id"], auto_annotate=False)
+    image = upload_detection_image(client, kit["id"])["image"]
+
+    def fail(kit_id, source, *, run=None, progress=None):
+        raise PipelineError(
+            "detection_failed", "待测板面提取失败", stage="preparing"
+        )
+
+    container = client.app.state.container
+    monkeypatch.setattr(container.job_service.pipeline, "run_detection", fail)
+    job = submit_detection_job(client, kit["id"], image["id"])
+
+    detail = wait_for_detection_job(client, job["job_id"])
+    assert detail["status"] == "failed"
+    assert detail["error"]["code"] == "detection_failed"
+
+
+def list_detection_records(
+    client: TestClient, kit_id: str, **params
+) -> dict:
+    response = client.get(
+        f"/api/v1/kits/{kit_id}/detection-records", params=params
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def get_detection_record(
+    client: TestClient, kit_id: str, record_id: str
+) -> dict:
+    response = client.get(
+        f"/api/v1/kits/{kit_id}/detection-records/{record_id}"
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["data"]
+
+
+def detection_claim_path(client: TestClient, kit_id: str):
+    data_dir = client.app.state.container.settings.data_dir
+    return data_dir / "kits" / kit_id / "detection.claim"
+
+
+def test_detection_records_one_entry_per_run(detection_client: TestClient) -> None:
+    """每次检测成功各留一条记录，详情能回读当时的完整报告。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    other = create_kit(client, "另一个套件")
+    moving = upload_scene(
+        client,
+        kit["id"],
+        make_board_scene(angle=9.0, offset=(90, -40))[0],
+        "moving.png",
+    )
+    upload_scene(client, kit["id"], make_board_scene(offset=(-188, 0))[0], "standard.png")
+
+    first = wait_for_detection_job(
+        client,
+        submit_detection_job(client, kit["id"], moving["image"]["id"])["job_id"],
+    )
+    second = wait_for_detection_job(
+        client,
+        submit_detection_job(client, kit["id"], moving["image"]["id"])["job_id"],
+    )
+    assert first["status"] == "succeeded", first
+    assert second["status"] == "succeeded", second
+
+    listing = list_detection_records(client, kit["id"])
+    assert listing["meta"] == {"total": 2, "limit": 20, "offset": 0}
+    newest, oldest = listing["data"]
+    assert newest["job_id"] == second["id"]
+    assert oldest["job_id"] == first["id"]
+    assert newest["status"] == "succeeded"
+    assert newest["source"] == {
+        "kind": "image",
+        "image_id": moving["image"]["id"],
+        "preparation_id": None,
+        "capture_count": 0,
+    }
+    assert newest["report_url"] == second["result"]["report_url"]
+    assert newest["aligned_image_url"] == second["result"]["aligned_image_url"]
+    assert (
+        newest["evaluation"]["status"]
+        == second["result"]["evaluation"]["status"]
+    )
+    assert newest["evaluation"]["summary"] == second["result"]["evaluation"]["summary"]
+    assert newest["error"] is None
+    assert newest["finished_at"] >= newest["created_at"]
+    assert newest["warnings_count"] == len(second["result"]["quality"]["warnings"])
+
+    detail = get_detection_record(client, kit["id"], newest["id"])
+    assert detail["record"]["id"] == newest["id"]
+    report = detail["report"]
+    assert report["report_version"] == 1
+    assert report["detection"]["job_id"] == second["id"]
+    assert report["evaluation"] == second["result"]["evaluation"]
+
+    # 分页：limit=1 时只回最新一条，total 保持全量。
+    page = list_detection_records(client, kit["id"], limit=1, offset=1)
+    assert page["meta"]["total"] == 2
+    assert [record["id"] for record in page["data"]] == [oldest["id"]]
+
+    # 记录按套件隔离。
+    assert list_detection_records(client, other["id"])["meta"]["total"] == 0
+
+
+def test_failed_detection_writes_record_without_report(
+    detection_client: TestClient,
+) -> None:
+    """业务失败也记一条，记录里保留错误码与原因，不生成报告。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    blank = np.full((600, 800, 3), (20, 20, 20), dtype=np.uint8)
+    moving = upload_scene(client, kit["id"], blank, "blank.png")
+    upload_scene(client, kit["id"], make_board_scene()[0], "standard.png")
+
+    job = wait_for_detection_job(
+        client,
+        submit_detection_job(client, kit["id"], moving["image"]["id"])["job_id"],
+    )
+    assert job["status"] == "failed", job
+
+    listing = list_detection_records(client, kit["id"])
+    assert listing["meta"]["total"] == 1
+    [record] = listing["data"]
+    assert record["status"] == "failed"
+    assert record["job_id"] == job["id"]
+    assert record["report_url"] is None
+    assert record["evaluation"] is None
+    assert record["error"]["code"] == "normalize_moving_board_failed"
+    assert record["error"]["details"]["reason"] == "moving_board"
+
+    detail = get_detection_record(client, kit["id"], record["id"])
+    assert detail["report"] is None
+    # 失败任务结束同样释放套件检测权。
+    assert not detection_claim_path(client, kit["id"]).exists()
+
+
+def test_delete_detection_records_single_and_bulk(
+    detection_client: TestClient,
+) -> None:
+    """删记录连同任务与 run 产物移入回收站，接口里不再可见。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    moving = upload_scene(
+        client,
+        kit["id"],
+        make_board_scene(angle=9.0, offset=(90, -40))[0],
+        "moving.png",
+    )
+    upload_scene(client, kit["id"], make_board_scene(offset=(-188, 0))[0], "standard.png")
+
+    jobs = [
+        wait_for_detection_job(
+            client,
+            submit_detection_job(client, kit["id"], moving["image"]["id"])["job_id"],
+        )
+        for _ in range(3)
+    ]
+    records = list_detection_records(client, kit["id"])["data"]
+    assert len(records) == 3
+    assert {record["job_id"] for record in records} == {job["id"] for job in jobs}
+
+    deleted = client.delete(
+        f"/api/v1/kits/{kit['id']}/detection-records/{records[0]['id']}"
+    )
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["data"] == {
+        "deleted": True,
+        "record_id": records[0]["id"],
+        "trashed": True,
+    }
+    assert list_detection_records(client, kit["id"])["meta"]["total"] == 2
+    # 任务与产物一起进了回收站，任务接口与报告都不再可读。
+    job_id = records[0]["job_id"]
+    assert client.get(f"/api/v1/detection-jobs/{job_id}").status_code == 404
+    assert (
+        client.get(f"/api/v1/detection-jobs/{job_id}/report").status_code == 404
+    )
+    trash = client.get(f"/api/v1/kits/{kit['id']}/detection-records/trash")
+    assert trash.status_code == 200, trash.text
+    assert trash.json()["meta"]["total"] == 1
+    [entry] = trash.json()["data"]
+    assert entry["record_id"] == records[0]["id"]
+    assert entry["job_id"] == job_id
+    assert entry["status"] == "succeeded"
+
+    again = client.delete(
+        f"/api/v1/kits/{kit['id']}/detection-records/{records[0]['id']}"
+    )
+    assert again.status_code == 404
+    assert again.json()["error"]["code"] == "detection_record_not_found"
+
+    unknown = str(uuid4())
+    remaining = [record["id"] for record in records[1:]]
+    bulk = client.post(
+        f"/api/v1/kits/{kit['id']}/detection-records/bulk-delete",
+        json={"record_ids": [*remaining, unknown]},
+    )
+    assert bulk.status_code == 200, bulk.text
+    assert bulk.json()["data"] == {
+        "deleted": 2,
+        "missing": [unknown],
+        "trashed": 2,
+    }
+    assert list_detection_records(client, kit["id"])["meta"]["total"] == 0
+    assert (
+        client.get(
+            f"/api/v1/kits/{kit['id']}/detection-records/trash"
+        ).json()["meta"]["total"]
+        == 3
+    )
+
+    empty = client.post(
+        f"/api/v1/kits/{kit['id']}/detection-records/bulk-delete",
+        json={"record_ids": []},
+    )
+    assert empty.status_code == 422
+    assert empty.json()["error"]["code"] == "validation_error"
+
+    malformed = client.post(
+        f"/api/v1/kits/{kit['id']}/detection-records/bulk-delete",
+        json={"record_ids": ["not-a-uuid"]},
+    )
+    assert malformed.status_code == 422
+    assert malformed.json()["error"]["code"] == "validation_error"
+
+
+def test_detection_record_trash_restore_and_purge(
+    detection_client: TestClient,
+) -> None:
+    """回收站里的记录能还原成完整可用的记录，也能立即彻底删除。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    moving = upload_scene(
+        client,
+        kit["id"],
+        make_board_scene(angle=9.0, offset=(90, -40))[0],
+        "moving.png",
+    )
+    upload_scene(client, kit["id"], make_board_scene(offset=(-188, 0))[0], "standard.png")
+
+    job = wait_for_detection_job(
+        client,
+        submit_detection_job(client, kit["id"], moving["image"]["id"])["job_id"],
+    )
+    [record] = list_detection_records(client, kit["id"])["data"]
+    overlay_url = record["overlay_image_url"]
+    assert overlay_url
+    assert client.get(overlay_url).status_code == 200
+
+    deleted = client.delete(
+        f"/api/v1/kits/{kit['id']}/detection-records/{record['id']}"
+    )
+    assert deleted.status_code == 200, deleted.text
+    # 产物随 run 目录移走，原链接失效。
+    assert client.get(overlay_url).status_code == 404
+
+    restored = client.post(
+        f"/api/v1/kits/{kit['id']}/detection-records/trash/{record['id']}/restore"
+    )
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["data"] == {
+        "restored": True,
+        "record_id": record["id"],
+    }
+    # 记录、任务、报告与产物一起回来。
+    assert list_detection_records(client, kit["id"])["meta"]["total"] == 1
+    detail = get_detection_record(client, kit["id"], record["id"])
+    assert detail["report"] is not None
+    assert client.get(f"/api/v1/detection-jobs/{job['id']}").status_code == 200
+    assert client.get(overlay_url).status_code == 200
+    assert (
+        client.get(
+            f"/api/v1/kits/{kit['id']}/detection-records/trash"
+        ).json()["meta"]["total"]
+        == 0
+    )
+
+    # 条目已离开回收站，重复还原返回 404。
+    again = client.post(
+        f"/api/v1/kits/{kit['id']}/detection-records/trash/{record['id']}/restore"
+    )
+    assert again.status_code == 404
+    assert again.json()["error"]["code"] == "trash_record_not_found"
+
+    # 再删一次后立即彻底删：记录不会回来。
+    assert (
+        client.delete(
+            f"/api/v1/kits/{kit['id']}/detection-records/{record['id']}"
+        ).status_code
+        == 200
+    )
+    purged = client.delete(
+        f"/api/v1/kits/{kit['id']}/detection-records/trash/{record['id']}"
+    )
+    assert purged.status_code == 200, purged.text
+    assert purged.json()["data"] == {"deleted": True, "record_id": record["id"]}
+    assert (
+        client.post(
+            f"/api/v1/kits/{kit['id']}/detection-records/trash/{record['id']}/restore"
+        ).status_code
+        == 404
+    )
+    assert list_detection_records(client, kit["id"])["meta"]["total"] == 0
+
+
+def test_detection_record_trash_bulk_all_and_clear(
+    detection_client: TestClient,
+) -> None:
+    """``all=true`` 删除全部记录，清空回收站立即物理删除。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    moving = upload_scene(
+        client,
+        kit["id"],
+        make_board_scene(angle=9.0, offset=(90, -40))[0],
+        "moving.png",
+    )
+    upload_scene(client, kit["id"], make_board_scene(offset=(-188, 0))[0], "standard.png")
+
+    for _ in range(2):
+        wait_for_detection_job(
+            client,
+            submit_detection_job(client, kit["id"], moving["image"]["id"])["job_id"],
+        )
+
+    bulk = client.post(
+        f"/api/v1/kits/{kit['id']}/detection-records/bulk-delete",
+        json={"all": True},
+    )
+    assert bulk.status_code == 200, bulk.text
+    assert bulk.json()["data"] == {"deleted": 2, "missing": [], "trashed": 2}
+    assert list_detection_records(client, kit["id"])["meta"]["total"] == 0
+    assert (
+        client.get(
+            f"/api/v1/kits/{kit['id']}/detection-records/trash"
+        ).json()["meta"]["total"]
+        == 2
+    )
+
+    cleared = client.delete(f"/api/v1/kits/{kit['id']}/detection-records/trash")
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["data"] == {"deleted": 2}
+    assert (
+        client.get(
+            f"/api/v1/kits/{kit['id']}/detection-records/trash"
+        ).json()["meta"]["total"]
+        == 0
+    )
+
+
+def test_expired_trash_entries_are_purged(
+    detection_client: TestClient,
+) -> None:
+    """超过保留期的回收站条目物理删除，不等手动清空。"""
+
+    client = detection_client
+    container = client.app.state.container
+    kit = create_kit(client)
+    moving = upload_scene(
+        client,
+        kit["id"],
+        make_board_scene(angle=9.0, offset=(90, -40))[0],
+        "moving.png",
+    )
+    upload_scene(client, kit["id"], make_board_scene(offset=(-188, 0))[0], "standard.png")
+
+    wait_for_detection_job(
+        client,
+        submit_detection_job(client, kit["id"], moving["image"]["id"])["job_id"],
+    )
+    [record] = list_detection_records(client, kit["id"])["data"]
+    assert (
+        client.delete(
+            f"/api/v1/kits/{kit['id']}/detection-records/{record['id']}"
+        ).status_code
+        == 200
+    )
+
+    entry = container.trash_store.entry_dir(kit["id"], record["id"])
+    assert entry.is_dir()
+    meta_path = entry / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["deleted_at"] = "2020-01-01T00:00:00+08:00"
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    assert container.trash_store.purge_expired(retention_days=0) == 0
+    assert container.detection_record_service.purge_expired_trash() == 1
+    assert not entry.exists()
+
+
+def test_detection_records_are_validated(detection_client: TestClient) -> None:
+    client = detection_client
+    kit = create_kit(client)
+
+    assert list_detection_records(client, kit["id"])["meta"]["total"] == 0
+
+    unknown_kit = client.get(
+        f"/api/v1/kits/{uuid4()}/detection-records"
+    )
+    assert unknown_kit.status_code == 404
+    assert unknown_kit.json()["error"]["code"] == "kit_not_found"
+
+    missing = client.get(
+        f"/api/v1/kits/{kit['id']}/detection-records/{uuid4()}"
+    )
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "detection_record_not_found"
+
+    malformed = client.get(
+        f"/api/v1/kits/{kit['id']}/detection-records/not-a-uuid"
+    )
+    assert malformed.status_code == 422
+    assert malformed.json()["error"]["code"] == "validation_error"
+
+
+def test_detection_claim_blocks_and_recovers_stale_marker(
+    detection_client: TestClient,
+) -> None:
+    """claim 文件是互斥的权威来源；没有对应任务的陈旧标记会被清理。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    upload_scene(client, kit["id"], make_board_scene()[0], "standard.png")
+    image = upload_detection_image(
+        client,
+        kit["id"],
+        data=encode_image(make_board_scene(angle=5.0)[0]),
+        filename="moving.png",
+    )["image"]
+
+    claim = detection_claim_path(client, kit["id"])
+    orphan_job_id = str(uuid4())
+    claim.write_text(
+        json.dumps({"job_id": orphan_job_id, "acquired_at": "2026-01-01T00:00:00Z"}),
+        encoding="utf-8",
+    )
+
+    blocked = client.post(
+        f"/api/v1/kits/{kit['id']}/detection-jobs", json={"image_id": image["id"]}
+    )
+    assert blocked.status_code == 409, blocked.text
+    error = blocked.json()["error"]
+    assert error["code"] == "detection_job_running"
+    assert error["details"]["job_id"] == orphan_job_id
+
+    # 超过宽限期仍找不到持有者：按陈旧标记清理，允许重新提交。
+    stale = time.time() - 3600
+    os.utime(claim, (stale, stale))
+    job = wait_for_detection_job(
+        client,
+        submit_detection_job(client, kit["id"], image["id"])["job_id"],
+    )
+    assert job["status"] == "succeeded", job
+    assert not claim.exists()
+
+    # 前一个任务结束后，新的检测可以正常提交。
+    again = wait_for_detection_job(
+        client,
+        submit_detection_job(client, kit["id"], image["id"])["job_id"],
+    )
+    assert again["status"] == "succeeded", again

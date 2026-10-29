@@ -110,6 +110,8 @@ def assign_inbox_images(
     后续「板面处理 → 冻结模板 → 自动标注」由前端按顺序调用现有接口。
     """
 
+    if payload.role == "standard":
+        container.job_service.assert_kit_idle(str(kit_id))
     result = container.inbox_service.assign(
         str(kit_id),
         image_ids=[str(image_id) for image_id in payload.image_ids],

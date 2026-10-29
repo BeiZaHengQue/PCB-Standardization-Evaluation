@@ -101,6 +101,11 @@ defineProps({
   transform: none;
 }
 
+.base-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .base-button:focus-visible {
   outline: 3px solid rgba(15, 107, 82, 0.35);
   outline-offset: 3px;

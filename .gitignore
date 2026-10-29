@@ -22,7 +22,7 @@ docs/adr/
 docs/plans/
 .scratch/
 
-# 内部开发文档（与北子之间的记录，不进仓库；仓库只留面向前端的接口文档）
+# 内部开发文档
 docs/TODO.md
 docs/DEVELOPMENT_LOG.md
 docs/API_CONTRACT.md
@@ -40,8 +40,9 @@ docs/后端接口规范与前后端联调契约.md
 #logs/
 
 # Frontend
-app/frontend/node_modules/
-app/frontend/dist/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
 
 # PyInstaller / generic build
 *.spec

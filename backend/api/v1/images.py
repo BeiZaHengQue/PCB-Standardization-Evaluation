@@ -10,6 +10,7 @@ from backend.api.responses import IMAGE_ERROR_RESPONSES, KIT_ERROR_RESPONSES
 from backend.core.errors import FILE_TOO_LARGE, AppError
 from backend.schemas.common import ListResponse, ResponseMeta, SingleResponse
 from backend.schemas.image import (
+    DeleteImageData,
     DetectionImageUploadData,
     ImageAsset,
     StandardImageUploadData,
@@ -55,6 +56,11 @@ async def upload_standard_image(
     file: Annotated[UploadFile, File(...)],
     auto_annotate: Annotated[bool, Form()] = True,
 ) -> SingleResponse[StandardImageUploadData]:
+    # 已发布套件必须先下线；自动标注等任务运行中也不允许换标准图。
+    kit = container.kit_service.get(str(kit_id))
+    container.kit_service.assert_editable(kit, action="更换标准图")
+    container.job_service.assert_kit_idle(str(kit_id))
+
     data = await read_upload_limited(file, container.settings.max_upload_bytes)
     result = container.image_service.upload_standard_image(
         str(kit_id),
@@ -92,12 +98,36 @@ async def upload_detection_image(
 ) -> SingleResponse[DetectionImageUploadData]:
     """上传待测板图片；不会修改套件的标准图或标准模板引用。"""
 
+    # 新增待测图同样改动了套件内容，已发布时先下线。
+    kit = container.kit_service.get(str(kit_id))
+    container.kit_service.assert_editable(kit, action="新增待测图片")
+
     data = await read_upload_limited(file, container.settings.max_upload_bytes)
     result = container.image_service.upload_detection_image(
         str(kit_id), filename=file.filename, data=data
     )
     return SingleResponse[DetectionImageUploadData](
         data=DetectionImageUploadData(**result), request_id=request_id
+    )
+
+
+@router.delete(
+    "/{kit_id}/images/{image_id}",
+    response_model=SingleResponse[DeleteImageData],
+    responses=IMAGE_ERROR_RESPONSES,
+)
+def delete_image(
+    kit_id: UUID,
+    image_id: UUID,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+) -> SingleResponse[DeleteImageData]:
+    # 有排队/运行中的任务时删图会让任务读到已删除的文件。
+    container.job_service.assert_kit_idle(str(kit_id))
+    # 删除图片不再是物理删除：图退回未分配池，7 天内可重新分配或手动删除。
+    result = container.inbox_service.return_from_kit(str(kit_id), str(image_id))
+    return SingleResponse[DeleteImageData](
+        data=DeleteImageData(**result), request_id=request_id
     )
 
 

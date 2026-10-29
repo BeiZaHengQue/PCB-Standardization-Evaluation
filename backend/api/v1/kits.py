@@ -6,7 +6,11 @@ from uuid import UUID
 from fastapi import APIRouter, Query
 
 from backend.api.deps import ContainerDep, RequestIdDep
-from backend.api.responses import KIT_DELETE_ERROR_RESPONSES, KIT_ERROR_RESPONSES
+from backend.api.responses import (
+    KIT_DELETE_ERROR_RESPONSES,
+    KIT_ERROR_RESPONSES,
+    KIT_PUBLISH_ERROR_RESPONSES,
+)
 from backend.schemas.common import ListResponse, ResponseMeta, SingleResponse
 from backend.schemas.kit import (
     DeleteKitData,
@@ -97,6 +101,40 @@ def patch_kit(
     )
 
 
+@router.post(
+    "/{kit_id}/publish",
+    response_model=SingleResponse[KitDetail],
+    responses=KIT_PUBLISH_ERROR_RESPONSES,
+)
+def publish_kit(
+    kit_id: UUID,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+) -> SingleResponse[KitDetail]:
+    kit = container.kit_service.publish(str(kit_id))
+    return SingleResponse[KitDetail](
+        data=KitDetail(**container.kit_service.detail_view(kit)),
+        request_id=request_id,
+    )
+
+
+@router.post(
+    "/{kit_id}/unpublish",
+    response_model=SingleResponse[KitDetail],
+    responses=KIT_PUBLISH_ERROR_RESPONSES,
+)
+def unpublish_kit(
+    kit_id: UUID,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+) -> SingleResponse[KitDetail]:
+    kit = container.kit_service.unpublish(str(kit_id))
+    return SingleResponse[KitDetail](
+        data=KitDetail(**container.kit_service.detail_view(kit)),
+        request_id=request_id,
+    )
+
+
 @router.delete(
     "/{kit_id}",
     response_model=SingleResponse[DeleteKitData],
@@ -110,6 +148,10 @@ def delete_kit(
     # 有排队/运行中的任务时删套件会让任务在磁盘上越界写入，先拦下来。
     container.job_service.assert_kit_idle(str(kit_id))
     result = container.kit_service.delete(str(kit_id))
+    # 套件目录已删，其任务文件一并删除，之后用 job_id 查询返回 404。
+    container.job_service.delete_kit_jobs(result["kit_id"])
+    # 回收站里属于该套件的条目也一并物理删除：套件已不存在，留着只会不可达。
+    container.trash_store.clear_kit(result["kit_id"])
     return SingleResponse[DeleteKitData](
         data=DeleteKitData(**result), request_id=request_id
     )

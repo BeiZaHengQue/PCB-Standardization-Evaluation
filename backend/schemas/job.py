@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -73,6 +74,14 @@ class JobCreatedData(BaseModel):
     status: JobStatus
     # 同输入任务仍在排队/运行时复用已有任务，不再新建。
     deduplicated: bool = False
+
+
+class CancelJobData(BaseModel):
+    """取消结果；运行中任务要等检查点才删除，所以单独给出 deleted。"""
+
+    job_id: str
+    cancelled: bool = True
+    deleted: bool
 
 
 class JobErrorData(BaseModel):
@@ -213,6 +222,97 @@ class JobSummary(BaseModel):
     created_at: str
     updated_at: str
     error: JobErrorData | None
+
+
+class DetectionRecordSource(BaseModel):
+    """本次检测的图片来源：采集帧拼接、已准备板面或单张图片。"""
+
+    kind: Literal["image", "preparation", "captures"]
+    image_id: str | None = None
+    preparation_id: str | None = None
+    capture_count: int = 0
+
+
+class DetectionRecordSummary(BaseModel):
+    """记录列表项：只放摘要，完整报告走详情接口。"""
+
+    id: str
+    job_id: str
+    status: Literal["succeeded", "failed"]
+    created_at: str
+    finished_at: str
+    source: DetectionRecordSource
+    template_id: str | None = None
+    aligned_image_url: str | None = None
+    overlay_image_url: str | None = None
+    report_url: str | None = None
+    evaluation: dict[str, Any] | None = None
+    warnings_count: int = 0
+    review_required: bool = False
+    error: JobErrorData | None = None
+
+
+class DetectionRecordDetail(BaseModel):
+    record: DetectionRecordSummary
+    report: dict[str, Any] | None = None
+
+
+class DeleteDetectionRecordData(BaseModel):
+    deleted: bool = True
+    record_id: str
+    # 记录连同任务与产物移入回收站，保留期内可还原。
+    trashed: bool = True
+
+
+class BulkDeleteDetectionRecords(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    record_ids: list[UUID] = Field(default_factory=list)
+    # 删除该套件当前全部记录；与 record_ids 二选一，优先 all。
+    all: bool = False
+
+    @model_validator(mode="after")
+    def _require_targets(self) -> "BulkDeleteDetectionRecords":
+        if not self.all and not self.record_ids:
+            raise ValueError("record_ids 不能为空；删除全部请传 all=true")
+        return self
+
+
+class BulkDeleteDetectionRecordsData(BaseModel):
+    deleted: int
+    # 记录不存在或已被删掉的 id；批量删除不因个别缺失整批失败。
+    missing: list[str] = Field(default_factory=list)
+    trashed: int = 0
+
+
+class TrashRecordSummary(BaseModel):
+    """回收站条目：原记录的摘要 + 删除时间，不含完整报告。"""
+
+    record_id: str
+    kit_id: str
+    job_id: str | None = None
+    deleted_at: str
+    status: Literal["succeeded", "failed"] | None = None
+    source: DetectionRecordSource | None = None
+    finished_at: str | None = None
+    evaluation: dict[str, Any] | None = None
+    warnings_count: int | None = None
+    review_required: bool | None = None
+    error: JobErrorData | None = None
+
+
+class RestoreTrashRecordData(BaseModel):
+    restored: bool = True
+    record_id: str
+
+
+class PurgeTrashRecordData(BaseModel):
+    deleted: bool = True
+    record_id: str
+
+
+class ClearTrashData(BaseModel):
+    deleted: int
 
 
 class FromStitchRequest(BaseModel):

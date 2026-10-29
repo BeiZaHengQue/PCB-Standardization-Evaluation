@@ -4,7 +4,7 @@
 
 > 本文件描述**真实已实现状态**。计划中的能力会明确标注为未实现，不会把接口占位当作功能完成。
 
-## 当前状态（2026-10-26）
+## 当前状态（2026-10-27）
 
 已实现：
 
@@ -26,14 +26,21 @@
 - 标准模板冻结：从板面准备结果生成带版本的模板，检测只消费已冻结模板
 - 异步检测任务：加载标准模板 → 处理待测板 → 对齐，输出对齐图、叠加图与 JSON 报告
 - 检测报告：记录来源、模板版本、各阶段质量、产物与逐框元件评估结论
+- 检测记录：一次检测一条记录（成功与业务失败都记），摘要走列表、完整报告走详情，
+  支持单条删除与批量删除，不设容量上限
+- 检测互斥：同一套件同一时间只允许一个检测任务，以 `detection.claim` 文件为准，多进程有效
 - 元件评估：按已确认标注逐一做归一化互相关比对，输出 `pass/shifted/changed/unknown`
   与分数，只给逐框结论、不计算总分
 - 自动标注：YOLO 权重检测元器件，产出 `candidate` 候选框；支持人工增删、移动、缩放与批量复核
 - 标注 CRUD 与按图片/状态/来源过滤
-- pytest 自动化测试（248 个用例，2026-10-26 全量通过）
+- pytest 自动化测试（271 个用例，2026-10-27 全量通过）
 
-**未实现**：BOM 解析、发布接口、元件类型识别。面向前端的完整接口说明见
+**未实现**：BOM 解析、元件类型识别、`archived` 入口。
+面向前端的完整接口说明见
 `docs/前端接口文档.md`（含未实现清单）。
+
+**分工（2026-10-27 起）**：正式 Vue 前端与检测模型训练由两位同事负责；本仓库后端
+只维护接口、`frontend/mvp` 简易验证页与模型加载约定，不跟随同事的前端/训练改动。
 
 ### 业务流程（当前实现）
 
@@ -148,9 +155,12 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | GET | `/api/v1/kits/{kit_id}` |
 | PATCH | `/api/v1/kits/{kit_id}` |
 | DELETE | `/api/v1/kits/{kit_id}` |
+| POST | `/api/v1/kits/{kit_id}/publish` |
+| POST | `/api/v1/kits/{kit_id}/unpublish` |
 | POST | `/api/v1/kits/{kit_id}/standard-image` |
 | POST | `/api/v1/kits/{kit_id}/images` |
 | GET | `/api/v1/kits/{kit_id}/images` |
+| DELETE | `/api/v1/kits/{kit_id}/images/{image_id}` |
 | GET | `/api/v1/files/{file_id}` |
 | POST | `/api/v1/inbox/images` |
 | GET | `/api/v1/inbox/images` |
@@ -177,6 +187,14 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | POST | `/api/v1/kits/{kit_id}/detection-jobs` |
 | GET | `/api/v1/detection-jobs/{job_id}` |
 | GET | `/api/v1/detection-jobs/{job_id}/report` |
+| GET | `/api/v1/kits/{kit_id}/detection-records` |
+| GET | `/api/v1/kits/{kit_id}/detection-records/{record_id}` |
+| DELETE | `/api/v1/kits/{kit_id}/detection-records/{record_id}` |
+| POST | `/api/v1/kits/{kit_id}/detection-records/bulk-delete` |
+| GET | `/api/v1/kits/{kit_id}/detection-records/trash` |
+| POST | `/api/v1/kits/{kit_id}/detection-records/trash/{record_id}/restore` |
+| DELETE | `/api/v1/kits/{kit_id}/detection-records/trash/{record_id}` |
+| DELETE | `/api/v1/kits/{kit_id}/detection-records/trash` |
 | POST | `/api/v1/kits/{kit_id}/annotations/auto` |
 | GET | `/api/v1/kits/{kit_id}/annotations` |
 | POST | `/api/v1/kits/{kit_id}/annotations` |
@@ -194,6 +212,9 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 - 未分配图记录在 `data/inbox/index.json`，与套件无关；`file_registry.json` 里 `kit_id=None`。
 - `GET /api/v1/inbox/images` 列缩略图，`GET .../thumbnail` 返回长边 480 的 JPEG。
 - 超过 `PCB_INBOX_RETENTION_DAYS`（默认 7 天）的图在下次访问时惰性清理。
+- `DELETE /api/v1/inbox/images/{file_id}` 是物理删除。套件里「删除图片」只是退回
+  未分配池：原图移回 `data/inbox/images/`，`file_id` 不变，`uploaded_at` 重置为
+  退回时刻，7 天保留从退回时重新计时。
 - `POST /api/v1/kits/{kit_id}/inbox-images` 把选中的图移入套件；`role=standard`
   必须恰好 1 张，会切换标准图并清空模板，需要重新走板面处理 → 冻结 → 自动标注。
   任一张失败整体回滚。
@@ -279,7 +300,9 @@ POST /api/v1/kits/{kit_id}/standard-image/from-stitch
   自动补配预测重叠 ≥15% 的非相邻帧对，额外帧对配准失败只丢弃该边。
 - 至少 2 张；重复、非 UUID、不属于任何采集会话的 `capture_id` 返回 `422`。
 - 任务在单工作线程中串行执行，避免与相机抓帧线程抢满 CPU；状态和进度写入 `data/jobs/{job_id}.json`。
-- 轮询 `GET /api/v1/stitching-jobs/{job_id}`，状态为 `queued`、`running`、`succeeded`、`failed`、`cancelled`。当前没有取消接口，不会产生 `cancelled`。
+- 轮询 `GET /api/v1/stitching-jobs/{job_id}`，状态为 `queued`、`running`、`succeeded`、`failed`。
+  `POST /api/v1/jobs/{job_id}/cancel` 会直接删除任务记录与 run 目录（运行中的任务在阶段检查点删除），
+  因此不会产生 `cancelled` 终态；轮询收到 `404` 即表示任务已取消。
 - 失败时 `error.code` 为 `stitching_failed`，`error.details.reason` 给出具体原因，`error.details.quality` 给出数值指标，失败诊断图 URL 在 `error.details.diagnostic_image_url`。
 - 成功时 `result` 包含 `image_id`、尺寸、`relative_url`、质量摘要和诊断图 URL；拼接图会追加到套件图片列表，`kind=standard_stitched`。
 - 无论成功还是失败，逐帧/逐对指标都会写成质量 JSON：
@@ -355,6 +378,7 @@ POST /api/v1/kits/{kit_id}/standard-template
 
 - 从板面处理结果生成带版本的 `standard_template`，并让标准图指向模板来源图。
 - 冻结后套件状态变为 `annotating`；再次冻结同一套件版本号递增。
+- 已发布（`ready`）的套件需先 `POST /kits/{kit_id}/unpublish` 才能冻结/更换模板。
 - 重新上传/更换标准图会清空旧模板，避免检测继续使用失效坐标基准。
 - 返回 `template`、`image` 和告警。来源图片已不在套件列表时返回 `standard_source_image_missing` 告警。
 
@@ -382,7 +406,35 @@ GET  /api/v1/jobs/{job_id}
 - 失败时保留阶段码 `normalize_reference_board_failed` /
   `normalize_moving_board_failed` / `normalize_alignment_failed`，
   `details.reason` 指明阶段，`details.quality` 给出完整指标和已生成产物 URL。
-- 服务重启后遗留任务按 `job_interrupted` 处理；当前没有取消接口。
+- 同一套件同一时间只允许一个检测任务：`data/kits/{kit_id}/detection.claim`
+  由 `O_CREAT|O_EXCL` 抢占，任务进入终态即释放，跨进程有效；没有对应任务的陈旧
+  标记超过 5 秒会在下次提交时清理。
+- `POST /api/v1/jobs/{job_id}/cancel`：排队任务直接删除；运行中任务在阶段检查点
+  收尾删除。取消和未知中断都不写检测记录；重启后遗留的检测任务同样直接删除。
+
+### 检测记录
+
+```text
+GET /api/v1/kits/{kit_id}/detection-records?limit=20&offset=0
+GET /api/v1/kits/{kit_id}/detection-records/{record_id}
+```
+
+- 每完成一次检测写一条记录到 `data/kits/{kit_id}/detection_records.json`；
+  成功与业务失败都记，取消/中断不记，同一任务重复落盘按 `job_id` 更新。
+- 列表只返回摘要（来源、模板、评估计数、告警数、`review_required`、错误）；
+  详情额外返回当时的完整报告快照，失败记录 `report=null`。
+- 删除：`DELETE .../detection-records/{record_id}` 删一条，不存在返回 404；
+  `POST .../detection-records/bulk-delete` 传 `{"record_ids": [...]}` 或
+  `{"all": true}`，个别 id 不存在放 `missing` 里不整批失败。
+- 删除进回收站：记录连同任务 JSON 与 run 产物移到
+  `data/trash/{kit_id}/{record_id}/`，超过 `PCB_TRASH_RETENTION_DAYS`（默认 7 天）
+  在启动时与每次删除/还原后清理。回收站接口：`GET .../detection-records/trash`、
+  `POST .../trash/{record_id}/restore`、`DELETE .../trash/{record_id}`、
+  `DELETE .../trash`（清空）。
+- 记录没有容量上限，由用户自行删除；删除不受发布锁定影响。
+- 删除套件时其任务 JSON 直接删除，不保留归档；检测记录与 run 产物随套件目录一起
+  物理删除。历史遗留的孤儿任务可用 `tools/cleanup_orphan_jobs.py` 清理（默认
+  dry-run）。
 
 ### 检测报告
 
@@ -486,6 +538,8 @@ data/
 │       ├── images.json
 │       ├── annotations.json     # 后续标注切片写入
 │       ├── preparations.json    # 板面处理结果（矫正图、板面几何、质量）
+│       ├── detection_records.json  # 检测记录摘要（一次检测一条）
+│       ├── detection.claim      # 检测互斥标记，任务结束即删除
 │       ├── standard/
 │       │   ├── uploads/         # 上传的标准原图 upload_{时间}_{短ID}.png|jpg
 │       │   └── runs/
@@ -508,6 +562,15 @@ data/
 │               └── {序号}_{采集短ID}.jpg  # 每帧独立保存，JPEG 质量 95
 ├── jobs/
 │   └── {job_id}.json                 # 异步任务状态、进度、结果或失败原因
+├── trash/
+│   └── {kit_id}/
+│       └── {record_id}/              # 回收站：记录的 run 目录、任务、登记与元数据
+│           ├── record.json
+│           ├── job.json
+│           ├── files.json            # 被摘除的 file_registry 登记项，还原时写回
+│           ├── preparations.json
+│           ├── meta.json             # 删除时间与原记录摘要
+│           └── run/                  # 从套件目录移入的 run 产物
 ├── inbox/
 │   ├── index.json                    # 未分配图元数据（含 uploaded_at、intended_role）
 │   ├── images/                       # 手机上传原图（HEIC 已转 JPEG）
@@ -542,12 +605,25 @@ backend/
 ├── main_teacher.py      # 旧教师端入口（仅参考）
 ├── main_student.py      # 旧学生端入口（仅参考）
 └── requirements.txt
+frontend/
+├── mvp/index.html       # 零依赖简易验证页，后端默认挂到 `/`
+├── src/                 # 前端同事的 Vue 3 + Vite 工程（接口未接入）
+└── package.json
+models/
+├── README.md            # 权重放置规范与来源说明
+└── checkpoint/          # 检测权重，Git LFS 跟踪（*.pt 等）
 docs/
 ├── 前端接口文档.md        # 面向前端同事的唯一接口文档
 └── ARCHITECTURE.md
 tools/
-├── stitching_selftest.py  # 无前端时的手动拼接自测脚本（相机）
-└── detection_selftest.py  # 无前端时的手动检测自测脚本（不需要相机）
+├── run_tests.py                    # 统一测试入口，留存 data/test_runs 记录
+├── stitching_selftest.py           # 手动拼接自测（相机）
+├── detection_selftest.py           # 手动检测自测（不需要相机）
+├── board_selftest.py               # 板面提取/矫正自测
+├── product_flow_selftest.py        # 真实 HTTP 全流程自测
+├── eval_generalization_selftest.py # 多板型泛化对比（网格标注）
+├── stage_c_selftest.py             # 两条输入路径一致性
+└── detector_smoke.py               # 权重加载冒烟检查
 ```
 
 其余开发记录（`DEVELOPMENT_LOG.md`、`TODO.md`、交接说明、计划文档）只保留在本机，
@@ -557,10 +633,13 @@ tools/
 
 - 自动标注已接入现成权重，但整图推理只有 4 个结构类别、没有位号，小元件仍会漏检；
   切片推理未做。简易前端已支持标注框增删、拖边改大小、双击后拖动移框，
-  正式版画布仍由前端同事的 Vue 工程负责。
+  正式版画布由前端同事的 Vue 工程负责（当前只有页面骨架，未接 `/api/v1`）。
+- 后端默认只托管 `frontend/mvp`；`frontend/src` 的 Vue 工程需独立 `npm run dev`，
+  联调时的跨域白名单只覆盖 `127.0.0.1` / `localhost`。
 - 拼接质量门槛已用 18 组真实 PCB 采集会话复调（15 组通过），但样本仍只有两块板；
   换板、换镜头或改变拍摄距离后需重新验证。
-- 拼接任务只有单工作线程，没有取消、优先级或并发配置接口。
+- 任务由单工作线程串行执行，没有优先级与并发数配置；取消运行中任务只在阶段检查点
+  生效（`detect_prepared` 内部无法打断），真实生效延迟待真实相机实测。
 - “拍全 PCB”不能仅凭拼接自动保证；当前依赖质量门槛、拼接结果预览和人工确认。
 - 相机采集只支持当前机器的普通 UVC 摄像头；不保证所有相机都支持分辨率、曝光/对焦锁定。
 - 不要再以 640×480 采集拼接素材：16:9 相机可能非等比压缩画面，导致拼接结果纵向拉长；后端默认请求 1280×720，必要时用 `PCB_CAMERA_WIDTH`/`PCB_CAMERA_HEIGHT` 覆盖。

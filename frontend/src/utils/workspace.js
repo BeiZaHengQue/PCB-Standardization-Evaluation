@@ -30,8 +30,9 @@ export const workspaceNavGroups = [
     items: [
       { key: 'overview', label: '概览', route: 'workspace-overview' },
       { key: 'kits', label: '套件库', route: 'workspace-kits' },
+      { key: 'upload', label: '上传图片', route: 'workspace-upload' },
       { key: 'inbox', label: '未分配池', route: 'workspace-inbox' },
-      { key: 'annotate', label: '标注任务', route: 'workspace-annotate' },
+      { key: 'annotate', label: '标注查看', route: 'workspace-annotate' },
     ],
   },
   {

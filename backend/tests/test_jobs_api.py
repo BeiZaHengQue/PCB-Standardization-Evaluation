@@ -128,34 +128,42 @@ def test_list_jobs_rejects_unknown_type(client: TestClient) -> None:
     assert response.status_code == 422
 
 
-def test_cancel_queued_job_and_repeat_is_idempotent(client: TestClient) -> None:
+def test_cancel_queued_job_deletes_record(client: TestClient) -> None:
     kit = create_kit(client)
     job = _seed_job(client, kit["id"])
 
     response = client.post(f"/api/v1/jobs/{job['id']}/cancel")
 
     assert response.status_code == 200, response.text
-    data = response.json()["data"]
-    assert data["status"] == "cancelled"
-    assert data["stage"] == "cancelled"
-    assert data["message"] == "任务已取消"
+    assert response.json()["data"] == {
+        "job_id": job["id"],
+        "cancelled": True,
+        "deleted": True,
+    }
+
+    # 取消即删除：详情、列表里都不再出现。
+    assert client.get(f"/api/v1/jobs/{job['id']}").status_code == 404
+    listed = client.get("/api/v1/jobs", params={"kit_id": kit["id"]}).json()
+    assert listed["meta"]["total"] == 0
 
     again = client.post(f"/api/v1/jobs/{job['id']}/cancel")
-    assert again.status_code == 200
-    assert again.json()["data"]["status"] == "cancelled"
-
-    fetched = client.get(f"/api/v1/jobs/{job['id']}").json()["data"]
-    assert fetched["status"] == "cancelled"
+    assert again.status_code == 404
+    assert again.json()["error"]["code"] == "job_not_found"
 
 
-def test_cancel_running_job_returns_conflict(client: TestClient) -> None:
+def test_cancel_running_job_waits_for_checkpoint(client: TestClient) -> None:
     kit = create_kit(client)
     job = _seed_job(client, kit["id"], status="running")
 
     response = client.post(f"/api/v1/jobs/{job['id']}/cancel")
 
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "job_not_cancellable"
+    assert response.status_code == 200, response.text
+    # 线程无法强杀，先返回已受理，任务记录等检查点才删。
+    assert response.json()["data"] == {
+        "job_id": job["id"],
+        "cancelled": True,
+        "deleted": False,
+    }
     assert client.get(f"/api/v1/jobs/{job['id']}").json()["data"]["status"] == "running"
 
 
@@ -176,7 +184,7 @@ def test_cancel_missing_job_returns_not_found(client: TestClient) -> None:
     assert response.json()["error"]["code"] == "job_not_found"
 
 
-def test_cancelled_job_is_skipped_when_worker_starts(client: TestClient) -> None:
+def test_deleted_job_is_skipped_when_worker_starts(client: TestClient) -> None:
     kit = create_kit(client)
     job = _seed_job(client, kit["id"])
     service = client.app.state.container.job_service
@@ -187,9 +195,7 @@ def test_cancelled_job_is_skipped_when_worker_starts(client: TestClient) -> None
     )
 
     assert started is None
-    assert client.get(f"/api/v1/jobs/{job['id']}").json()["data"]["status"] == (
-        "cancelled"
-    )
+    assert client.get(f"/api/v1/jobs/{job['id']}").status_code == 404
 
 
 def test_delete_kit_blocked_by_active_jobs(client: TestClient) -> None:
@@ -281,10 +287,12 @@ def test_different_input_kit_or_type_is_not_deduplicated(
             runner=lambda job_id: None,
         )
 
-    base = create("detection", kit["id"], "image-a")
-    different_image = create("detection", kit["id"], "image-b")
-    different_kit = create("detection", other["id"], "image-a")
-    different_type = create("processing", kit["id"], "image-a")
+    # 用 processing 作基准：detection 有同套件互斥限制（见 test_detection_jobs），
+    # 会掩盖“不同输入各自建任务”这条去重维度。
+    base = create("processing", kit["id"], "image-a")
+    different_image = create("processing", kit["id"], "image-b")
+    different_kit = create("processing", other["id"], "image-a")
+    different_type = create("detection", kit["id"], "image-a")
 
     job_ids = {
         base["job_id"],
@@ -321,3 +329,62 @@ def test_processing_job_submission_reuses_active_job(client: TestClient) -> None
     assert data["job_id"] == active["id"]
     assert data["deduplicated"] is True
     assert data["status"] == "queued"
+
+
+def test_restart_discards_interrupted_detection_job(
+    client: TestClient, client_factory
+) -> None:
+    kit = create_kit(client)
+    job = _seed_job(client, kit["id"], status="running")
+
+    restarted = client_factory()
+
+    assert restarted.get(f"/api/v1/jobs/{job['id']}").status_code == 404
+    assert restarted.get("/api/v1/jobs").json()["meta"]["total"] == 0
+
+
+def test_deleted_kit_jobs_are_removed(client: TestClient) -> None:
+    """套件删除后任务文件一并删除，任务接口返回 404。"""
+
+    kit = create_kit(client)
+    job = _seed_job(client, kit["id"], status="succeeded")
+
+    deleted = client.delete(f"/api/v1/kits/{kit['id']}")
+
+    assert deleted.status_code == 200, deleted.text
+    assert client.get(f"/api/v1/jobs/{job['id']}").status_code == 404
+    assert client.get("/api/v1/jobs").json()["meta"]["total"] == 0
+    assert not list(client.app.state.settings.jobs_dir.glob("*.json"))
+
+
+def test_deleted_kit_only_removes_its_own_jobs(client: TestClient) -> None:
+    """删套件只删自己的任务，别的套件的任务不受影响。"""
+
+    kit = create_kit(client)
+    other = create_kit(client)
+    doomed = _seed_job(client, kit["id"], status="succeeded")
+    kept = _seed_job(client, other["id"], status="succeeded")
+
+    assert client.delete(f"/api/v1/kits/{kit['id']}").status_code == 200
+
+    assert client.get(f"/api/v1/jobs/{doomed['id']}").status_code == 404
+    assert client.get(f"/api/v1/jobs/{kept['id']}").status_code == 200
+
+
+def test_deleted_kit_clears_its_trash(client: TestClient) -> None:
+    """套件删除后它的回收站条目一并物理删除，别的套件不受影响。"""
+
+    settings = client.app.state.settings
+    kit = create_kit(client)
+    other = create_kit(client)
+    doomed = settings.trash_dir / kit["id"] / str(uuid4())
+    kept = settings.trash_dir / other["id"] / str(uuid4())
+    for entry in (doomed, kept):
+        entry.mkdir(parents=True)
+        (entry / "record.json").write_text("{}", encoding="utf-8")
+        (entry / "meta.json").write_text("{}", encoding="utf-8")
+
+    assert client.delete(f"/api/v1/kits/{kit['id']}").status_code == 200
+
+    assert not doomed.exists()
+    assert (kept / "record.json").is_file()

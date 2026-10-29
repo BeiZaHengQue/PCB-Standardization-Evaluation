@@ -173,6 +173,100 @@ class ImageService:
         images = self.store.list_images(kit["id"])
         return images[offset : offset + limit], len(images)
 
+    def detach_image(self, kit_id: str, image_id: str) -> dict[str, Any]:
+        """把一张图片从套件摘除，返回移动文件所需信息；不删除原图。
+
+        用于"删除图片"的退回未分配池语义：清理该图的标注、板面处理记录、
+        派生矫正图与套件引用，原图由调用方移回未分配池。
+        已发布套件必须先下线；调用方还要确保套件没有排队/运行中的任务。
+        """
+
+        kit = self.kit_service.get(kit_id)
+        self.kit_service.assert_editable(kit, action="删除图片")
+        asset = self.get_image_asset(kit["id"], image_id)
+        if asset is None:
+            raise AppError(404, FILE_NOT_FOUND, "未找到该套件的图片")
+
+        registry_record = self.registry.get(image_id)
+        relative_path = (registry_record or {}).get("relative_path")
+        if not isinstance(relative_path, str):
+            raise AppError(404, FILE_NOT_FOUND, "图片文件登记缺失")
+        data_root = self.settings.data_dir.resolve()
+        source_path = (data_root / relative_path).resolve()
+        if not source_path.is_relative_to(data_root) or not source_path.is_file():
+            raise AppError(404, FILE_NOT_FOUND, "图片文件已丢失")
+
+        annotations = self.store.list_annotations(kit["id"])
+        kept_annotations = [
+            record for record in annotations if record.get("image_id") != image_id
+        ]
+        preparations = self.store.list_preparations(kit["id"])
+        related_preparations = [
+            record
+            for record in preparations
+            if record.get("source_image_id") == image_id
+        ]
+        kept_preparations = [
+            record
+            for record in preparations
+            if record.get("source_image_id") != image_id
+        ]
+        is_standard = (kit.get("standard_image") or {}).get("id") == image_id
+
+        # 先写元数据，再删派生文件：中途失败最多留下无引用的文件，不会留下悬空记录。
+        if len(kept_annotations) != len(annotations):
+            self.store.save_annotations(kit["id"], kept_annotations)
+        if related_preparations:
+            self.store.save_preparations(kit["id"], kept_preparations)
+        self.store.remove_image(kit["id"], image_id)
+        if is_standard:
+            kit["standard_image"] = None
+            kit["standard_template"] = None
+            kit["status"] = "draft"
+            kit["updated_at"] = now_iso()
+            self.store.save(kit)
+
+        for preparation in related_preparations:
+            rectified_id = preparation.get("rectified_image_id")
+            if isinstance(rectified_id, str):
+                self._remove_registered_file(rectified_id)
+
+        removed_annotations = len(annotations) - len(kept_annotations)
+        logger.info(
+            "图片移出套件 kit_id=%s file_id=%s standard=%s annotations=%s preparations=%s",
+            kit["id"],
+            image_id,
+            is_standard,
+            removed_annotations,
+            len(related_preparations),
+        )
+        return {
+            "asset": asset,
+            "source_path": source_path,
+            "registry_record": registry_record,
+            "was_standard": is_standard,
+            "removed_annotations": removed_annotations,
+            "removed_preparations": len(related_preparations),
+        }
+
+    def _remove_registered_file(self, file_id: str) -> None:
+        """删除登记表条目和磁盘文件；文件删不掉只记日志，避免残留记录指向空文件。"""
+
+        record = self.registry.get(file_id)
+        self.registry.remove(file_id)
+        relative_path = (record or {}).get("relative_path")
+        if not isinstance(relative_path, str):
+            return
+        data_root = self.settings.data_dir.resolve()
+        path = (data_root / relative_path).resolve()
+        if not path.is_relative_to(data_root):
+            logger.warning("拒绝删除数据目录外的文件 file_id=%s path=%s", file_id, relative_path)
+            return
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.exception("删除文件失败 file_id=%s path=%s", file_id, relative_path)
+
     def resolve_file(self, file_id: str) -> tuple[dict[str, Any], Path]:
         record = self.registry.get(file_id)
         if record is None:

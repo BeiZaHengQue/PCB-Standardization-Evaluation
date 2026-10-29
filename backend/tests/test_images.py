@@ -8,6 +8,7 @@ from backend.config.settings import Settings
 from backend.main import create_app
 from backend.storage.kit_store import KitStore
 from backend.tests.helpers import (
+    add_confirmed_annotation,
     create_kit,
     make_image,
     upload_detection_image,
@@ -338,3 +339,143 @@ def test_declared_png_with_truncated_data_is_rejected(client: TestClient) -> Non
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "image_decode_failed"
+
+
+def test_delete_detection_image_returns_to_inbox(
+    client: TestClient, settings: Settings
+) -> None:
+    """删除套件图片 = 退回未分配池：文件移走、登记改指向 inbox、URL 仍可访问。"""
+
+    kit = create_kit(client)
+    image = upload_detection_image(client, kit["id"])["image"]
+    upload_dir = settings.data_dir / "kits" / kit["id"] / "detection" / "uploads"
+    stored = next(upload_dir.glob(f"upload_*_{image['id'][:8]}.png"))
+
+    response = client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}")
+
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["deleted"] is True
+    assert data["returned_to_inbox"] is True
+    assert data["kit_id"] == kit["id"]
+    assert data["image_id"] == image["id"]
+    assert data["was_standard"] is False
+    assert data["removed_annotations"] == 0
+    assert data["removed_preparations"] == 0
+    assert data["inbox_image"]["file_id"] == image["id"]
+    assert data["inbox_image"]["intended_role"] == "detection"
+    # 原文件已离开套件目录，搬进未分配池，但 file_id 不变，原 URL 仍可用。
+    assert not stored.exists()
+    assert client.get(image["relative_url"]).status_code == 200
+    listed = client.get(f"/api/v1/kits/{kit['id']}/images").json()
+    assert listed["meta"]["total"] == 0
+    inbox = client.get("/api/v1/inbox/images").json()
+    assert [item["file_id"] for item in inbox["data"]] == [image["id"]]
+    assert (
+        client.get(f"/api/v1/inbox/images/{image['id']}/thumbnail").status_code
+        == 200
+    )
+
+
+def test_delete_standard_image_clears_template_and_annotations(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    annotation = add_confirmed_annotation(client, kit["id"], image["id"])
+
+    container = client.app.state.container
+    raw_kit = container.kit_service.get(kit["id"])
+    raw_kit["standard_template"] = {"id": "template-1", "version": 1}
+    container.kit_store.save(raw_kit)
+
+    response = client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}")
+
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["was_standard"] is True
+    assert data["removed_annotations"] == 1
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["standard_image"] is None
+    assert detail["standard_template"] is None
+    assert detail["status"] == "draft"
+    assert detail["annotation_summary"]["total"] == 0
+    assert (
+        client.get(
+            f"/api/v1/kits/{kit['id']}/annotations"
+        ).json()["meta"]["total"]
+        == 0
+    )
+    assert annotation["image_id"] == image["id"]
+
+
+def test_delete_image_removes_related_preparations(
+    client: TestClient, settings: Settings
+) -> None:
+    kit = create_kit(client)
+    image = upload_detection_image(client, kit["id"])["image"]
+
+    container = client.app.state.container
+    rectified_id = str(uuid4())
+    relative_path = f"kits/{kit['id']}/derived/rectified.png"
+    rectified = settings.data_dir / relative_path
+    rectified.parent.mkdir(parents=True, exist_ok=True)
+    rectified.write_bytes(make_image())
+    container.registry.register(
+        {
+            "file_id": rectified_id,
+            "kit_id": kit["id"],
+            "relative_path": relative_path,
+            "content_type": "image/png",
+            "original_filename": "rectified.png",
+            "created_at": "2026-10-27T00:00:00+08:00",
+        }
+    )
+    container.kit_store.add_preparation(
+        kit["id"],
+        {
+            "id": str(uuid4()),
+            "kit_id": kit["id"],
+            "source_image_id": image["id"],
+            "source_kind": "detection_uploaded",
+            "rectified_image_id": rectified_id,
+            "rectified_image_url": f"/api/v1/files/{rectified_id}",
+        },
+    )
+
+    response = client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["removed_preparations"] == 1
+    assert not rectified.exists()
+    assert client.get(f"/api/v1/files/{rectified_id}").status_code == 404
+    assert container.kit_store.list_preparations(kit["id"]) == []
+
+
+def test_delete_image_rejects_published_kit(client: TestClient) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    add_confirmed_annotation(client, kit["id"], image["id"])
+    published = client.post(f"/api/v1/kits/{kit['id']}/publish")
+    assert published.status_code == 200, published.text
+
+    response = client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}")
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "kit_published_locked"
+
+
+def test_published_kit_rejects_detection_image_upload(client: TestClient) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    add_confirmed_annotation(client, kit["id"], image["id"])
+    assert client.post(f"/api/v1/kits/{kit['id']}/publish").status_code == 200
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/images",
+        files={"file": ("board.png", make_image(), "image/png")},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "kit_published_locked"
+    assert client.get(f"/api/v1/kits/{kit['id']}/images").json()["meta"]["total"] == 1

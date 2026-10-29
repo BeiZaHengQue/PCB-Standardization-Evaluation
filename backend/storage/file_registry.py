@@ -46,3 +46,36 @@ class FileRegistry:
             }
             if len(remaining) != len(records):
                 self._file.write(remaining)
+
+    def remove_under(self, relative_prefix: str) -> list[str]:
+        """删除相对路径落在 ``relative_prefix`` 目录下的登记，返回被删的 file_id。
+
+        只改登记表，磁盘文件由调用方按目录整体清理，避免这里再维护一份路径规则。
+        """
+
+        return [
+            record["file_id"] for record in self.detach_under(relative_prefix)
+        ]
+
+    def detach_under(self, relative_prefix: str) -> list[dict[str, Any]]:
+        """移出并返回落在 ``relative_prefix`` 目录下的登记项。
+
+        与 ``remove_under`` 相同，但保留被删登记的内容，供回收站还原时写回。
+        """
+
+        prefix = relative_prefix.replace("\\", "/").strip("/") + "/"
+        with self._lock:
+            records = self._read_all()
+            removed = [
+                record
+                for record in records.values()
+                if str(record.get("relative_path", ""))
+                .replace("\\", "/")
+                .strip("/")
+                .startswith(prefix)
+            ]
+            if removed:
+                for record in removed:
+                    records.pop(record["file_id"], None)
+                self._file.write(records)
+            return removed

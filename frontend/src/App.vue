@@ -10,10 +10,12 @@ const compactQuery = window.matchMedia('(max-width: 900px)')
 let pointerFrame = 0
 
 /** 屏幕左侧 30% 是唤出区，右侧 70% 自动收起侧栏。 */
-const SIDEBAR_REVEAL_RATIO = 0.3
+const SIDEBAR_REVEAL_RATIO = 0.15
 
 function handlePointerMove(event) {
   if (!showSidebar.value || compactQuery.matches) return
+  // 侧栏一旦收起，鼠标左移不再自动展开；必须点击左侧中点的把手。
+  if (sidebarHidden.value) return
   if (pointerFrame) cancelAnimationFrame(pointerFrame)
   pointerFrame = requestAnimationFrame(() => {
     pointerFrame = 0
@@ -37,6 +39,16 @@ onBeforeUnmount(() => {
     class="app-shell"
     :class="{ 'has-sidebar': showSidebar, 'is-sidebar-hidden': showSidebar && sidebarHidden }"
   >
+    <button
+      v-if="showSidebar && sidebarHidden"
+      type="button"
+      class="sidebar-handle"
+      aria-label="展开侧栏"
+      @click="sidebarHidden = false"
+    >
+      <span aria-hidden="true">›</span>
+    </button>
+
     <Transition name="sidebar">
       <AppSidebar v-if="showSidebar" :hidden="sidebarHidden" />
     </Transition>
@@ -79,6 +91,44 @@ onBeforeUnmount(() => {
   min-width: 0;
   display: grid;
   grid-template-rows: minmax(0, 1fr);
+}
+
+/* 侧栏收起后，屏幕左侧中点的展开把手。 */
+.sidebar-handle {
+  position: fixed;
+  top: 50%;
+  left: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 64px;
+  padding: 0;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-left: 0;
+  border-radius: 0 12px 12px 0;
+  background: rgba(255, 255, 255, 0.86);
+  color: #111413;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  transform: translateY(-50%);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition:
+    background-color 160ms ease,
+    width 160ms ease;
+}
+
+.sidebar-handle:hover {
+  width: 34px;
+  background: #fff;
+}
+
+@media (max-width: 900px) {
+  .sidebar-handle {
+    display: none;
+  }
 }
 
 @media (max-width: 900px) {

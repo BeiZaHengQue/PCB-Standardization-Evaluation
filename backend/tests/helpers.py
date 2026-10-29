@@ -417,6 +417,32 @@ def upload_standard_image(
     return response.json()["data"]
 
 
+def add_confirmed_annotation(
+    client: TestClient,
+    kit_id: str,
+    image_id: str,
+    *,
+    component_name: str = "电阻",
+    bbox_norm: dict[str, float] | None = None,
+    reference_designator: str | None = None,
+) -> dict:
+    """给标准图加一条已确认标注，供发布检查与删除清理测试使用。"""
+
+    response = client.post(
+        f"/api/v1/kits/{kit_id}/annotations",
+        json={
+            "image_id": image_id,
+            "component_name": component_name,
+            "reference_designator": reference_designator,
+            "bbox_norm": bbox_norm
+            or {"x": 0.1, "y": 0.1, "width": 0.2, "height": 0.2},
+            "status": "confirmed",
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["data"]
+
+
 def upload_detection_image(
     client: TestClient,
     kit_id: str,

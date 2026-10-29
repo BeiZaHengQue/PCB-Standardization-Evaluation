@@ -180,6 +180,11 @@ class InboxService:
             )
 
         kit = self.kit_service.get(kit_id)
+        # 分配会把图片移进套件，标准图与待测图都属于改动套件内容。
+        self.kit_service.assert_editable(
+            kit,
+            action="更换标准图" if target_role == ROLE_STANDARD else "新增待测图片",
+        )
         records = [self._require(file_id) for file_id in unique_ids]
 
         subdir = (
@@ -213,6 +218,95 @@ class InboxService:
             [asset["id"] for asset in assets],
         )
         return {"role": target_role, "images": assets, "warnings": []}
+
+    # ---------------- 退回 ----------------
+
+    def return_from_kit(self, kit_id: str, image_id: str) -> dict[str, Any]:
+        """把套件图片退回未分配池，作为"删除图片"的可逆语义。
+
+        原图从套件目录移回 ``data/inbox/images/``，重建缩略图与索引，
+        ``uploaded_at`` 重置为退回时刻，未分配池的 7 天保留从退回时重新计时。
+        套件侧的标注、板面处理记录和派生矫正图由
+        :meth:`ImageService.detach_image` 清理。
+        """
+
+        self.purge_expired()
+        detached = self.image_service.detach_image(kit_id, image_id)
+        asset = detached["asset"]
+        source_path: Path = detached["source_path"]
+        file_id = str(asset["id"])
+
+        timestamp = now_iso()
+        extension = source_path.suffix or ".jpg"
+        stored_name = (
+            f"inbox_{timestamp_slug(timestamp)}_{file_id[:8]}{extension}"
+        )
+        relative_path = f"inbox/images/{stored_name}"
+        destination = self.store.image_path(stored_name)
+        registry_record = {
+            "file_id": file_id,
+            "kit_id": None,
+            "relative_path": relative_path,
+            "content_type": asset.get("content_type"),
+            "original_filename": asset.get("original_filename"),
+            "created_at": timestamp,
+        }
+        index_record = {
+            "file_id": file_id,
+            "stored_name": stored_name,
+            "original_filename": asset.get("original_filename"),
+            "source_format": asset.get("source_format"),
+            "content_type": asset.get("content_type"),
+            "width": asset.get("width"),
+            "height": asset.get("height"),
+            "size_bytes": asset.get("size_bytes") or source_path.stat().st_size,
+            "intended_role": self._role_from_kind(asset.get("kind")),
+            "uploaded_at": timestamp,
+        }
+
+        shutil.move(str(source_path), str(destination))
+        try:
+            self.store.write_thumbnail(
+                file_id, make_thumbnail_bytes(destination.read_bytes())
+            )
+            self.registry.register(registry_record)
+            self.store.add(index_record)
+        except Exception:
+            # 回滚：文件移回套件目录，恢复原登记，清掉刚写的索引与缩略图。
+            self.store.remove(file_id)
+            self.store.thumbnail_path(file_id).unlink(missing_ok=True)
+            shutil.move(str(destination), str(source_path))
+            previous = detached["registry_record"]
+            if previous is not None:
+                self.registry.register(previous)
+            raise
+
+        logger.info(
+            "图片退回未分配池 kit_id=%s file_id=%s standard=%s",
+            kit_id,
+            file_id,
+            detached["was_standard"],
+        )
+        return {
+            "deleted": True,
+            "returned_to_inbox": True,
+            "kit_id": kit_id,
+            "image_id": file_id,
+            "was_standard": detached["was_standard"],
+            "removed_annotations": detached["removed_annotations"],
+            "removed_preparations": detached["removed_preparations"],
+            "inbox_image": self._to_public(index_record),
+        }
+
+    @staticmethod
+    def _role_from_kind(kind: Any) -> str | None:
+        """退回池子后按原用途给出建议角色，用户仍可在分配时改选。"""
+
+        if kind == STANDARD_IMAGE_KIND:
+            return ROLE_STANDARD
+        if kind == DETECTION_IMAGE_KIND:
+            return ROLE_DETECTION
+        return None
 
     # ---------------- 清理 ----------------
 

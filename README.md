@@ -32,8 +32,10 @@
 - 元件评估：按已确认标注逐一做归一化互相关比对，输出 `pass/shifted/changed/unknown`
   与分数，只给逐框结论、不计算总分
 - 自动标注：YOLO 权重检测元器件，产出 `candidate` 候选框；支持人工增删、移动、缩放与批量复核
+- 模型结果图：自动标注成功后保存模型原始输出的整图快照，供标注查看页对照，
+  重跑覆盖、删图连带清理
 - 标注 CRUD 与按图片/状态/来源过滤
-- pytest 自动化测试（271 个用例，2026-10-27 全量通过）
+- pytest 自动化测试（283 个用例，2026-10-30 全量通过）
 
 **未实现**：BOM 解析、元件类型识别、`archived` 入口。
 面向前端的完整接口说明见
@@ -201,6 +203,7 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | PATCH | `/api/v1/kits/{kit_id}/annotations/{annotation_id}` |
 | DELETE | `/api/v1/kits/{kit_id}/annotations/{annotation_id}` |
 | POST | `/api/v1/kits/{kit_id}/annotations/bulk-review` |
+| GET | `/api/v1/kits/{kit_id}/model-result` |
 
 相机与拼接接口后端保留，但当前业务流程不使用，前端不再加入口。
 
@@ -539,7 +542,9 @@ data/
 │       ├── annotations.json     # 后续标注切片写入
 │       ├── preparations.json    # 板面处理结果（矫正图、板面几何、质量）
 │       ├── detection_records.json  # 检测记录摘要（一次检测一条）
+│       ├── model_results.json   # 模型结果快照索引（image_id → 文件与模型信息）
 │       ├── detection.claim      # 检测互斥标记，任务结束即删除
+│       ├── model_results/       # 模型原始输出叠加图，按图覆盖
 │       ├── standard/
 │       │   ├── uploads/         # 上传的标准原图 upload_{时间}_{短ID}.png|jpg
 │       │   └── runs/
@@ -607,7 +612,7 @@ backend/
 └── requirements.txt
 frontend/
 ├── mvp/index.html       # 零依赖简易验证页，后端默认挂到 `/`
-├── src/                 # 前端同事的 Vue 3 + Vite 工程（接口未接入）
+├── src/                 # 前端同事的 Vue 3 + Vite 工程（已接入 /api/v1，检测页收尾中）
 └── package.json
 models/
 ├── README.md            # 权重放置规范与来源说明

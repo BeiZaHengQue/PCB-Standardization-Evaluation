@@ -487,6 +487,17 @@ def main() -> int:
     args = parser.parse_args()
     if args.standard_image is None and args.sessions is None:
         parser.error("请指定 --standard-image（单图路径）或 --sessions（拼接回归）")
+    # 路径写错时原先要等建完临时套件、跑到上传才抛 FileNotFoundError，
+    # 报错里还只有文件名；这里先校验，把解析后的绝对路径打出来。
+    for label, image_path in (
+        ("--standard-image", args.standard_image),
+        ("--moving-image", args.moving_image),
+    ):
+        if image_path is not None and not image_path.is_file():
+            raise SystemExit(
+                f"{label} 指向的文件不存在：{image_path.resolve()}\n"
+                f"当前工作目录：{Path.cwd()}"
+            )
     base_url = args.base_url.rstrip("/")
     beijing = timezone(timedelta(hours=8))
     run_dir = args.output_dir / f"product_flow_{datetime.now(beijing):%Y%m%d_%H%M%S}"

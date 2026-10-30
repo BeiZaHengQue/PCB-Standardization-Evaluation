@@ -100,6 +100,8 @@ class Settings:
     # 按 component_name 覆盖 pass_score，未命中的类别用 region_pass_score。
     # SolderJoint 在跨板下与错件分布完全重叠，0.40 只是落在真实分布中部，
     # 结论不可靠，报告由 region_solder_joint_unreliable 告警要求人工复核。
+    # 注意：这四条是按旧的四类结构权重标定的。默认权重换成 14 类元件模型后
+    # 全部不命中，评估阈值统一回退到 region_pass_score，需按新类别重新标定。
     region_category_pass_scores: tuple[tuple[str, float], ...] = (
         ("SolderJoint", 0.40),
         ("ComponentBody", 0.41),

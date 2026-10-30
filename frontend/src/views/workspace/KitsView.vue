@@ -1,5 +1,6 @@
 <script setup>
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { useKits } from '../../composables/useKits.js'
 import { fileUrl } from '../../api/client.js'
 import { annotationSummaryText } from '../../utils/display.js'
@@ -37,6 +38,11 @@ const {
 } = useKits()
 
 const showCreate = ref(false)
+const router = useRouter()
+
+function openKit(kit) {
+  router.push({ name: 'workspace-kit-detail', params: { kitId: kit.id } })
+}
 
 function openCreate() {
   resetCreate()
@@ -47,6 +53,8 @@ async function submitCreate() {
   const success = await create()
   if (success) showCreate.value = false
 }
+
+onMounted(load)
 </script>
 
 <template>
@@ -88,7 +96,12 @@ async function submitCreate() {
       @retry="load"
     >
       <div class="kits-grid">
-        <article v-for="kit in kits" :key="kit.id" class="kit-card">
+        <article
+          v-for="kit in kits"
+          :key="kit.id"
+          class="kit-card"
+          @click="openKit(kit)"
+        >
           <div class="kit-card__thumb">
             <img
               v-if="kit.standard_image?.relative_url"
@@ -107,7 +120,7 @@ async function submitCreate() {
             <p class="kit-card__meta">标注：{{ annotationSummaryText(kit.annotation_summary) }}</p>
             <p class="kit-card__meta">更新：{{ formatDate(kit.updated_at) }}</p>
             <div class="kit-card__actions">
-              <button type="button" class="kit-card__delete" @click="prepareDelete(kit)">
+              <button type="button" class="kit-card__delete" @click.stop="prepareDelete(kit)">
                 删除套件
               </button>
             </div>
@@ -285,6 +298,7 @@ async function submitCreate() {
   border: 1px solid rgba(0, 0, 0, 0.07);
   border-radius: 16px;
   background: rgba(255, 255, 255, 0.68);
+  cursor: pointer;
   transition:
     border-color 160ms ease,
     box-shadow 160ms ease;

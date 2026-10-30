@@ -3,6 +3,7 @@ import HomeView from '../views/HomeView.vue'
 import WorkspaceView from '../views/WorkspaceView.vue'
 import OverviewView from '../views/workspace/OverviewView.vue'
 import KitsView from '../views/workspace/KitsView.vue'
+import KitDetailView from '../views/workspace/KitDetailView.vue'
 import InboxView from '../views/workspace/InboxView.vue'
 import UploadView from '../views/workspace/UploadView.vue'
 import AnnotateView from '../views/workspace/AnnotateView.vue'
@@ -34,6 +35,12 @@ const routes = [
         name: 'workspace-kits',
         component: KitsView,
         meta: { title: '套件库' },
+      },
+      {
+        path: 'kits/:kitId',
+        name: 'workspace-kit-detail',
+        component: KitDetailView,
+        meta: { title: '套件详情' },
       },
       {
         path: 'inbox',

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import shutil
 from datetime import datetime, timedelta
@@ -67,14 +68,29 @@ class InboxService:
         filename: str | None,
         data: bytes,
         intended_role: str | None = None,
-    ) -> dict[str, Any]:
-        """接收一张手机原图：校验、必要时转码、落盘并进未分配池。"""
+    ) -> tuple[dict[str, Any], bool]:
+        """接收一张手机原图：校验、必要时转码、落盘并进未分配池。
+
+        返回 ``(图片, 是否重复)``。同一份内容已经在池里时不新建文件，
+        直接复用既有记录——手机重复点上传、断网重试都会走到这里。
+        去重只看未分配池：图已分配进套件后池里没有记录，重新上传会照常新建。
+        """
 
         self.purge_expired()
         role = self._validate_role(intended_role, allow_none=True)
 
         decoded = inspect_image(data, self.settings.max_image_pixels)
         payload = to_jpeg_bytes(data) if decoded.transcode_to_jpeg else data
+
+        content_sha256 = hashlib.sha256(payload).hexdigest()
+        existing = self.store.find_by_content_hash(content_sha256)
+        if existing is not None:
+            logger.info(
+                "未分配池重复上传，复用已有图片 file_id=%s bytes=%s",
+                existing["file_id"],
+                len(payload),
+            )
+            return self._to_public(existing), True
 
         file_id = str(uuid4())
         timestamp = now_iso()
@@ -100,6 +116,7 @@ class InboxService:
             "height": decoded.height,
             "size_bytes": len(payload),
             "intended_role": role,
+            "content_sha256": content_sha256,
             "uploaded_at": timestamp,
         }
 
@@ -121,7 +138,7 @@ class InboxService:
             len(payload),
             role,
         )
-        return self._to_public(index_record)
+        return self._to_public(index_record), False
 
     def list_images(
         self,
@@ -266,9 +283,10 @@ class InboxService:
 
         shutil.move(str(source_path), str(destination))
         try:
-            self.store.write_thumbnail(
-                file_id, make_thumbnail_bytes(destination.read_bytes())
-            )
+            content = destination.read_bytes()
+            # 退回池子的图也要参与去重，否则同一张图退回后再上传会变成两条。
+            index_record["content_sha256"] = hashlib.sha256(content).hexdigest()
+            self.store.write_thumbnail(file_id, make_thumbnail_bytes(content))
             self.registry.register(registry_record)
             self.store.add(index_record)
         except Exception:

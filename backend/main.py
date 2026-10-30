@@ -29,6 +29,9 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         container.detection_record_service.purge_expired_trash()
+        # 未分配池原先只在列表/上传入口惰性清理；启动时补一次，
+        # 免得长期不打开未分配池的机器上过期图一直占磁盘。
+        container.inbox_service.purge_expired()
         container.capabilities_service.log_startup_warnings()
         try:
             yield

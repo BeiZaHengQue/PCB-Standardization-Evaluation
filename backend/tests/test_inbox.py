@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import itertools
 import json
 from datetime import datetime, timedelta
 
@@ -18,6 +19,9 @@ from backend.tests.helpers import (
 )
 
 
+_unique_color = itertools.count()
+
+
 def upload_inbox(
     client: TestClient,
     *,
@@ -26,9 +30,14 @@ def upload_inbox(
     content_type: str = "image/jpeg",
     role: str | None = None,
 ):
-    files = {
-        "file": (filename, data or make_image(image_format="JPEG"), content_type)
-    }
+    if data is None:
+        # 默认上传每次都换颜色：内容去重会把两份相同的字节合并成一条记录，
+        # 需要“两次不同上传”的用例必须给不同内容。步长取素数，256 次内不重复；
+        # 相邻色值太小会被 JPEG 量化抹平，所以不用 +1。
+        data = make_image(
+            image_format="JPEG", color=(next(_unique_color) * 37 % 256, 30, 30)
+        )
+    files = {"file": (filename, data, content_type)}
     form = {"intended_role": role} if role else None
     return client.post("/api/v1/inbox/images", files=files, data=form)
 
@@ -85,6 +94,97 @@ def test_upload_lands_in_inbox_without_touching_kits(
     assert thumbnail.status_code == 200
     assert thumbnail.headers["content-type"] == "image/jpeg"
     assert thumbnail.content[:2] == b"\xff\xd8"
+
+
+def test_duplicate_upload_reuses_existing_image(
+    client: TestClient, settings: Settings
+) -> None:
+    """同一份内容重复上传只留一条记录，不重复落盘。"""
+
+    payload = make_image(image_format="JPEG", color=(11, 22, 33))
+    first = upload_inbox(client, data=payload).json()["data"]
+    assert first["duplicate"] is False
+
+    again = upload_inbox(client, data=payload).json()["data"]
+
+    assert again["duplicate"] is True
+    assert again["image"]["file_id"] == first["image"]["file_id"]
+    assert again["image"]["relative_url"] == first["image"]["relative_url"]
+    assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 1
+    assert len(list((settings.data_dir / "inbox" / "images").iterdir())) == 1
+    assert len(list((settings.data_dir / "inbox" / "thumbnails").iterdir())) == 1
+
+
+def test_different_content_is_not_deduplicated(client: TestClient) -> None:
+    first = upload_ok(client, data=make_image(image_format="JPEG", color=(1, 2, 3)))
+    second = upload_ok(client, data=make_image(image_format="JPEG", color=(4, 5, 6)))
+
+    assert first["file_id"] != second["file_id"]
+    assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 2
+
+
+def test_duplicate_after_delete_creates_new_record(client: TestClient) -> None:
+    payload = make_image(image_format="JPEG", color=(9, 8, 7))
+    first = upload_ok(client, data=payload)
+    assert client.delete(f"/api/v1/inbox/images/{first['file_id']}").status_code == 204
+
+    again = upload_ok(client, data=payload)
+
+    assert again["file_id"] != first["file_id"]
+    assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 1
+
+
+def test_duplicate_after_assign_creates_new_record(client: TestClient) -> None:
+    """图已分配进套件后池里没有记录，再传同一张应照常新建。"""
+
+    kit = create_kit(client)
+    payload = make_image(image_format="JPEG", color=(7, 7, 7))
+    first = upload_ok(client, data=payload)
+    assigned = client.post(
+        f"/api/v1/kits/{kit['id']}/inbox-images",
+        json={"image_ids": [first["file_id"]], "role": "detection"},
+    )
+    assert assigned.status_code == 201, assigned.text
+
+    again = upload_ok(client, data=payload)
+
+    assert again["file_id"] != first["file_id"]
+    assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 1
+
+
+def test_returned_image_participates_in_dedup(client: TestClient) -> None:
+    """退回池子的图带上内容哈希，同内容再上传会复用而不是新增。"""
+
+    kit = create_kit(client)
+    payload = make_image(image_format="JPEG", color=(21, 21, 21))
+    image = upload_detection_image(
+        client, kit["id"], data=payload, filename="board.jpg", content_type="image/jpeg"
+    )["image"]
+    assert client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}").status_code == 200
+
+    again = upload_inbox(client, data=payload).json()["data"]
+
+    assert again["duplicate"] is True
+    assert again["image"]["file_id"] == image["id"]
+
+
+def test_startup_purges_expired_inbox_images(
+    client: TestClient, settings: Settings
+) -> None:
+    """启动生命周期就清理过期图，不再只靠列表/上传入口的惰性清理。"""
+
+    image = upload_ok(client)
+    index_path = settings.data_dir / "inbox" / "index.json"
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    index[image["file_id"]]["uploaded_at"] = (
+        datetime.now().astimezone() - timedelta(days=8)
+    ).isoformat()
+    index_path.write_text(json.dumps(index, ensure_ascii=False), encoding="utf-8")
+
+    with TestClient(create_app(settings)):
+        # 只读索引与磁盘，不调用列表接口，避免惰性清理冒充启动清理。
+        assert json.loads(index_path.read_text(encoding="utf-8")) == {}
+        assert list((settings.data_dir / "inbox" / "images").iterdir()) == []
 
 
 def test_exif_orientation_reports_rotated_size(client: TestClient) -> None:

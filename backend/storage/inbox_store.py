@@ -41,6 +41,26 @@ class InboxStore:
             records[record["file_id"]] = record
             self._file.write(records)
 
+    def find_by_content_hash(self, content_sha256: str) -> dict[str, Any] | None:
+        """按内容哈希找池里的同一张图，返回上传时间最新的一条。
+
+        2026-10-30 之前写入的记录没有 ``content_sha256``，自然不参与去重；
+        同一哈希存在多条时取最新，符合“刚传的这份就是它”的直觉。
+        """
+
+        if not content_sha256:
+            return None
+        with self._lock:
+            records = self._read_all()
+        matches = [
+            record
+            for record in records.values()
+            if record.get("content_sha256") == content_sha256
+        ]
+        if not matches:
+            return None
+        return max(matches, key=lambda record: record.get("uploaded_at", ""))
+
     def remove(self, file_id: str) -> dict[str, Any] | None:
         with self._lock:
             records = self._read_all()

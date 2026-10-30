@@ -36,11 +36,12 @@ async def upload_inbox_image(
     """手机端上传：进未分配池，不影响任何套件。"""
 
     data = await read_upload_limited(file, container.settings.max_upload_bytes)
-    image = container.inbox_service.upload(
+    image, duplicate = container.inbox_service.upload(
         filename=file.filename, data=data, intended_role=intended_role
     )
     return SingleResponse[InboxUploadData](
-        data=InboxUploadData(image=InboxImage(**image)), request_id=request_id
+        data=InboxUploadData(image=InboxImage(**image), duplicate=duplicate),
+        request_id=request_id,
     )
 
 

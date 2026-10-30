@@ -10,6 +10,8 @@ from backend.schemas.image import ImageAsset, InboxImage, InboxRole
 
 class InboxUploadData(BaseModel):
     image: InboxImage
+    # True 表示池里已有同一份内容，本次没有新建文件，image 指向既有记录。
+    duplicate: bool = False
 
 
 class InboxAssignRequest(BaseModel):

@@ -1,27 +1,29 @@
-"""无相机产品全流程自测：拼接 → 板面处理/冻结模板 → 检测 → 报告校验。
+"""无相机产品全流程自测：标准图 → 板面处理/冻结模板 → 检测 → 报告校验。
 
-复用本机已经落盘的相机采集会话（``data/camera/sessions``），只走公开 HTTP
-接口，因此相机不在身边也能回归。默认覆盖六个真实会话：
+当前产品流程是单张上传，只走公开 HTTP 接口，相机不在身边也能回归。
+必须从下面两种入口里选一个，都不给会直接报错：
+
+单图路径（默认，对应真实业务流程）：
 
     .\\.venv\\Scripts\\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
 
     .\\.venv\\Scripts\\python.exe tools\\product_flow_selftest.py `
-        --moving-image .scratch\\final_check\\40d777e3_final_mesh.jpg
+        --standard-image data\\kits\\<套件>\\standard\\uploads\\board_a.jpg `
+        --moving-image data\\kits\\<套件>\\standard\\uploads\\board_b.jpg
 
-``--moving-image`` 是同一块板的第二张图，用于检测阶段；也可以用
-``--detection-session`` 直接取另一会话的拼接结果作为待测图（推荐，走
-``image_id`` 路径）。两者都不传时只跑拼接与板面处理。产物和汇总写到
-``data/test_runs/product_flow_<时间>/``。真实同板端到端示例：
+``--standard-image`` 是标准图，``--moving-image`` 是同一块板的待测图（走
+``image_id`` 路径）；不传后者时只跑到自动标注，不提交检测。产物写到
+``data/test_runs/product_flow_<时间>/``。
+
+拼接回归路径：拼接已冻结为保留模块，不在产品流程里，只用于回归验证。
+传 ``--sessions`` 才启用，不传即不拼接：
 
     .\\.venv\\Scripts\\python.exe tools\\product_flow_selftest.py `
         --sessions 0ced4a7e,ab71723d `
         --processing-session 0ced4a7e --detection-session ab71723d
 
-已有拼接结果做评估对比时，用 ``--standard-image`` 跳过拼接：
-
-    .\\.venv\\Scripts\\python.exe tools\\product_flow_selftest.py `
-        --standard-image data\\test_runs\\stitching_x\\stitched_x.jpg `
-        --moving-image data\\test_runs\\stitching_y\\stitched_y.jpg
+``--sessions all`` 表示六个基线会话；``--processing-session`` 省略时取第一个
+拼接成功的会话，它的拼接结果会作为标准图来源。
 
 自动标注产出的是 ``candidate``，脚本默认用 ``bulk-review`` 全部确认为
 ``confirmed``，这样检测报告里的 ``evaluation`` 才会是 ``available``；
@@ -30,7 +32,7 @@
 
 ``--baseline`` 指定基线 JSON 时，会逐会话比对帧数、画布尺寸、质量结果、
 告警、边数、精修接受数、接缝采样数与最大位移；耗时只记录，不参与判定。
-``--write-baseline`` 生成基线文件（用于冻结拼接模块）。
+``--write-baseline`` 生成基线文件（用于冻结拼接模块）。两者只在拼接模式下有效。
 
 脚本会创建临时套件，默认结束后删除；``--keep-kit`` 可保留排查。
 """
@@ -435,21 +437,23 @@ def download_evaluation_artifacts(
 def main() -> int:
     parser = argparse.ArgumentParser(description="无相机产品全流程自测")
     parser.add_argument("--base-url", default="http://127.0.0.1:8765")
-    parser.add_argument(
-        "--sessions",
-        default=",".join(DEFAULT_SESSIONS),
-        help="逗号分隔的会话 ID 前缀",
-    )
-    parser.add_argument(
-        "--processing-session",
-        default="40d777e3",
-        help="用于板面处理与检测的会话前缀",
-    )
-    parser.add_argument(
+    entry = parser.add_mutually_exclusive_group()
+    entry.add_argument(
         "--standard-image",
         type=Path,
         default=None,
-        help="跳过拼接，直接上传该图片作为标准图（配合 --moving-image 做评估对比）",
+        help="单图路径：上传该图片作为标准图（配合 --moving-image 做评估对比）",
+    )
+    entry.add_argument(
+        "--sessions",
+        default=None,
+        help="拼接回归路径：逗号分隔的会话 ID 前缀，all 表示六个基线会话；"
+        "不传则走单图路径，完全不拼接",
+    )
+    parser.add_argument(
+        "--processing-session",
+        default=None,
+        help="拼接回归模式下用于板面处理的会话前缀；省略时取第一个拼接成功的会话",
     )
     detection_input = parser.add_mutually_exclusive_group()
     detection_input.add_argument(
@@ -479,11 +483,20 @@ def main() -> int:
         help="结果目录；脚本会在下面新建 product_flow_<时间>",
     )
     args = parser.parse_args()
+    if args.standard_image is None and args.sessions is None:
+        parser.error("请指定 --standard-image（单图路径）或 --sessions（拼接回归）")
     base_url = args.base_url.rstrip("/")
     beijing = timezone(timedelta(hours=8))
     run_dir = args.output_dir / f"product_flow_{datetime.now(beijing):%Y%m%d_%H%M%S}"
     run_dir.mkdir(parents=True, exist_ok=True)
-    targets = [item.strip() for item in args.sessions.split(",") if item.strip()]
+    if args.sessions is None:
+        targets: list[str] = []
+    elif args.sessions.strip().lower() == "all":
+        targets = list(DEFAULT_SESSIONS)
+    else:
+        targets = [item.strip() for item in args.sessions.split(",") if item.strip()]
+    if not targets and (args.baseline or args.write_baseline):
+        print("提示：--baseline/--write-baseline 只在拼接模式下有效，本次已跳过")
 
     health, _ = request(base_url, "GET", "/api/v1/health")
     print(f"后端正常：{health['status']}，输出目录：{run_dir}")
@@ -500,7 +513,7 @@ def main() -> int:
     problems: list[str] = []
     kept: list[tuple[str, dict[str, Any]]] = []
     try:
-        for target in targets if args.standard_image is None else []:
+        for target in targets:
             session_id, capture_ids = load_session(target)
             started = time.perf_counter()
             created, _ = request(
@@ -564,12 +577,13 @@ def main() -> int:
                 {"image_id": uploaded["id"]},
             )
         else:
-            selected = next(
-                (item for item in kept if item[0] == args.processing_session), None
+            wanted = args.processing_session or (
+                records[0]["_target"] if records else None
             )
-        if selected is None:
-            problems.append(f"会话 {args.processing_session} 没有成功拼接结果")
-        else:
+            selected = next((item for item in kept if item[0] == wanted), None)
+            if selected is None:
+                problems.append(f"会话 {wanted or '（未指定）'} 没有成功拼接结果")
+        if selected is not None:
             target, stitched = selected
             started = time.perf_counter()
             created, _ = request(

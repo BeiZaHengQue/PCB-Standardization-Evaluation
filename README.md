@@ -625,7 +625,7 @@ tools/
 ├── stitching_selftest.py           # 手动拼接自测（相机）
 ├── detection_selftest.py           # 手动检测自测（不需要相机）
 ├── board_selftest.py               # 板面提取/矫正自测
-├── product_flow_selftest.py        # 真实 HTTP 全流程自测
+├── product_flow_selftest.py        # 真实 HTTP 单图全流程自测（拼接需显式 --sessions）
 ├── eval_generalization_selftest.py # 多板型泛化对比（网格标注）
 ├── stage_c_selftest.py             # 两条输入路径一致性
 └── detector_smoke.py               # 权重加载冒烟检查

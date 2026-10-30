@@ -7,6 +7,7 @@ import pytest
 from backend.tests.helpers import (
     make_background_band_scene,
     make_board_scene,
+    make_dark_component_board_scene,
     make_glare_board_scene,
     make_irregular_board_scene,
     make_occluded_board_scene,
@@ -263,6 +264,29 @@ def test_round_board_keeps_smooth_arc() -> None:
     # 实测最大偏差 2.15px（离散化 + 圆弧斜接），24px 简化时为 5px 以上。
     assert float(np.abs(distances - radius).max()) <= 3.0
     assert len(result.contour) >= 24
+
+
+def test_dark_component_touching_board_edge_is_kept() -> None:
+    """板角压着低饱和深色元件时，元件不能被当成背景压黑丢掉。
+
+    饱和度分割把深灰元件判成背景，外轮廓在元件处内凹。修复前直接按该轮廓
+    压黑，矫正图有 8.8% 是纯黑，蜂鸣器整块消失；修复后用四边形外的背景色
+    比对把元件补回来。
+    """
+
+    scene, _ = make_dark_component_board_scene()
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.image is not None
+    # 规则矩形板贴合画面里的四边形，补回元件后矫正图应当几乎没有黑区。
+    visible = float((result.image.sum(axis=2) > 10).mean())
+    assert visible > 0.99
+    # 同时确认选中的是整块板，而不是板上那个对比强烈的小元件。
+    short_side, long_side = sorted(result.image.shape[:2])
+    assert short_side == pytest.approx(520, rel=0.03)
+    assert long_side == pytest.approx(720, rel=0.03)
 
 
 def test_background_band_is_not_merged_into_board() -> None:

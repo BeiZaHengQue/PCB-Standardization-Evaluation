@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "created_at": "2026-10-25T20:06:00+08:00",
+  "created_at": "2026-10-30T12:31:01+08:00",
   "sessions": {
     "be2a9a67": {
       "passed": true,
@@ -25,10 +25,10 @@
       "passed": true,
       "failure_code": null,
       "angle": 0.0,
-      "area_ratio": 0.7565,
-      "solidity": 0.9939,
-      "contrast": 34.36,
-      "segmentation_channel": "shape",
+      "area_ratio": 0.7453,
+      "solidity": 0.9928,
+      "contrast": 41.92,
+      "segmentation_channel": "value",
       "touches_edge": false,
       "warnings": [],
       "canvas": [
@@ -36,8 +36,8 @@
         1186
       ],
       "rectified": [
-        2637,
-        1087
+        2617,
+        1077
       ]
     },
     "40d777e3": {
@@ -62,11 +62,11 @@
     "d5bae9eb": {
       "passed": true,
       "failure_code": null,
-      "angle": 0.29,
-      "area_ratio": 0.7702,
-      "solidity": 0.9945,
-      "contrast": 32.43,
-      "segmentation_channel": "shape",
+      "angle": 0.36,
+      "area_ratio": 0.7585,
+      "solidity": 0.9915,
+      "contrast": 39.73,
+      "segmentation_channel": "value",
       "touches_edge": false,
       "warnings": [],
       "canvas": [
@@ -74,8 +74,8 @@
         1197
       ],
       "rectified": [
-        2757,
-        1082
+        2748,
+        1072
       ]
     },
     "ab71723d": {

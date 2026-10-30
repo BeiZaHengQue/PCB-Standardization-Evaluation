@@ -29,6 +29,11 @@ class BoardOptions:
     720p/1080p 的拼接图。``approx_epsilon_ratio`` 只控制透视矫正四边形，
     ``contour_epsilon_ratio`` 控制真实外轮廓的简化程度；``contour_max_deviation_px``
     是简化后的最大弦高（原图像素），圆弧边不会因为按周长取容差而被切成折线。
+
+    ``edge_contrast_*`` 控制候选评分里的“边界证据”项：四条边两侧色差的最小值
+    超过 ``edge_contrast_cap`` 即视为贴边，只按 ``edge_contrast_weight`` 加满分，
+    避免板上的高对比小元件靠这一项逆袭。``background_*`` 控制矫正后把四边形内
+    “与背景不同色”的区域补回来，用来救回被分割误判成背景的板内深色元件。
     """
 
     max_working_dimension: int = 2000
@@ -42,6 +47,12 @@ class BoardOptions:
     border_margin_ratio: float = 0.005
     min_contrast: float = 20.0
     small_board_area_ratio: float = 0.10
+    edge_contrast_band: int = 6
+    edge_contrast_cap: float = 6.0
+    edge_contrast_weight: float = 0.5
+    background_ring_ratio: float = 0.02
+    background_distance_factor: float = 3.0
+    background_min_distance: float = 12.0
     morph_kernel_ratio: float = 0.005
     min_side_pixels: int = 48
     max_output_dimension: int = 8000
@@ -81,11 +92,14 @@ class BoardResult:
     """板提取结果。
 
     成功时 ``image`` 是矫正后的板图，板面以外的像素为黑色，因此异形板的轮廓
-    （缺口、圆角）会被保留而不是被填成矩形。``mask``、``quad``、``contour``、
-    ``bbox`` 均使用原图坐标，原图保持不变，调用方可以把它作为事实源。
+    （缺口、圆角）会被保留而不是被填成矩形；板内贴近板边、被分割误判成背景的
+    深色元件（蜂鸣器、黑色接插件）会按四边形外侧的背景色比对补回来，不会在
+    矫正时被压黑。``mask``、``quad``、``contour``、``bbox`` 均使用原图坐标，
+    原图保持不变，调用方可以把它作为事实源。
 
     ``quad`` 只用于旋转/透视矫正，始终是四点；``contour`` 是板的真实外轮廓
-    （可能多于四点），``mask`` 按该轮廓填充。失败时所有图像字段均为 ``None``。
+    （可能多于四点），``mask`` 按该轮廓填充，不含 ``image`` 里补回的元件区域。
+    失败时所有图像字段均为 ``None``。
     """
 
     image: np.ndarray | None
@@ -105,6 +119,7 @@ class _BoardCandidate:
     area_ratio: float
     solidity: float
     contrast: float | None
+    edge_contrast: float
     channel: str
 
 
@@ -116,6 +131,8 @@ def extract_board(
 
     分割优先使用 HSV 饱和度（PCB 阻焊层通常比黑色/中性背景更有颜色），
     失败时回退到灰度；两种极性都会尝试，避免深色板面被 Otsu 判成背景。
+    候选之间按轮廓完整性、面积和四边内外色差综合评分，只有四条边都落在真实
+    边界上的候选才会胜出。
     """
 
     opts = options or BoardOptions()
@@ -212,6 +229,7 @@ def extract_board(
         )
 
     mask = _polygon_mask((height, width), outline)
+    content_mask = _content_mask(bgr, mask, quad, opts)
     rectified = cv2.warpPerspective(
         bgr,
         homography,
@@ -221,7 +239,7 @@ def extract_board(
         borderValue=(0, 0, 0),
     )
     rectified_mask = cv2.warpPerspective(
-        mask,
+        content_mask,
         homography,
         (output_width, output_height),
         flags=cv2.INTER_LINEAR,
@@ -282,6 +300,7 @@ def _segment_board(image: np.ndarray, opts: BoardOptions) -> _BoardCandidate | N
     """
 
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
     saturation = cv2.GaussianBlur(hsv[:, :, 1], (5, 5), 0)
     value = cv2.GaussianBlur(hsv[:, :, 2], (5, 5), 0)
     gray = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), (5, 5), 0)
@@ -303,7 +322,7 @@ def _segment_board(image: np.ndarray, opts: BoardOptions) -> _BoardCandidate | N
     best_score = -math.inf
     for channel_name, binary, contrast_channel in masks:
         candidates = _candidates_for_mask(
-            binary, contrast_channel, channel_name, opts
+            binary, contrast_channel, lab, channel_name, opts
         )
         for candidate in candidates:
             # 前景覆盖接近整幅图说明没有可用的背景边界，不能当作板面。
@@ -315,10 +334,21 @@ def _segment_board(image: np.ndarray, opts: BoardOptions) -> _BoardCandidate | N
             # 天然比灰度差异大，旧公式因此会让内凹的 saturation 候选胜出。
             # 六张真实板图实测：实心度权重 2、contrast 权重 0.1 时，胜出的候选
             # 都是轮廓完整的那一个（shape 或 value），其它场景排序不变。
+            #
+            # edge_contrast 专门对付“轮廓完整但把背景一并吞下”的候选：它衡量
+            # 四边形四条边两侧的色差，取最小值。吞了背景的那条边落在同一种
+            # 颜色内部，几乎为 0，其余三条边再强也压不住这个信号。
+            # 必须封顶后再计入：不封顶的话，板上一个高对比的小元件（蜂鸣器、
+            # 黑色接插件）自己就能凑出一个边边对比强烈的四边形，靠这一项逆袭
+            # 成候选。封顶之后，贴边的候选一律拿满分，只惩罚“有边落在同色
+            # 区域里”的候选。
             score = (
                 2.0 * candidate.solidity
                 + candidate.area_ratio
                 + 0.1 * min(candidate.contrast or 0.0, 255.0) / 255.0
+                + opts.edge_contrast_weight
+                * min(candidate.edge_contrast, opts.edge_contrast_cap)
+                / opts.edge_contrast_cap
             )
             if score > best_score:
                 best = candidate
@@ -336,6 +366,7 @@ def _otsu(channel: np.ndarray) -> np.ndarray:
 def _candidates_for_mask(
     binary: np.ndarray,
     contrast_channel: np.ndarray,
+    lab: np.ndarray,
     channel_name: str,
     opts: BoardOptions,
 ) -> list[_BoardCandidate]:
@@ -375,10 +406,63 @@ def _candidates_for_mask(
                 area_ratio=area / image_area,
                 solidity=solidity,
                 contrast=_mask_contrast(contrast_channel, contour_mask),
+                edge_contrast=_edge_contrast(quad, lab, opts),
                 channel=channel_name,
             )
         )
     return candidates
+
+
+def _edge_contrast(
+    quad: np.ndarray, lab: np.ndarray, opts: BoardOptions
+) -> float:
+    """四边形四条边两侧的平均色差，返回其中最小值。
+
+    四边形贴边时每条边两侧都是“板面 vs 背景”的突变；候选把大片背景一并吞下
+    时，至少有一条边落在背景内部，这条边两侧颜色几乎相同。取最小值而不是均值，
+    就是要让这一条失效边直接否掉整个候选。采样点越界（板贴图边）按丢弃处理，
+    有效点太少时该边记 0，同样起到否决作用。
+    """
+
+    height, width = lab.shape[:2]
+    band = max(1, opts.edge_contrast_band)
+    samples = 64
+    offsets = np.arange(1, band + 1, dtype=np.float64)
+    values: list[float] = []
+    for index in range(4):
+        start = quad[index].astype(np.float64)
+        end = quad[(index + 1) % 4].astype(np.float64)
+        vector = end - start
+        length = float(np.linalg.norm(vector))
+        if length < 8.0:
+            values.append(0.0)
+            continue
+        # quad 顺序是 tl→tr→br→bl（图像坐标下顺时针），该法线指向四边形内部。
+        normal = np.array([-vector[1], vector[0]], dtype=np.float64) / length
+        centers = start[None, :] + vector[None, :] * np.linspace(0.15, 0.85, samples)[:, None]
+        inner_points = centers[:, None, :] + normal[None, None, :] * offsets[None, :, None]
+        outer_points = centers[:, None, :] - normal[None, None, :] * offsets[None, :, None]
+        inner = _sample_lab(lab, inner_points)
+        outer = _sample_lab(lab, outer_points)
+        if inner is None or outer is None:
+            values.append(0.0)
+            continue
+        values.append(
+            float(np.linalg.norm(inner.mean(axis=0) - outer.mean(axis=0)))
+        )
+    return min(values) if values else 0.0
+
+
+def _sample_lab(lab: np.ndarray, points: np.ndarray) -> np.ndarray | None:
+    """按坐标采样 Lab；越界点丢弃，有效点不足四分之一时返回 None。"""
+
+    height, width = lab.shape[:2]
+    xs = np.round(points[..., 0]).astype(np.int32)
+    ys = np.round(points[..., 1]).astype(np.int32)
+    valid = (xs >= 0) & (xs < width) & (ys >= 0) & (ys < height)
+    if int(valid.sum()) < max(8, xs.size // 4):
+        return None
+    return lab[ys[valid], xs[valid]]
 
 
 def _extract_quad(contour: np.ndarray, opts: BoardOptions) -> np.ndarray | None:
@@ -619,6 +703,44 @@ def _simplify_outline(
     if len(polygon) < 3 or abs(float(cv2.contourArea(polygon))) <= 1.0:
         return None
     return polygon
+
+
+def _content_mask(
+    image: np.ndarray,
+    contour_mask: np.ndarray,
+    quad: np.ndarray,
+    opts: BoardOptions,
+) -> np.ndarray:
+    """在轮廓掩码上补回四边形内“与背景不同色”的区域。
+
+    饱和度/灰度分割会把板面的深色元件（蜂鸣器、黑色接插件、黑色 IC）判成
+    背景，外轮廓因此在元件处内凹；透视矫正后这些元件会被压黑丢掉。四边形
+    已由候选评分保证贴住板边，所以四边形内、轮廓外、颜色又明显不同于背景的
+    像素仍属于板面，补回来。
+
+    背景色取四边形外一圈环带的 Lab 中位数：环带大概率是背景，但板角元件
+    常常压在四边形边上，会污染少量样本，因此阈值用中位距离的倍数而不是高分位。
+    """
+
+    height, width = image.shape[:2]
+    quad_mask = _polygon_mask((height, width), quad)
+    margin = max(4, int(round(min(height, width) * opts.background_ring_ratio)))
+    kernel = np.ones((margin * 2 + 1, margin * 2 + 1), dtype=np.uint8)
+    ring = (cv2.dilate(quad_mask, kernel) > 0) & (quad_mask == 0)
+    if int(ring.sum()) < 64:
+        # 四边形贴着画面边缘（板占满画面）时取不到背景，保持原轮廓。
+        return contour_mask
+
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    background = np.median(lab[ring], axis=0)
+    distance = np.linalg.norm(lab - background[None, None, :], axis=2)
+    threshold = max(
+        opts.background_min_distance,
+        float(np.percentile(distance[ring], 50)) * opts.background_distance_factor,
+    )
+    return np.where(
+        (contour_mask > 0) | (distance > threshold), 255, 0
+    ).astype(np.uint8)
 
 
 def _polygon_mask(shape: tuple[int, int], polygon: np.ndarray) -> np.ndarray:

@@ -137,6 +137,41 @@ def make_board_scene(
     )
 
 
+def make_dark_component_board_scene(
+    *,
+    board_width: int = 720,
+    board_height: int = 520,
+    canvas_width: int = 1100,
+    canvas_height: int = 900,
+    background: tuple[int, int, int] = (141, 141, 141),
+    seed: int = 7,
+) -> tuple[np.ndarray, np.ndarray]:
+    """板角压着深色元件的场景，返回 (场景图, 板面真值掩码)。
+
+    元件是低饱和的深灰，模拟蜂鸣器、黑色接插件：饱和度分割会把它判成背景，
+    外轮廓因此在元件处内凹，矫正时若直接按该轮廓压黑，元件就会丢失。
+    真值掩码仍是整块板，元件属于板面。
+    """
+
+    # 板面灰度刻意和灰色背景接近（都约 141），只有饱和度能把两者分开，
+    # 这样分割必然走 saturation 通道，元件的低饱和问题才会暴露出来。
+    rng = np.random.default_rng(seed)
+    board = np.full((board_height, board_width, 3), (100, 170, 100), dtype=np.uint8)
+    for _ in range(120):
+        x = int(rng.integers(0, board_width))
+        y = int(rng.integers(0, board_height))
+        cv2.circle(board, (x, y), int(rng.integers(3, 9)), (88, 196, 108), -1)
+    radius = max(24, min(board_width, board_height) // 5)
+    # 圆心略微越过板边，让元件压住板角：只有贴着板边才会撑开外轮廓。
+    center = (board_width - radius + 12, board_height - radius + 12)
+    cv2.circle(board, center, radius, (45, 45, 45), -1)
+
+    board_mask = np.full(board.shape[:2], 255, dtype=np.uint8)
+    return _place_on_canvas(
+        board, board_mask, canvas_width, canvas_height, background
+    )
+
+
 def make_irregular_board_scene(
     *,
     board_width: int = 720,

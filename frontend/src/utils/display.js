@@ -29,13 +29,10 @@ export function inboxRoleText(role) {
   return ''
 }
 
+/** 只展示业务实际用到的能力；相机与拼接后端保留但不在页面出现。 */
 export function capabilityCards(capabilities) {
   if (!capabilities) return []
-  return [
-    { key: 'detector', label: '检测模型', ...(capabilities.detector || {}) },
-    { key: 'camera', label: '相机', ...(capabilities.camera || {}) },
-    { key: 'stitching', label: '拼接', ...(capabilities.stitching || {}) },
-  ]
+  return [{ key: 'detector', label: '检测模型', ...(capabilities.detector || {}) }]
 }
 
 export function runtimeRows(runtime = {}) {

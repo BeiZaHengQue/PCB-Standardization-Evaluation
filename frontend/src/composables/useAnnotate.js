@@ -134,8 +134,6 @@ export function useAnnotate() {
         modelResultError.value = '后端还没有生成这张图的模型结果。'
       } else if (err.code === 'model_not_ready') {
         modelResultError.value = '模型尚未就绪。'
-      } else if (err.status === 404) {
-        modelResultError.value = '后端尚未实现该接口（404）。'
       } else {
         modelResultError.value = err.message || '加载模型结果失败'
       }

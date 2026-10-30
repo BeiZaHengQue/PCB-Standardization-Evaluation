@@ -13,7 +13,9 @@
 
 ``--standard-image`` 是标准图，``--moving-image`` 是同一块板的待测图（走
 ``image_id`` 路径）；不传后者时只跑到自动标注，不提交检测。产物写到
-``data/test_runs/product_flow_<时间>/``。
+``data/test_runs/product_flow_<时间>/``：``standard_rectified.jpg``（矫正图）、
+``standard_board.json``（板面 quad 与质量）、``annotations.json``，
+走检测时还有 ``detection_report.json`` 与证据图。
 
 拼接回归路径：拼接已冻结为保留模块，不在产品流程里，只用于回归验证。
 传 ``--sessions`` 才启用，不传即不拼接：
@@ -605,6 +607,19 @@ def main() -> int:
                     expect_image=True,
                 )
                 board = prepared.get("board") or {}
+                # 板面质量原先只在内存里校验，人工看矫正效果时无据可查，落一份。
+                (run_dir / f"{target}_board.json").write_text(
+                    json.dumps(
+                        {
+                            "width": prepared.get("width"),
+                            "height": prepared.get("height"),
+                            "board": board,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
                 if not board.get("quad"):
                     problems.append("板面处理结果缺少 quad")
                 if not (prepared.get("board") or {}).get("quality", {}).get("passed"):

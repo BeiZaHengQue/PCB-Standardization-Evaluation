@@ -77,9 +77,12 @@ class Settings:
     # chain_drift 单独按最大闭环残差判定：告警码不分强弱，而真实会话中
     # 16px 级残差已出现肉眼可见错位，7.9px 及以下未见错位。0 表示不按残差复核。
     chain_drift_review_px: float = 10.0
-    # 检测权重文件或目录；None 表示扫描 project_root/models。
-    # 用 PCB_DETECTOR_WEIGHTS 指向同事交付的 checkpoint，避免写死路径。
+    # 检测权重文件或目录；None 表示优先用 models/checkpoint 下的默认权重，
+    # 缺失时扫描 project_root/models。用 PCB_DETECTOR_WEIGHTS 可显式指定。
     detector_weights: Path | None = None
+    # 未显式配置时要优先加载的权重。14 类元件模型（YOLOv8n 微调）能直接
+    # 说出“电阻/电容/芯片”，旧的四类结构模型只能框出“有个东西”。
+    detector_default_weights: str = "YoloV8n-1024-200-Best.pt"
     # 推理输入边长与置信度阈值。矫正图分辨率高（实测 2707x1103），
     # imgsz 过小会把小元件压缩到几乎没有像素，导致漏检。
     # conf 取 0.15：自动标注是「给候选框、人工删」，漏检比误检代价高。
@@ -150,14 +153,16 @@ class Settings:
     def detector_weight_candidates(self) -> tuple[Path, ...]:
         """按顺序扫描的权重位置。
 
-        显式配置 `PCB_DETECTOR_WEIGHTS` 时只查该处；否则查 `models/`。
-        权重统一放在 ``models/checkpoint/``，由 Git LFS 跟踪，放置规范见
-        ``models/README.md``。
+        显式配置 `PCB_DETECTOR_WEIGHTS` 时只查该处；否则先查
+        ``models/checkpoint/`` 下的 ``detector_default_weights``，缺失或未拉
+        LFS 时回退到扫描整个 ``models/``。权重统一放在 ``models/checkpoint/``，
+        由 Git LFS 跟踪，放置规范见 ``models/README.md``。
         """
 
         if self.detector_weights is not None:
             return (self.detector_weights,)
-        return (self.project_root / "models",)
+        models_dir = self.project_root / "models"
+        return (models_dir / "checkpoint" / self.detector_default_weights, models_dir)
 
     def ensure_directories(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)

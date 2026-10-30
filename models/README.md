@@ -8,7 +8,9 @@
 models/
 ├── README.md                          # 本文件
 └── checkpoint/
-    └── YoloV12-Medium-160-FineTuned.pt
+    ├── YoloV8n-1024-200-Best.pt       # 默认检测权重（14 类元件）
+    ├── YoloV8n-1024-200-Last.pt       # 同上模型的最后一轮快照（续训用）
+    └── YoloV12-Medium-160-FineTuned.pt # 旧的四类结构模型，保留备查
 ```
 
 五条规则：
@@ -50,12 +52,25 @@ git lfs pull
 
 | 文件 | 大小 | SHA256 前 12 位 | 用途 |
 |---|---|---|---|
-| `checkpoint/YoloV12-Medium-160-FineTuned.pt` | 40,820,590 B | `ed31d287a142` | 默认检测权重 |
+| `checkpoint/YoloV8n-1024-200-Best.pt` | 6,581,027 B | `62034714b320` | 默认检测权重（14 类元件） |
+| `checkpoint/YoloV8n-1024-200-Last.pt` | 6,581,027 B | `4881d8e769ee` | 同一次训练的最后一轮快照，续训用，平时不加载 |
+| `checkpoint/YoloV12-Medium-160-FineTuned.pt` | 40,820,590 B | `ed31d287a142` | 旧的四类结构模型，保留备查 |
+
+### YoloV8n-1024-200（当前默认）
+
+- 来源：同事本地训练后于 2026-10-30 交付，原始文件名 `best.pt` / `last.pt`，此处按本文件第 2 条规则改名
+- 框架：Ultralytics YOLO，`yolov8n.pt` 预训练起步，3,141,162 参数
+- 训练：200 轮，`imgsz 1024`、`batch 8`、`Mosaic`、水平翻转；训练集 `D:\78\dataset`
+- 训练指标（第 200 轮）：Precision 0.936、Recall 0.772、mAP@0.5 0.858、mAP@0.5:0.95 0.446
+- 直接输出中文元件类别，自动标注的 `component_name` 就是这些名字，不用再人工改名
+
+### YoloV12-Medium-160-FineTuned（旧）
 
 - 来源：上游 PCBInspect-AI 交付的 Git LFS 对象（2026-10-25 拉取）
 - 框架：Ultralytics YOLO（`.pt`）
 - 训练：两阶段微调共 160 轮（100 轮 640px + 60 轮 896px）
 - 上游报告指标：mAP@0.5 0.839、mAP@0.5:0.95 0.741、Precision 0.974、Recall 0.779
+- 只认 4 个结构类别，说不出元件是什么；保留用于对比与回退
 
 上游还交付过 RF-DETR Medium（368 MB，Precision 0.991 / Recall 0.700）。
 当前适配层只支持 YOLO 且优先 `.pt`，它从未被加载过，已从仓库移除。
@@ -63,7 +78,23 @@ git lfs pull
 
 ## 类别
 
-`model.names` 实测为：
+两个模型的类别定义完全不同，切换权重会整体改变标注语义。
+
+### YoloV8n-1024-200（默认）
+
+`model.names` 实测为 14 个中文元件类：
+
+| id | 名称 | id | 名称 |
+|---|---|---|---|
+| 0 | 色环电阻 | 7 | 三极管 |
+| 1 | LED灯 | 8 | 贴片电阻 |
+| 2 | 电容 | 9 | 发光二极管 |
+| 3 | 芯片 | 10 | 电源接口 |
+| 4 | 蜂鸣器 | 11 | 数码屏幕 |
+| 5 | 开关 | 12 | 接口 |
+| 6 | 引脚 | 13 | 二极管 |
+
+### YoloV12-Medium-160-FineTuned（旧）
 
 | id | 名称 |
 |---|---|
@@ -73,7 +104,10 @@ git lfs pull
 | 3 | Lead |
 
 上游 README 写的 `0: Background ... 4: Lead` 是错的，以权重里的 `model.names` 为准。
-自动标注直接用这些英文名作为 `component_name`，人工再改成中文名。
+
+`backend/config/settings.py` 的 `region_category_pass_scores` 仍按旧的四个英文类名配置，
+换到 14 类模型后这些覆盖全部不命中，评估阈值回退到统一的 `region_pass_score`（0.45），
+需要按新类别重新标定。
 
 ## 运行依赖
 
@@ -95,12 +129,16 @@ CPU 版把 `--index-url` 换成默认索引即可。验证：
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
-| `PCB_DETECTOR_WEIGHTS` | 扫描 `models/` | 权重文件或目录 |
+| `PCB_DETECTOR_WEIGHTS` | `checkpoint/YoloV8n-1024-200-Best.pt` | 权重文件或目录；未设置时先用默认权重，缺失或未拉 LFS 时回退扫描 `models/` |
 | `PCB_DETECTOR_IMGSZ` | `1920` | 推理输入边长 |
 | `PCB_DETECTOR_CONF` | `0.15` | 置信度阈值（产候选框，漏检代价高于误检） |
 
-未设置 `PCB_DETECTOR_WEIGHTS` 时递归扫描 `models/`，多个权重优先 `.pt`，
-并按路径排序保证结果稳定。
+未设置 `PCB_DETECTOR_WEIGHTS` 时先查默认权重，再递归扫描 `models/`；扫描到的多个
+权重优先 `.pt`，并按路径排序保证结果稳定。要切回旧模型：
+
+```powershell
+$env:PCB_DETECTOR_WEIGHTS = "models/checkpoint/YoloV12-Medium-160-FineTuned.pt"
+```
 
 ## 推理尺寸实测
 
@@ -122,5 +160,8 @@ MountingHole（误检明显上升），暂不作为默认。
 ## 已知限制
 
 - 切片推理（SAHI 等）尚未接入。若要更高召回率，应先切片再合并，而不是继续放大 `imgsz`。
-- 权重只训练了 4 个结构类别，没有电阻/电容等具体元件类别，也没有位号；
-  候选框需要人工改名与增删。
+- 默认的 YoloV8n 只训练了 14 个元件类别，没有位号；候选框仍需人工增删。
+- 默认权重是 3.1M 参数的小模型，六张真实矫正图上出框 20~88 个，明显少于旧的四类
+  模型（48~200 个）——旧模型把每个焊点、每根引脚都框了一遍，新模型框的是元件本体，
+  两者框的含义不同，数量不可直接比较。
+- `region_category_pass_scores` 尚未按 14 个新类别重新标定，评估阈值目前统一走 0.45。

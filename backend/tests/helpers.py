@@ -172,6 +172,38 @@ def make_dark_component_board_scene(
     )
 
 
+def make_isolator_board_scene(
+    *,
+    board_width: int = 720,
+    board_height: int = 520,
+    canvas_width: int = 1100,
+    canvas_height: int = 900,
+    background: tuple[int, int, int] = (141, 141, 141),
+    radius: int = 30,
+    seed: int = 7,
+) -> tuple[np.ndarray, np.ndarray]:
+    """四角压着尼龙隔离柱的板，返回 (场景图, 板面真值掩码)。
+
+    隔离柱与背景同色，分割时被判成背景，外轮廓在四个角各内凹一段圆弧。
+    它们和背景颜色完全一致，按背景色比对补不回来，只能靠缺口面积判据补回。
+    真值掩码仍是整块矩形板：隔离柱压在板上，属于板面。
+    """
+
+    board = make_pcb_canvas(board_width, board_height, seed=seed)
+    for corner in (
+        (0, 0),
+        (board_width - 1, 0),
+        (0, board_height - 1),
+        (board_width - 1, board_height - 1),
+    ):
+        cv2.circle(board, corner, radius, background, -1)
+
+    board_mask = np.full(board.shape[:2], 255, dtype=np.uint8)
+    return _place_on_canvas(
+        board, board_mask, canvas_width, canvas_height, background
+    )
+
+
 def make_irregular_board_scene(
     *,
     board_width: int = 720,

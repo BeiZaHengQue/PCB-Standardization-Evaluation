@@ -34,6 +34,9 @@ class BoardOptions:
     超过 ``edge_contrast_cap`` 即视为贴边，只按 ``edge_contrast_weight`` 加满分，
     避免板上的高对比小元件靠这一项逆袭。``background_*`` 控制矫正后把四边形内
     “与背景不同色”的区域补回来，用来救回被分割误判成背景的板内深色元件。
+    ``gap_fill_*`` 控制再进一步把颜色补不回的小块缺口（隔离柱、白色按键帽）
+    按面积补回来；轮廓圆度高于 ``gap_fill_max_circularity`` 时整体不填，
+    避免圆形板四角被填成方形。
     """
 
     max_working_dimension: int = 2000
@@ -53,6 +56,8 @@ class BoardOptions:
     background_ring_ratio: float = 0.02
     background_distance_factor: float = 3.0
     background_min_distance: float = 12.0
+    gap_fill_max_ratio: float = 0.09
+    gap_fill_max_circularity: float = 0.82
     morph_kernel_ratio: float = 0.005
     min_side_pixels: int = 48
     max_output_dimension: int = 8000
@@ -229,7 +234,7 @@ def extract_board(
         )
 
     mask = _polygon_mask((height, width), outline)
-    content_mask = _content_mask(bgr, mask, quad, opts)
+    content_mask = _content_mask(bgr, mask, quad, outline, opts)
     rectified = cv2.warpPerspective(
         bgr,
         homography,
@@ -326,7 +331,15 @@ def _segment_board(image: np.ndarray, opts: BoardOptions) -> _BoardCandidate | N
         )
         for candidate in candidates:
             # 前景覆盖接近整幅图说明没有可用的背景边界，不能当作板面。
-            if candidate.area_ratio > opts.max_area_ratio:
+            # 同时看四边形面积：轮廓会因为板上低饱和部件内凹而明显小于四边形，
+            # 只按轮廓面积判断会让“整个画面被当成板”的候选漏网（实测一张
+            # 浅灰桌面 + 小板的图，轮廓占比 0.9747 刚好低于 0.98 的门槛）。
+            image_area = float(image.shape[0] * image.shape[1])
+            quad_ratio = abs(float(cv2.contourArea(candidate.quad))) / image_area
+            if (
+                candidate.area_ratio > opts.max_area_ratio
+                or quad_ratio > opts.max_area_ratio
+            ):
                 continue
             # 评分优先“轮廓完整”：实心度低说明轮廓被低饱和区域（丝印、焊盘、
             # 磨痕）切出了内凹，这类缺口会在矫正时被当成板外压黑。
@@ -709,9 +722,10 @@ def _content_mask(
     image: np.ndarray,
     contour_mask: np.ndarray,
     quad: np.ndarray,
+    outline: np.ndarray,
     opts: BoardOptions,
 ) -> np.ndarray:
-    """在轮廓掩码上补回四边形内“与背景不同色”的区域。
+    """在轮廓掩码上补回四边形内“与背景不同色”的区域，再填补小块缺口。
 
     饱和度/灰度分割会把板面的深色元件（蜂鸣器、黑色接插件、黑色 IC）判成
     背景，外轮廓因此在元件处内凹；透视矫正后这些元件会被压黑丢掉。四边形
@@ -720,6 +734,8 @@ def _content_mask(
 
     背景色取四边形外一圈环带的 Lab 中位数：环带大概率是背景，但板角元件
     常常压在四边形边上，会污染少量样本，因此阈值用中位距离的倍数而不是高分位。
+    颜色补不回的（尼龙隔离柱、白色按键帽、白色接插件与浅色桌面同色）交给
+    ``_fill_small_gaps`` 按面积补。
     """
 
     height, width = image.shape[:2]
@@ -738,9 +754,49 @@ def _content_mask(
         opts.background_min_distance,
         float(np.percentile(distance[ring], 50)) * opts.background_distance_factor,
     )
-    return np.where(
-        (contour_mask > 0) | (distance > threshold), 255, 0
-    ).astype(np.uint8)
+    board = np.where((contour_mask > 0) | (distance > threshold), 255, 0).astype(
+        np.uint8
+    )
+    return _fill_small_gaps(board, quad_mask, outline, opts)
+
+
+def _fill_small_gaps(
+    board: np.ndarray,
+    quad_mask: np.ndarray,
+    outline: np.ndarray,
+    opts: BoardOptions,
+) -> np.ndarray:
+    """把四边形内的小块背景缺口补进板面。
+
+    板上的尼龙隔离柱、按键帽、白色接插件与浅色桌面颜色接近，颜色补回失效，
+    外轮廓在它们处内凹，矫正时照旧被压黑。它们和真正的形状缺口（异形板的
+    切角、被遮挡的一角）在几何上无法区分，只能按面积取舍：单个缺口占四边形
+    面积 ``gap_fill_max_ratio`` 以内视为板上部件补回，更大的留作背景。
+
+    圆形板四角是纯背景而不是部件，按轮廓圆度排除，避免被填成方形。
+    """
+
+    perimeter = float(cv2.arcLength(outline.astype(np.float32), True))
+    area = abs(float(cv2.contourArea(outline.astype(np.float32))))
+    if perimeter > 0 and 4 * math.pi * area / (perimeter * perimeter) > (
+        opts.gap_fill_max_circularity
+    ):
+        return board
+
+    quad_area = float((quad_mask > 0).sum())
+    if quad_area <= 0:
+        return board
+    gap = ((quad_mask > 0) & (board == 0)).astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(gap, connectivity=8)
+    filled = board
+    touched = False
+    for index in range(1, count):
+        if stats[index, cv2.CC_STAT_AREA] / quad_area <= opts.gap_fill_max_ratio:
+            if not touched:
+                filled = board.copy()
+                touched = True
+            filled[labels == index] = 255
+    return filled
 
 
 def _polygon_mask(shape: tuple[int, int], polygon: np.ndarray) -> np.ndarray:

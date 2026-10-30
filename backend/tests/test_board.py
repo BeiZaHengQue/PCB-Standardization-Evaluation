@@ -10,6 +10,7 @@ from backend.tests.helpers import (
     make_dark_component_board_scene,
     make_glare_board_scene,
     make_irregular_board_scene,
+    make_isolator_board_scene,
     make_occluded_board_scene,
     make_perspective_board_scene,
     make_round_board_scene,
@@ -287,6 +288,41 @@ def test_dark_component_touching_board_edge_is_kept() -> None:
     short_side, long_side = sorted(result.image.shape[:2])
     assert short_side == pytest.approx(520, rel=0.03)
     assert long_side == pytest.approx(720, rel=0.03)
+
+
+def test_corner_isolators_are_kept() -> None:
+    """板角压着与背景同色的隔离柱时，四个角不能被压黑。
+
+    隔离柱和背景颜色一致，按背景色比对补不回来，外轮廓在四角各内凹一段
+    圆弧。修复前四个角共 0.74% 是纯黑；补缺口后应当几乎没有黑区。
+    """
+
+    scene, _ = make_isolator_board_scene()
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.image is not None
+    assert float((result.image.sum(axis=2) <= 10).mean()) < 0.001
+    short_side, long_side = sorted(result.image.shape[:2])
+    assert short_side == pytest.approx(520, rel=0.03)
+    assert long_side == pytest.approx(720, rel=0.03)
+
+
+def test_round_board_corners_stay_background() -> None:
+    """圆形板四角的背景不能当成缺口填回，否则圆板被填成方形。
+
+    圆度判据（0.82）就是为了这个：圆形板实测圆度 0.886，四角缺口占四边形
+    面积约 21%，若按面积填充会全部变成板面。
+    """
+
+    scene, _ = make_round_board_scene()
+
+    result = extract_board(scene)
+
+    assert result.quality.passed is True, result.quality.failure_message
+    assert result.image is not None
+    assert float((result.image.sum(axis=2) <= 10).mean()) > 0.15
 
 
 def test_background_band_is_not_merged_into_board() -> None:

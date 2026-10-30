@@ -212,9 +212,12 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 - `POST /api/v1/inbox/images`（multipart，可选 `intended_role=standard|detection`）
   接收 JPEG/PNG/HEIC 原图，原样保存不缩放；HEIC 转 JPEG（质量 95，分辨率不变）。
   服务端按 EXIF 方向校正宽高。
+- 上传按落盘内容的 sha256 去重：同一份内容重复上传返回 `duplicate=true` 并复用既有
+  记录，不重复落盘。只在未分配池内比对，已分配进套件的图不受影响。
 - 未分配图记录在 `data/inbox/index.json`，与套件无关；`file_registry.json` 里 `kit_id=None`。
 - `GET /api/v1/inbox/images` 列缩略图，`GET .../thumbnail` 返回长边 480 的 JPEG。
-- 超过 `PCB_INBOX_RETENTION_DAYS`（默认 7 天）的图在下次访问时惰性清理。
+- 超过 `PCB_INBOX_RETENTION_DAYS`（默认 7 天）的图在列表/上传等入口惰性清理，
+  **后端启动时也清理一次**。
 - `DELETE /api/v1/inbox/images/{file_id}` 是物理删除。套件里「删除图片」只是退回
   未分配池：原图移回 `data/inbox/images/`，`file_id` 不变，`uploaded_at` 重置为
   退回时刻，7 天保留从退回时重新计时。
@@ -657,6 +660,4 @@ tools/
 - 板面分割依赖饱和度/亮度差异；背景与板面颜色相近、或少见的多材质反光仍可能让轮廓局部内缩，需结合 `board.contour` 与告警人工确认。
 - YOLO 权重存在明显的板色域偏移：同一阈值下绿板 120 框、蓝板 27/34、红板 1/6，
   红板基本检测不出。这不是分辨率问题，降阈值只会增加重复框和错位；需要补数据或换模型。
-- 手机上传不做去重，同一张图重复上传会得到两条记录。
-- 未分配池只在列表接口被调用时惰性清理过期图，长期不打开页面时旧图会一直占磁盘。
 - 旧 PyQt 代码保留用于参考，不得被新 API 导入。

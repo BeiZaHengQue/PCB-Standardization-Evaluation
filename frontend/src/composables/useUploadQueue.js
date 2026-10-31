@@ -1,8 +1,13 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { uploadViewApi } from '../api/uploadview_api.js'
 
-/** UploadView 的本地文件队列与上传状态机；页面只处理选择/拖拽事件。 */
-export function useUploadQueue() {
+/**
+ * UploadView 的本地文件队列与上传状态机；页面只处理选择/拖拽事件。
+ *
+ * 未分配池分为标准池与待测池，上传时必须指明目标池；``role`` 由页面
+ * 传入，上传那一刻读取当前值，所以中途切换不会影响已上传的图。
+ */
+export function useUploadQueue(role = ref('detection')) {
   const items = ref([])
   let sequence = 0
 
@@ -41,7 +46,7 @@ export function useUploadQueue() {
     item.status = 'uploading'
     item.error = null
     try {
-      const payload = await uploadViewApi.upload(item.file, null)
+      const payload = await uploadViewApi.upload(item.file, role.value)
       item.result = payload?.data?.image || null
       item.status = 'success'
     } catch (err) {

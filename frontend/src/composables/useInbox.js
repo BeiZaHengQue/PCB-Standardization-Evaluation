@@ -1,8 +1,14 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { inboxViewApi } from '../api/inboxview_api.js'
 import { kitsViewApi } from '../api/kitsview_api.js'
 
-/** InboxView 的数据流：列表、套件、选中、分配、删除。页面只负责弹确认框和渲染。 */
+/**
+ * InboxView 的数据流：列表、套件、选中、分配、删除。
+ *
+ * ``role`` 同时决定"看哪个池"和"分配给套件的角色"：标准池只能分给
+ * 套件作标准图，待测池只能作待测图，池之间不搬动。切换角色会清空选择
+ * 并重新拉该池的列表。
+ */
 export function useInbox({ pageSize = 50 } = {}) {
   const images = ref([])
   const meta = ref({ total: 0, limit: pageSize, offset: 0 })
@@ -38,7 +44,11 @@ export function useInbox({ pageSize = 50 } = {}) {
     loading.value = true
     error.value = null
     try {
-      const payload = await inboxViewApi.list({ limit: pageSize, offset: 0 })
+      const payload = await inboxViewApi.list({
+        limit: pageSize,
+        offset: 0,
+        role: role.value,
+      })
       images.value = payload?.data || []
       meta.value = payload?.meta || { total: 0, limit: pageSize, offset: 0 }
       selectedIds.value = selectedIds.value.filter((id) =>
@@ -51,6 +61,13 @@ export function useInbox({ pageSize = 50 } = {}) {
       loading.value = false
     }
   }
+
+  // 切换池：选中项作废，重新拉对应池的列表。
+  watch(role, () => {
+    selectedIds.value = []
+    clearAction()
+    load()
+  })
 
   async function loadKits() {
     try {

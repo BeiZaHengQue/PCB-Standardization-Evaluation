@@ -50,7 +50,9 @@ onMounted(async () => {
       <div>
         <p class="inbox-view__eyebrow">Inbox</p>
         <h2 class="inbox-view__title">未分配池</h2>
-        <p class="inbox-view__sub">共 {{ meta.total }} 张 · 超过 7 天未分配会自动清理</p>
+        <p class="inbox-view__sub">
+          共 {{ meta.total }} 张 · 标准图与待测图分池存放，不能混用 · 超过 7 天未分配会自动清理
+        </p>
       </div>
       <div class="inbox-view__head-actions">
         <RouterLink class="inbox-view__link" to="/workspace/upload">上传图片</RouterLink>
@@ -73,8 +75,8 @@ onMounted(async () => {
           <option v-for="kit in kits" :key="kit.id" :value="kit.id">{{ kit.name }}</option>
         </select>
         <select v-model="role" class="inbox-toolbar__select">
-          <option value="detection">作为待测图（可多张）</option>
-          <option value="standard">作为标准图（只能 1 张）</option>
+          <option value="detection">待测图池（分配为待测图，可多张）</option>
+          <option value="standard">标准图池（分配为标准图，只能 1 张）</option>
         </select>
         <button
           type="button"

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { inboxViewApi } from '../api/inboxview_api.js'
 import { fileUrl } from '../api/client.js'
 import { formatFileSize } from '../utils/format.js'
@@ -38,7 +38,12 @@ async function load() {
   loading.value = true
   error.value = null
   try {
-    const payload = await inboxViewApi.list({ limit: 200, offset: 0 })
+    // 标准池与待测池物理分开：看哪个池就只能分配哪个角色。
+    const payload = await inboxViewApi.list({
+      limit: 200,
+      offset: 0,
+      role: role.value,
+    })
     images.value = payload?.data || []
     selectedIds.value = selectedIds.value.filter((id) =>
       images.value.some((image) => image.file_id === id),
@@ -50,6 +55,13 @@ async function load() {
     loading.value = false
   }
 }
+
+watch(role, () => {
+  selectedIds.value = []
+  actionError.value = null
+  actionMessage.value = ''
+  load()
+})
 
 async function assign() {
   actionError.value = null
@@ -124,7 +136,8 @@ onMounted(load)
         <p class="inbox-pool__eyebrow">Inbox</p>
         <h3 class="inbox-pool__title">未分配池</h3>
         <p class="inbox-pool__sub">
-          共 {{ images.length }} 张；套件里删除的图片会退回这里，7 天内可重新分配或物理删除。
+          共 {{ images.length }} 张；标准图与待测图分池存放，套件里删除的图片会退回原池，
+          7 天内可重新分配或物理删除。
         </p>
       </div>
       <button type="button" class="inbox-pool__refresh" :disabled="loading" @click="load">
@@ -134,8 +147,8 @@ onMounted(load)
 
     <div v-if="images.length" class="inbox-pool__toolbar">
       <select v-model="role" class="inbox-pool__select" :disabled="assigning || disabled">
-        <option value="detection">作为待测图</option>
-        <option value="standard">作为标准图</option>
+        <option value="detection">待测图池 → 分配为待测图</option>
+        <option value="standard">标准图池 → 分配为标准图</option>
       </select>
       <button
         type="button"

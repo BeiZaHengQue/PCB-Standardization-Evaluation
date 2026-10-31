@@ -5,6 +5,7 @@ import OverviewView from '../views/workspace/OverviewView.vue'
 import KitsView from '../views/workspace/KitsView.vue'
 import KitDetailView from '../views/workspace/KitDetailView.vue'
 import InboxView from '../views/workspace/InboxView.vue'
+import DetectionView from '../views/workspace/DetectionView.vue'
 import UploadView from '../views/workspace/UploadView.vue'
 import AnnotateView from '../views/workspace/AnnotateView.vue'
 import ReportsView from '../views/workspace/ReportsView.vue'
@@ -41,6 +42,12 @@ const routes = [
         name: 'workspace-kit-detail',
         component: KitDetailView,
         meta: { title: '套件详情' },
+      },
+      {
+        path: 'detection',
+        name: 'workspace-detection',
+        component: DetectionView,
+        meta: { title: '开始检测' },
       },
       {
         path: 'inbox',

@@ -92,11 +92,13 @@ class Settings:
     detector_conf: float = 0.15
     # 元件评估（模板逐框比对）MVP：只输出状态与分数，不出总分。
     # 分数是归一化互相关（TM_CCOEFF_NORMED 最高分），对亮度/对比度差异不敏感。
-    # 阈值取自两块真实板（标准板与同型号另一块板，34 个框）与“板面最远处
-    # 作为错件位置”的对照分布；ComponentBody 真实最低 0.407 对应错件最高
-    # 0.406，边界很窄，真实缺陷样本仍需补测。
+    # 阈值 0.63 来自 2026-10-30 的阈值分布实测（1946 个样本、7 个套件）：
+    # 同板真实框 p05=0.870、最低 0.791，同板错件位置 p95=0.395、最高 0.533，
+    # 取 0.63 时同板真实误判 0/80、错件漏检 0/230（0.45 时漏检 3/230）。
+    # 跨板真实 p05=0.285 与错件 p95=0.440 完全重叠，任何阈值都分不开——
+    # 跨板本来就不该纳入比对，靠对齐内点比例告警要求人工复核。
     region_eval_enabled: bool = True
-    region_pass_score: float = 0.45
+    region_pass_score: float = 0.63
     # 按 component_name 覆盖 pass_score，未命中的类别用 region_pass_score。
     # SolderJoint 在跨板下与错件分布完全重叠，0.40 只是落在真实分布中部，
     # 结论不可靠，报告由 region_solder_joint_unreliable 告警要求人工复核。
@@ -204,7 +206,7 @@ def load_settings(
     - PCB_DETECTOR_IMGSZ：检测推理输入边长（默认 1920）
     - PCB_DETECTOR_CONF：检测置信度阈值（默认 0.15）
     - PCB_REGION_EVAL_ENABLED：是否启用模板逐框元件评估（默认 true）
-    - PCB_REGION_PASS_SCORE：归一化互相关通过门槛（默认 0.45）
+    - PCB_REGION_PASS_SCORE：归一化互相关通过门槛（默认 0.63，2026-10-30 实测标定）
     - PCB_REGION_CATEGORY_PASS_SCORES：按类别覆盖门槛，格式
       ``SolderJoint=0.40,ComponentBody=0.41``；空字符串表示不覆盖
     - PCB_REGION_SHIFT_PX：允许位移像素（默认 15；跨板形变实测 0~14.32px）
@@ -242,7 +244,7 @@ def load_settings(
         detector_imgsz=_env_int("PCB_DETECTOR_IMGSZ", 1920),
         detector_conf=_env_float("PCB_DETECTOR_CONF", 0.15),
         region_eval_enabled=_env_bool("PCB_REGION_EVAL_ENABLED", True),
-        region_pass_score=_env_float("PCB_REGION_PASS_SCORE", 0.45),
+        region_pass_score=_env_float("PCB_REGION_PASS_SCORE", 0.63),
         region_category_pass_scores=_env_category_scores(
             "PCB_REGION_CATEGORY_PASS_SCORES",
             (

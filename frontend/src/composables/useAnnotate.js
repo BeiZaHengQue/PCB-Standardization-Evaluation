@@ -1,5 +1,6 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { annotateViewApi } from '../api/annotateview_api.js'
+import { kitDetailViewApi } from '../api/kitdetailview_api.js'
 import { kitsViewApi } from '../api/kitsview_api.js'
 import { boxStyle, buildImageOptions } from '../utils/annotation.js'
 
@@ -18,6 +19,9 @@ export function useAnnotate() {
   const modelResult = ref(null)
   const modelResultLoading = ref(false)
   const modelResultError = ref('')
+  const actionLoading = ref(false)
+  const actionError = ref(null)
+  const actionMessage = ref('')
 
   const imageOptions = computed(() => buildImageOptions(images.value, kit.value?.standard_template))
 
@@ -113,6 +117,113 @@ export function useAnnotate() {
     selectedAnnotationId.value = annotationId
   }
 
+  function clearAction() {
+    actionError.value = null
+    actionMessage.value = ''
+  }
+
+  async function createAnnotation(payload) {
+    if (!kitId.value || !currentImageId.value) return false
+    actionLoading.value = true
+    clearAction()
+    try {
+      const response = await annotateViewApi.createAnnotation(kitId.value, {
+        image_id: currentImageId.value,
+        ...payload,
+      })
+      await loadAnnotations()
+      selectedAnnotationId.value = response?.data?.id || ''
+      actionMessage.value = '标注已新增'
+      return true
+    } catch (err) {
+      actionError.value = err
+      return false
+    } finally {
+      actionLoading.value = false
+    }
+  }
+
+  async function updateAnnotation(annotationId, payload) {
+    if (!kitId.value || !annotationId) return false
+    actionLoading.value = true
+    clearAction()
+    try {
+      await annotateViewApi.updateAnnotation(kitId.value, annotationId, payload)
+      await loadAnnotations()
+      actionMessage.value = '标注已保存'
+      return true
+    } catch (err) {
+      actionError.value = err
+      return false
+    } finally {
+      actionLoading.value = false
+    }
+  }
+
+  async function deleteAnnotation(annotationId) {
+    if (!kitId.value || !annotationId) return false
+    actionLoading.value = true
+    clearAction()
+    try {
+      await annotateViewApi.deleteAnnotation(kitId.value, annotationId)
+      if (selectedAnnotationId.value === annotationId) selectedAnnotationId.value = ''
+      await loadAnnotations()
+      actionMessage.value = '标注已删除'
+      return true
+    } catch (err) {
+      actionError.value = err
+      return false
+    } finally {
+      actionLoading.value = false
+    }
+  }
+
+  async function reviewAnnotations(annotationIds, action) {
+    if (!kitId.value || !annotationIds.length) return false
+    actionLoading.value = true
+    clearAction()
+    try {
+      await annotateViewApi.bulkReview(kitId.value, annotationIds, action)
+      await loadAnnotations()
+      actionMessage.value = '标注状态已更新'
+      return true
+    } catch (err) {
+      actionError.value = err
+      return false
+    } finally {
+      actionLoading.value = false
+    }
+  }
+
+  async function autoAnnotate() {
+    if (!kitId.value || !currentImageId.value) return false
+    actionLoading.value = true
+    clearAction()
+    try {
+      const payload = await annotateViewApi.autoAnnotate(kitId.value, currentImageId.value)
+      const jobId = payload?.data?.job_id
+      if (jobId) {
+        for (;;) {
+          const jobPayload = await kitDetailViewApi.getJob(jobId)
+          const job = jobPayload?.data || jobPayload
+          if (['succeeded', 'completed'].includes(job.status)) break
+          if (['failed', 'cancelled', 'canceled'].includes(job.status)) {
+            throw new Error(job.error?.message || '自动标注失败')
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1000))
+        }
+      }
+      await loadAnnotations()
+      actionMessage.value = '自动标注完成'
+      return true
+    } catch (err) {
+      actionError.value = err
+      return false
+    } finally {
+      actionLoading.value = false
+    }
+  }
+
   async function selectImage(imageId) {
     currentImageId.value = imageId
     selectedAnnotationId.value = ''
@@ -159,6 +270,9 @@ export function useAnnotate() {
     modelResult,
     modelResultLoading,
     modelResultError,
+    actionLoading,
+    actionError,
+    actionMessage,
     imageOptions,
     currentImage,
     imageAnnotations,
@@ -169,6 +283,12 @@ export function useAnnotate() {
     selectImage,
     loadModelResult,
     selectAnnotation,
+    createAnnotation,
+    updateAnnotation,
+    deleteAnnotation,
+    reviewAnnotations,
+    autoAnnotate,
+    loadAnnotations,
     boxStyle,
   }
 }

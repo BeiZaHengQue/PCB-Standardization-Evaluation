@@ -27,4 +27,40 @@ export const annotateViewApi = {
   getModelResult(kitId, imageId) {
     return request(`/kits/${id(kitId)}/model-result${toQuery({ image_id: imageId })}`)
   },
+
+  autoAnnotate(kitId, imageId, options = {}) {
+    return request(`/kits/${id(kitId)}/annotations/auto`, {
+      method: 'POST',
+      body: {
+        image_id: imageId,
+        use_bom: false,
+        replace_existing_candidates: false,
+        ...options,
+      },
+    })
+  },
+
+  createAnnotation(kitId, payload) {
+    return request(`/kits/${id(kitId)}/annotations`, { method: 'POST', body: payload })
+  },
+
+  updateAnnotation(kitId, annotationId, payload) {
+    return request(`/kits/${id(kitId)}/annotations/${id(annotationId)}`, {
+      method: 'PATCH',
+      body: payload,
+    })
+  },
+
+  deleteAnnotation(kitId, annotationId) {
+    return request(`/kits/${id(kitId)}/annotations/${id(annotationId)}`, {
+      method: 'DELETE',
+    })
+  },
+
+  bulkReview(kitId, annotationIds, action) {
+    return request(`/kits/${id(kitId)}/annotations/bulk-review`, {
+      method: 'POST',
+      body: { annotation_ids: annotationIds, action },
+    })
+  },
 }

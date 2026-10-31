@@ -1,4 +1,5 @@
 <script setup>
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useAnnotate } from '../../composables/useAnnotate.js'
 import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
@@ -7,6 +8,7 @@ import StatusBadge from '../../components/StatusBadge.vue'
 const {
   kits,
   kitId,
+  kit,
   currentImageId,
   selectedAnnotationId,
   loadingKits,
@@ -15,6 +17,9 @@ const {
   modelResult,
   modelResultLoading,
   modelResultError,
+  actionLoading,
+  actionError,
+  actionMessage,
   imageOptions,
   currentImage,
   imageAnnotations,
@@ -25,7 +30,277 @@ const {
   loadModelResult,
   selectAnnotation,
   boxStyle,
+  createAnnotation,
+  updateAnnotation,
+  deleteAnnotation,
+  reviewAnnotations,
+  autoAnnotate,
 } = useAnnotate()
+
+const imageRef = ref(null)
+const drawMode = ref(false)
+const drawing = ref(false)
+const creating = ref(false)
+const draft = ref(null)
+const startPoint = ref(null)
+const moving = ref(null)
+
+const editor = reactive({
+  component_name: '',
+  reference_designator: '',
+  value: '',
+  package: '',
+  status: 'confirmed',
+  bbox: { x: 0, y: 0, width: 0, height: 0 },
+})
+
+const draftBox = computed(() => (creating.value ? editor.bbox : draft.value))
+const annotationLocked = computed(() => kit.value?.status === 'ready')
+
+const drawingHint = computed(() => {
+  if (drawing.value) return '松开鼠标完成画框'
+  if (creating.value) return '框选完成，可调整数值后保存'
+  return '在图片上按住鼠标拖出矩形'
+})
+
+function clamp(value, min = 0, max = 1) {
+  return Math.min(max, Math.max(min, value))
+}
+
+function eventToNorm(event) {
+  const rect = imageRef.value?.getBoundingClientRect()
+  if (!rect || !rect.width || !rect.height) return null
+  return {
+    x: clamp((event.clientX - rect.left) / rect.width),
+    y: clamp((event.clientY - rect.top) / rect.height),
+  }
+}
+
+function normalizedBbox(bbox) {
+  if (!bbox) return null
+  const x = clamp(Number(bbox.x) || 0, 0, 0.999)
+  const y = clamp(Number(bbox.y) || 0, 0, 0.999)
+  const width = clamp(Number(bbox.width) || 0, 0.001, 1 - x)
+  const height = clamp(Number(bbox.height) || 0, 0.001, 1 - y)
+  if (width <= 0 || height <= 0) return null
+  return { x, y, width, height }
+}
+
+function syncEditor(annotation) {
+  editor.component_name = annotation.component_name || ''
+  editor.reference_designator = annotation.reference_designator || ''
+  editor.value = annotation.value || ''
+  editor.package = annotation.package || ''
+  editor.status = annotation.status || 'candidate'
+  editor.bbox = { ...annotation.bbox_norm }
+}
+
+watch(
+  () => selectedAnnotation.value,
+  (annotation) => {
+    if (annotation) syncEditor(annotation)
+  },
+  { immediate: true },
+)
+
+watch(currentImageId, () => {
+  cancelInteraction()
+})
+
+function chooseAnnotation(annotationId) {
+  creating.value = false
+  draft.value = null
+  drawMode.value = false
+  selectAnnotation(annotationId)
+}
+
+function toggleDraw() {
+  if (annotationLocked.value) return
+  if (drawMode.value || creating.value) {
+    cancelDraft()
+    return
+  }
+  creating.value = false
+  draft.value = null
+  selectAnnotation('')
+  drawMode.value = true
+}
+
+function beginDraw(event) {
+  if (annotationLocked.value || !drawMode.value || event.button !== 0) return
+  const point = eventToNorm(event)
+  if (!point) return
+  event.preventDefault()
+  drawing.value = true
+  startPoint.value = point
+  draft.value = { x: point.x, y: point.y, width: 0, height: 0 }
+  window.addEventListener('mousemove', onDrawMove)
+  window.addEventListener('mouseup', endDraw)
+}
+
+function onDrawMove(event) {
+  if (!drawing.value || !startPoint.value) return
+  const point = eventToNorm(event)
+  if (!point) return
+  draft.value = {
+    x: Math.min(startPoint.value.x, point.x),
+    y: Math.min(startPoint.value.y, point.y),
+    width: Math.abs(point.x - startPoint.value.x),
+    height: Math.abs(point.y - startPoint.value.y),
+  }
+}
+
+function endDraw() {
+  if (!drawing.value) return
+  drawing.value = false
+  window.removeEventListener('mousemove', onDrawMove)
+  window.removeEventListener('mouseup', endDraw)
+  if (draft.value && draft.value.width > 0.005 && draft.value.height > 0.005) {
+    openNewForm()
+  } else {
+    draft.value = null
+    drawMode.value = false
+  }
+}
+
+function openNewForm() {
+  creating.value = true
+  drawMode.value = false
+  selectAnnotation('')
+  editor.component_name = ''
+  editor.reference_designator = ''
+  editor.value = ''
+  editor.package = ''
+  editor.status = 'confirmed'
+  editor.bbox = { ...draft.value }
+}
+
+function cancelDraft() {
+  creating.value = false
+  draft.value = null
+  drawMode.value = false
+}
+
+function beginMove(annotation, event) {
+  if (annotationLocked.value || drawMode.value || event.button !== 0) return
+  event.preventDefault()
+  event.stopPropagation()
+  chooseAnnotation(annotation.id)
+  const point = eventToNorm(event)
+  if (!point) return
+  moving.value = {
+    id: annotation.id,
+    start: point,
+    origin: { ...annotation.bbox_norm },
+    current: { ...annotation.bbox_norm },
+  }
+  window.addEventListener('mousemove', onMoveMove)
+  window.addEventListener('mouseup', endMove)
+}
+
+function onMoveMove(event) {
+  if (!moving.value) return
+  const point = eventToNorm(event)
+  if (!point) return
+  const dx = point.x - moving.value.start.x
+  const dy = point.y - moving.value.start.y
+  const origin = moving.value.origin
+  moving.value.current = {
+    ...origin,
+    x: clamp(origin.x + dx, 0, 1 - origin.width),
+    y: clamp(origin.y + dy, 0, 1 - origin.height),
+  }
+}
+
+function endMove() {
+  if (!moving.value) return
+  const moved = moving.value
+  moving.value = null
+  window.removeEventListener('mousemove', onMoveMove)
+  window.removeEventListener('mouseup', endMove)
+  const changed =
+    Math.abs(moved.current.x - moved.origin.x) > 0.002 ||
+    Math.abs(moved.current.y - moved.origin.y) > 0.002
+  if (changed) updateAnnotation(moved.id, { bbox_norm: moved.current })
+}
+
+function displayBox(annotation) {
+  if (moving.value?.id === annotation.id) return moving.value.current
+  return annotation.bbox_norm
+}
+
+function cancelInteraction() {
+  drawing.value = false
+  creating.value = false
+  draft.value = null
+  drawMode.value = false
+  moving.value = null
+  window.removeEventListener('mousemove', onDrawMove)
+  window.removeEventListener('mouseup', endDraw)
+  window.removeEventListener('mousemove', onMoveMove)
+  window.removeEventListener('mouseup', endMove)
+}
+
+async function saveNew() {
+  if (annotationLocked.value || !creating.value || !draftBox.value) return
+  const bbox = normalizedBbox(editor.bbox)
+  if (!bbox) {
+    actionError.value = '框太小或无效，请重新拖框'
+    return
+  }
+  const success = await createAnnotation({
+    component_name: editor.component_name.trim() || '未命名',
+    reference_designator: editor.reference_designator.trim() || null,
+    value: editor.value.trim() || null,
+    package: editor.package.trim() || null,
+    bbox_norm: bbox,
+    status: editor.status,
+  })
+  if (success) {
+    creating.value = false
+    draft.value = null
+    drawMode.value = false
+  }
+}
+
+async function saveEdit() {
+  if (annotationLocked.value || !selectedAnnotation.value) return
+  const bbox = normalizedBbox(editor.bbox)
+  if (!bbox) {
+    actionError.value = '框太小或无效，请检查数值'
+    return
+  }
+  await updateAnnotation(selectedAnnotation.value.id, {
+    component_name: editor.component_name.trim() || '未命名',
+    reference_designator: editor.reference_designator.trim() || null,
+    value: editor.value.trim() || null,
+    package: editor.package.trim() || null,
+    bbox_norm: bbox,
+    status: editor.status,
+  })
+}
+
+function removeSelected() {
+  if (!annotationLocked.value && selectedAnnotation.value) deleteAnnotation(selectedAnnotation.value.id)
+}
+
+function confirmSelected() {
+  if (!annotationLocked.value && selectedAnnotation.value) {
+    reviewAnnotations([selectedAnnotation.value.id], 'confirm')
+  }
+}
+
+function rejectSelected() {
+  if (!annotationLocked.value && selectedAnnotation.value) {
+    reviewAnnotations([selectedAnnotation.value.id], 'reject')
+  }
+}
+
+function runAuto() {
+  if (!annotationLocked.value) autoAnnotate()
+}
+
+onBeforeUnmount(cancelInteraction)
 </script>
 
 <template>
@@ -34,9 +309,28 @@ const {
       <div>
         <p class="annotate-view__eyebrow">Annotation</p>
         <h2 class="annotate-view__title">标注查看</h2>
-        <p class="annotate-view__sub">只读查看后端/模型产出的标注；前端不提供人工标注与编辑。</p>
+        <p class="annotate-view__sub">
+          可增框、改框、删框并确认；未确认的框不参与发布检查。
+        </p>
       </div>
       <div class="annotate-view__toolbar">
+        <button
+          type="button"
+          class="annotate-view__tool"
+          :class="{ 'is-active': drawMode || creating }"
+          :disabled="annotationLocked"
+          @click="toggleDraw"
+        >
+          {{ drawMode || creating ? '取消画框' : '新增标注' }}
+        </button>
+        <button
+          type="button"
+          class="annotate-view__tool"
+          :disabled="actionLoading || !currentImageId || annotationLocked"
+          @click="runAuto"
+        >
+          {{ actionLoading ? '处理中…' : '自动标注' }}
+        </button>
         <select v-model="kitId" class="annotate-view__select" :disabled="loadingKits || !kits.length">
           <option v-if="!kits.length" value="">暂无套件</option>
           <option v-for="item in kits" :key="item.id" :value="item.id">{{ item.name }}</option>
@@ -46,6 +340,10 @@ const {
         </button>
       </div>
     </header>
+
+    <p v-if="annotationLocked" class="annotate-view__locked">
+      套件已发布，标注只读；先下线才能增、改、删或确认标注。
+    </p>
 
     <AsyncState
       :loading="loading || loadingKits"
@@ -77,10 +375,17 @@ const {
             </button>
           </div>
 
-          <div v-if="currentImage?.relative_url" class="annotate-canvas">
+          <div
+            v-if="currentImage?.relative_url"
+            class="annotate-canvas"
+            :class="{ 'is-drawing': drawMode }"
+            @mousedown="beginDraw"
+          >
             <img
+              ref="imageRef"
               :src="fileUrl(currentImage.relative_url)"
               :alt="currentImage.original_filename || '标注图'"
+              draggable="false"
             />
             <button
               v-for="annotation in imageAnnotations"
@@ -89,10 +394,14 @@ const {
               class="bbox"
               :class="[
                 `bbox--${annotation.status}`,
-                { 'is-selected': annotation.id === selectedAnnotationId },
+                {
+                  'is-selected': annotation.id === selectedAnnotationId,
+                  'is-moving': moving?.id === annotation.id,
+                },
               ]"
-              :style="boxStyle(annotation.bbox_norm)"
-              @click="selectAnnotation(annotation.id)"
+              :style="boxStyle(displayBox(annotation))"
+              @mousedown.stop="beginMove(annotation, $event)"
+              @click.stop="chooseAnnotation(annotation.id)"
             >
               <span class="bbox__label">
                 <span>{{ annotation.component_name || '未命名' }}</span>
@@ -102,6 +411,8 @@ const {
                 <span v-if="annotation.value" class="bbox__extra">{{ annotation.value }}</span>
               </span>
             </button>
+            <div v-if="draftBox" class="bbox bbox--draft" :style="boxStyle(draftBox)" />
+            <p v-if="drawMode || creating" class="annotate-canvas__hint">{{ drawingHint }}</p>
           </div>
         </div>
 
@@ -118,7 +429,7 @@ const {
               type="button"
               class="annotation-list__item"
               :class="{ 'is-active': annotation.id === selectedAnnotationId }"
-              @click="selectAnnotation(annotation.id)"
+              @click="chooseAnnotation(annotation.id)"
             >
               <span class="annotation-list__name">{{ annotation.component_name || '未命名' }}</span>
               <StatusBadge :status="annotation.status" />
@@ -130,26 +441,126 @@ const {
           </div>
           <p v-else class="annotate-view__empty">这张图还没有标注。</p>
 
-          <div v-if="selectedAnnotation" class="annotation-detail">
-            <p class="annotate-view__panel-title">详情</p>
-            <dl class="annotation-detail__kv">
-              <dt>名称</dt>
-              <dd>{{ selectedAnnotation.component_name || '—' }}</dd>
-              <dt>位号</dt>
-              <dd>{{ selectedAnnotation.reference_designator || '—' }}</dd>
-              <dt>参数</dt>
-              <dd>{{ selectedAnnotation.value || '—' }}</dd>
-              <dt>封装</dt>
-              <dd>{{ selectedAnnotation.package || '—' }}</dd>
-              <dt>来源</dt>
-              <dd>{{ selectedAnnotation.source || '—' }}</dd>
-              <dt>置信度</dt>
-              <dd>{{ selectedAnnotation.confidence ?? '—' }}</dd>
-              <dt>类别</dt>
-              <dd>{{ selectedAnnotation.class_id ?? '—' }}</dd>
-            </dl>
-            <p class="annotate-view__hint">只读展示，不支持移动、缩放或改状态。</p>
+          <p v-if="actionMessage" class="annotate-view__feedback is-success">
+            {{ actionMessage }}
+          </p>
+          <p v-if="actionError" class="annotate-view__feedback is-error">
+            {{ actionError.message || actionError }}
+          </p>
+
+          <div v-if="creating || selectedAnnotation" class="annotation-editor">
+            <p class="annotate-view__panel-title">{{ creating ? '新增标注' : '编辑标注' }}</p>
+
+            <label class="annotation-editor__field">
+              <span>名称</span>
+              <input v-model="editor.component_name" maxlength="100" placeholder="例如：色环电阻" />
+            </label>
+            <label class="annotation-editor__field">
+              <span>位号</span>
+              <input v-model="editor.reference_designator" maxlength="50" placeholder="例如：R1" />
+            </label>
+            <div class="annotation-editor__row">
+              <label class="annotation-editor__field">
+                <span>参数</span>
+                <input v-model="editor.value" />
+              </label>
+              <label class="annotation-editor__field">
+                <span>封装</span>
+                <input v-model="editor.package" />
+              </label>
+            </div>
+            <label class="annotation-editor__field">
+              <span>状态</span>
+              <select v-model="editor.status">
+                <option value="candidate">候选</option>
+                <option value="needs_review">需复核</option>
+                <option value="confirmed">已确认</option>
+                <option value="rejected">已拒绝</option>
+              </select>
+            </label>
+
+            <div class="annotation-editor__bbox">
+              <label class="annotation-editor__field">
+                <span>X</span>
+                <input v-model.number="editor.bbox.x" type="number" step="0.001" min="0" max="1" />
+              </label>
+              <label class="annotation-editor__field">
+                <span>Y</span>
+                <input v-model.number="editor.bbox.y" type="number" step="0.001" min="0" max="1" />
+              </label>
+              <label class="annotation-editor__field">
+                <span>宽</span>
+                <input
+                  v-model.number="editor.bbox.width"
+                  type="number"
+                  step="0.001"
+                  min="0.001"
+                  max="1"
+                />
+              </label>
+              <label class="annotation-editor__field">
+                <span>高</span>
+                <input
+                  v-model.number="editor.bbox.height"
+                  type="number"
+                  step="0.001"
+                  min="0.001"
+                  max="1"
+                />
+              </label>
+            </div>
+
+            <div class="annotation-editor__actions">
+              <template v-if="creating">
+                <button
+                  type="button"
+                  class="is-primary"
+                  :disabled="actionLoading || annotationLocked || !draftBox"
+                  @click="saveNew"
+                >
+                  保存新增
+                </button>
+                <button type="button" @click="cancelDraft">取消</button>
+              </template>
+              <template v-else>
+                <button
+                  type="button"
+                  class="is-primary"
+                  :disabled="actionLoading || annotationLocked"
+                  @click="saveEdit"
+                >
+                  保存修改
+                </button>
+                <button
+                  type="button"
+                  :disabled="actionLoading || annotationLocked"
+                  @click="confirmSelected"
+                >
+                  确认
+                </button>
+                <button
+                  type="button"
+                  :disabled="actionLoading || annotationLocked"
+                  @click="rejectSelected"
+                >
+                  拒绝
+                </button>
+                <button
+                  type="button"
+                  class="is-danger"
+                  :disabled="actionLoading || annotationLocked"
+                  @click="removeSelected"
+                >
+                  删除
+                </button>
+              </template>
+            </div>
+            <p class="annotate-view__hint">
+              拖框内部可移动；改宽高可直接改数值；删框即时生效。
+            </p>
           </div>
+
+          <p v-else class="annotate-view__hint">点击框或列表项编辑；或点「新增标注」拖框。</p>
 
           <div class="model-result">
             <div class="model-result__head">
@@ -226,6 +637,33 @@ const {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
+}
+
+.annotate-view__tool {
+  height: 38px;
+  padding: 0 14px;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.7);
+  color: #5d6561;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.annotate-view__tool:hover:not(:disabled) {
+  background: #fff;
+}
+
+.annotate-view__tool.is-active {
+  border-color: rgba(22, 121, 95, 0.5);
+  background: rgba(22, 121, 95, 0.08);
+  color: #16795f;
+}
+
+.annotate-view__tool:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .annotate-view__select {
@@ -332,6 +770,23 @@ const {
   border-radius: 13px;
 }
 
+.annotate-canvas.is-drawing {
+  cursor: crosshair;
+}
+
+.annotate-canvas__hint {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(17, 20, 19, 0.72);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
 .bbox {
   position: absolute;
   box-sizing: border-box;
@@ -339,6 +794,7 @@ const {
   border: 1.5px solid currentColor;
   background: transparent;
   cursor: pointer;
+  touch-action: none;
 }
 
 .bbox--confirmed {
@@ -360,6 +816,17 @@ const {
 .bbox.is-selected {
   border-width: 2.5px;
   box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.7);
+}
+
+.bbox--draft {
+  border-style: dashed;
+  color: #16795f;
+  background: rgba(22, 121, 95, 0.08);
+  pointer-events: none;
+}
+
+.bbox.is-moving {
+  opacity: 0.75;
 }
 
 .bbox__label {
@@ -497,6 +964,103 @@ const {
   font-size: 10px;
   font-weight: 300;
   line-height: 1.6;
+}
+
+.annotate-view__feedback {
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 300;
+  line-height: 1.6;
+}
+
+.annotate-view__feedback.is-success {
+  background: rgba(22, 121, 95, 0.08);
+  color: #16795f;
+}
+
+.annotate-view__feedback.is-error {
+  background: rgba(180, 35, 24, 0.06);
+  color: #b42318;
+}
+
+.annotate-view__locked {
+  padding: 10px 14px;
+  border: 1px solid rgba(180, 83, 9, 0.2);
+  border-radius: 10px;
+  background: rgba(251, 191, 36, 0.08);
+  color: #8a5a12;
+  font-size: 12px;
+  font-weight: 300;
+}
+
+.annotation-editor {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.annotation-editor__field {
+  display: grid;
+  gap: 4px;
+  color: #8a8f8c;
+  font-size: 10px;
+}
+
+.annotation-editor__field input,
+.annotation-editor__field select {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 7px;
+  background: #fff;
+  color: #111413;
+  font-size: 11px;
+}
+
+.annotation-editor__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.annotation-editor__bbox {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.annotation-editor__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.annotation-editor__actions button {
+  padding: 5px 10px;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 999px;
+  background: transparent;
+  color: #5d6561;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.annotation-editor__actions button.is-primary {
+  border-color: #16795f;
+  background: #16795f;
+  color: #fff;
+}
+
+.annotation-editor__actions button.is-danger {
+  border-color: rgba(180, 35, 24, 0.25);
+  color: #b42318;
+}
+
+.annotation-editor__actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .model-result {

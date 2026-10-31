@@ -6,6 +6,7 @@ import { formatFileSize } from '../utils/format.js'
 
 const props = defineProps({
   kitId: { type: String, default: '' },
+  disabled: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['assigned'])
@@ -37,7 +38,7 @@ async function load() {
   loading.value = true
   error.value = null
   try {
-    const payload = await inboxViewApi.list({ limit: 50, offset: 0 })
+    const payload = await inboxViewApi.list({ limit: 200, offset: 0 })
     images.value = payload?.data || []
     selectedIds.value = selectedIds.value.filter((id) =>
       images.value.some((image) => image.file_id === id),
@@ -53,6 +54,10 @@ async function load() {
 async function assign() {
   actionError.value = null
   actionMessage.value = ''
+  if (props.disabled) {
+    actionError.value = '套件已发布，先下线才能分配图片'
+    return
+  }
   if (!props.kitId) {
     actionError.value = '缺少套件'
     return
@@ -68,14 +73,18 @@ async function assign() {
 
   assigning.value = true
   try {
-    await inboxViewApi.assignToKit(props.kitId, selectedIds.value, role.value)
+    const payload = await inboxViewApi.assignToKit(props.kitId, selectedIds.value, role.value)
     actionMessage.value =
       role.value === 'standard'
-        ? '已分配为标准图；需要重新板面处理 → 冻结模板。'
+        ? '已分配为标准图；正在重新执行板面处理 → 冻结模板 → 自动标注。'
         : '已分配为待测图。'
     selectedIds.value = []
     await load()
-    emit('assigned')
+    emit('assigned', {
+      role: role.value,
+      images: payload?.data?.images || [],
+      warnings: payload?.data?.warnings || [],
+    })
   } catch (err) {
     actionError.value = err.message || '分配失败'
   } finally {
@@ -84,6 +93,10 @@ async function assign() {
 }
 
 async function remove(image) {
+  if (props.disabled) {
+    actionError.value = '套件已发布，先下线才能操作'
+    return
+  }
   if (!window.confirm(`确定物理删除「${image.original_filename}」？删除后不可恢复。`)) {
     return
   }
@@ -120,14 +133,14 @@ onMounted(load)
     </header>
 
     <div v-if="images.length" class="inbox-pool__toolbar">
-      <select v-model="role" class="inbox-pool__select" :disabled="assigning">
+      <select v-model="role" class="inbox-pool__select" :disabled="assigning || disabled">
         <option value="detection">作为待测图</option>
         <option value="standard">作为标准图</option>
       </select>
       <button
         type="button"
         class="inbox-pool__assign"
-        :disabled="!selectedCount || !kitId || assigning"
+        :disabled="!selectedCount || !kitId || assigning || disabled"
         @click="assign"
       >
         {{ assigning ? '分配中…' : `分配选中（${selectedCount}）` }}
@@ -156,7 +169,12 @@ onMounted(load)
             {{ image.width }}×{{ image.height }} · {{ formatFileSize(image.size_bytes) }}
           </p>
         </div>
-        <button type="button" class="pool-card__delete" @click.stop="remove(image)">
+        <button
+          type="button"
+          class="pool-card__delete"
+          :disabled="disabled"
+          @click.stop="remove(image)"
+        >
           删除
         </button>
       </article>
@@ -351,5 +369,10 @@ onMounted(load)
 
 .pool-card__delete:hover {
   background: rgba(180, 35, 24, 0.06);
+}
+
+.pool-card__delete:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 </style>

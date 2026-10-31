@@ -63,6 +63,26 @@ class DetectionJobCreate(BaseModel):
         return self
 
 
+class InboxDetectionJobCreate(BaseModel):
+    """检测入口从待测池选图：可多选，一张图一条记录。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    image_ids: list[str] = Field(min_length=1)
+
+
+class InboxDetectionJobItem(BaseModel):
+    # 池里的原图 id：前端用它回显哪张图对应哪个任务。
+    inbox_file_id: str
+    job_id: str
+    status: JobStatus
+    deduplicated: bool = False
+
+
+class InboxDetectionJobsData(BaseModel):
+    jobs: list[InboxDetectionJobItem]
+
+
 class StandardTemplateCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -136,6 +156,20 @@ class ProcessingQualityData(BaseModel):
     stitching: dict[str, Any] | None = None
 
 
+class StandardSetupChainData(BaseModel):
+    """标准图自动链的后两步：冻结模板 → 自动标注。
+
+    只在 ``auto_setup=true`` 的板面处理任务上出现；``error`` 是链断在哪一步，
+    前一步的结果照样保留。
+    """
+
+    template_id: str | None = None
+    template_version: int | None = None
+    annotation_job_id: str | None = None
+    annotation_deduplicated: bool = False
+    error: Issue | None = None
+
+
 class ProcessingResultData(BaseModel):
     preparation_id: str
     source_image_id: str
@@ -150,6 +184,7 @@ class ProcessingResultData(BaseModel):
     height: int | None = None
     board: dict[str, Any]
     quality: ProcessingQualityData
+    auto_setup: StandardSetupChainData | None = None
 
 
 class DetectionResultData(BaseModel):

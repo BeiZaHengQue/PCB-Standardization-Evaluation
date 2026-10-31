@@ -81,6 +81,7 @@ def test_openapi_only_lists_implemented_endpoints(client: TestClient) -> None:
         "/api/v1/processing-jobs/{job_id}",
         "/api/v1/kits/{kit_id}/standard-template",
         "/api/v1/kits/{kit_id}/detection-jobs",
+        "/api/v1/kits/{kit_id}/detection-jobs/from-inbox",
         "/api/v1/detection-jobs/{job_id}",
         "/api/v1/detection-jobs/{job_id}/report",
         "/api/v1/kits/{kit_id}/detection-records",

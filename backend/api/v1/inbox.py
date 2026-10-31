@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Annotated
 from uuid import UUID
 
@@ -9,14 +10,19 @@ from fastapi.responses import FileResponse, Response
 from backend.api.deps import ContainerDep, RequestIdDep
 from backend.api.responses import IMAGE_ERROR_RESPONSES, KIT_ERROR_RESPONSES
 from backend.api.v1.images import read_upload_limited
-from backend.schemas.common import ListResponse, ResponseMeta, SingleResponse
+from backend.core.errors import INTERNAL_ERROR, AppError
+from backend.schemas.common import Issue, ListResponse, ResponseMeta, SingleResponse
 from backend.schemas.inbox import (
     InboxAssignData,
     InboxAssignRequest,
+    InboxAutoSetupData,
     InboxImage,
     InboxRole,
     InboxUploadData,
 )
+from backend.services.job_service import JobService
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/inbox", tags=["inbox"])
 
@@ -107,8 +113,9 @@ def assign_inbox_images(
 ) -> SingleResponse[InboxAssignData]:
     """从未分配池挑图分配给套件。
 
-    ``role=standard`` 只允许一张，并会把套件标准图切到该图；
-    后续「板面处理 → 冻结模板 → 自动标注」由前端按顺序调用现有接口。
+    ``role=standard`` 只允许一张，并会把套件标准图切到该图，随后**自动**
+    接着跑「板面处理 → 冻结模板 → 自动标注」；前端只要拿 ``auto_setup``
+    里的任务 id 开始轮询，不用再逐个调后面的接口。
     """
 
     if payload.role == "standard":
@@ -118,6 +125,40 @@ def assign_inbox_images(
         image_ids=[str(image_id) for image_id in payload.image_ids],
         role=payload.role,
     )
+    auto_setup = None
+    if payload.role == "standard" and result.get("images"):
+        auto_setup = _start_auto_setup(
+            container.job_service, str(kit_id), result["images"][0]["id"]
+        )
     return SingleResponse[InboxAssignData](
-        data=InboxAssignData(**result), request_id=request_id
+        data=InboxAssignData(**result, auto_setup=auto_setup),
+        request_id=request_id,
+    )
+
+
+def _start_auto_setup(
+    job_service: JobService, kit_id: str, image_id: str
+) -> InboxAutoSetupData:
+    """标准图进套件后立刻启动自动链；启动失败不推翻已经成功的分配。"""
+
+    try:
+        created = job_service.start_standard_setup(kit_id, image_id)
+    except AppError as exc:
+        logger.warning(
+            "标准图自动链启动失败 kit_id=%s code=%s", kit_id, exc.code
+        )
+        return InboxAutoSetupData(
+            error=Issue(code=exc.code, message=exc.message)
+        )
+    except Exception:
+        logger.exception("标准图自动链启动异常 kit_id=%s", kit_id)
+        return InboxAutoSetupData(
+            error=Issue(
+                code=INTERNAL_ERROR, message="自动处理没能启动，请重新上传标准图"
+            )
+        )
+    return InboxAutoSetupData(
+        processing_job_id=created.get("job_id"),
+        status=created.get("status"),
+        deduplicated=bool(created.get("deduplicated")),
     )

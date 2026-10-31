@@ -134,12 +134,26 @@ class Settings:
 
     @property
     def inbox_dir(self) -> Path:
-        """未分配池：手机拍摄上传、尚未归属任何套件的原图。"""
+        """未分配池根目录：手机拍摄上传、尚未归属任何套件的原图。"""
 
         return self.data_dir / "inbox"
 
+    def inbox_pool_dir(self, role: str) -> Path:
+        """按角色取物理池：标准图与待测图各一个目录。
+
+        两个池互不移动：图在哪一类目上传就留在哪个池，分配给套件或检测
+        记录时从对应池取走。
+        """
+
+        return self.inbox_dir / role
+
+    def inbox_pool_index_path(self, role: str) -> Path:
+        return self.inbox_pool_dir(role) / "index.json"
+
     @property
     def inbox_index_path(self) -> Path:
+        """旧版单池索引，只在启动迁移时读取。"""
+
         return self.inbox_dir / "index.json"
 
     @property

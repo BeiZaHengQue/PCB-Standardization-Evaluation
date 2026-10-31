@@ -67,6 +67,23 @@ def upload_scene(
     )
 
 
+def upload_moving_scene(
+    client: TestClient,
+    kit_id: str,
+    scene: np.ndarray,
+    filename: str,
+) -> dict:
+    """待测图走待测图入口。
+
+    换标准图会把上一张标准图退回未分配池，待测图要是也从标准图接口
+    上传，第二张标准图一上来就把它退走了。
+    """
+
+    return upload_detection_image(
+        client, kit_id, data=encode_image(scene), filename=filename
+    )
+
+
 def submit_detection_payload(
     client: TestClient, kit_id: str, payload: dict
 ) -> dict:
@@ -101,7 +118,7 @@ def test_detection_job_normalizes_and_reuses_standard_cache(
 ) -> None:
     client = detection_client
     kit = create_kit(client)
-    moving = upload_scene(
+    moving = upload_moving_scene(
         client,
         kit["id"],
         make_board_scene(angle=9.0, offset=(90, -40))[0],
@@ -370,7 +387,7 @@ def test_detection_reports_moving_board_failure(detection_client: TestClient) ->
     client = detection_client
     kit = create_kit(client)
     blank = np.full((600, 800, 3), (20, 20, 20), dtype=np.uint8)
-    moving = upload_scene(client, kit["id"], blank, "blank.png")
+    moving = upload_moving_scene(client, kit["id"], blank, "blank.png")
     upload_scene(client, kit["id"], make_board_scene()[0], "standard.png")
 
     job = wait_for_detection_job(
@@ -396,7 +413,7 @@ def test_detection_reports_reference_board_failure(
 ) -> None:
     client = detection_client
     kit = create_kit(client)
-    moving = upload_scene(
+    moving = upload_moving_scene(
         client, kit["id"], make_board_scene(angle=5.0)[0], "moving.png"
     )
     blank = np.full((600, 800, 3), (20, 20, 20), dtype=np.uint8)
@@ -644,9 +661,11 @@ def test_detection_report_skips_annotations_outside_template_frame(
     assert evaluation["items"] == []
 
 
-def test_only_one_active_detection_job_per_kit(
+def test_detection_jobs_run_serially_per_kit(
     detection_client: TestClient, monkeypatch
 ) -> None:
+    """检测权在执行时独占：不同输入的任务排队，前一个结束才开始跑。"""
+
     client = detection_client
     kit = create_kit(client)
     upload_standard_image(client, kit["id"], auto_annotate=False)
@@ -655,14 +674,20 @@ def test_only_one_active_detection_job_per_kit(
 
     started = threading.Event()
     release = threading.Event()
+    calls: list[float] = []
 
-    def blocked_run(job_id: str) -> None:
-        # 把任务挂在 running 之前，模拟一个长耗时检测；任务状态留在 queued。
-        started.set()
-        release.wait(timeout=10)
+    def slow_run(kit_id, source, *, run=None, progress=None):
+        # 第一个任务卡在流程里：它持有检测权，占着唯一的工作线程。
+        calls.append(time.monotonic())
+        if len(calls) == 1:
+            started.set()
+            release.wait(timeout=10)
+        raise PipelineError("board_extract_failed", "模拟失败", stage="preparing")
 
     container = client.app.state.container
-    monkeypatch.setattr(container.job_service, "_run_detection", blocked_run)
+    monkeypatch.setattr(
+        container.job_service.pipeline, "run_detection", slow_run
+    )
     try:
         first = submit_detection_job(client, kit["id"], first_image["id"])
         assert started.wait(timeout=5), "检测任务没有进入执行"
@@ -672,17 +697,22 @@ def test_only_one_active_detection_job_per_kit(
         assert duplicate["job_id"] == first["job_id"]
         assert duplicate["deduplicated"] is True
 
-        # 不同输入的第二个检测任务被互斥拒绝。
-        conflict = client.post(
-            f"/api/v1/kits/{kit['id']}/detection-jobs",
-            json={"image_id": second_image["id"]},
-        )
-        assert conflict.status_code == 409, conflict.text
-        error = conflict.json()["error"]
-        assert error["code"] == "detection_job_running"
-        assert error["details"]["job_id"] == first["job_id"]
+        # 不同输入不再在提交时被拒，而是排队等前一个跑完。
+        second = submit_detection_job(client, kit["id"], second_image["id"])
+        assert second["deduplicated"] is False
+        assert second["job_id"] != first["job_id"]
+        assert len(calls) == 1, "两个检测任务不能同时执行"
     finally:
         release.set()
+
+    # 第二个任务等第一个释放检测权后才开跑，报的失败是流程失败而不是互斥冲突。
+    first_done = wait_for_detection_job(client, first["job_id"])
+    second_done = wait_for_detection_job(client, second["job_id"])
+    for job in (first_done, second_done):
+        assert job["status"] == "failed", job
+        assert job["error"]["code"] == "board_extract_failed", job
+    assert len(calls) == 2
+    assert not detection_claim_path(client, kit["id"]).exists()
 
 
 def _wait_until_missing(client: TestClient, job_id: str, timeout: float = 10.0) -> None:
@@ -720,8 +750,10 @@ def test_cancel_running_detection_job_deletes_job_and_artifacts(
     job = submit_detection_job(client, kit["id"], image["id"])
     assert started.wait(timeout=5), "检测任务没有进入执行"
     raw = container.job_service.store.get(job["job_id"])
-    run_dir = container.settings.data_dir / "kits" / kit["id"] / raw["run_dir"]
+    # run_dir 现在相对 data/：检测一次一个记录目录，目录名就是记录 id。
+    run_dir = container.settings.data_dir / raw["run_dir"]
     assert run_dir.is_dir()
+    assert run_dir.name == raw["record_id"]
 
     try:
         response = client.post(f"/api/v1/jobs/{job['job_id']}/cancel")
@@ -814,7 +846,7 @@ def test_detection_records_one_entry_per_run(detection_client: TestClient) -> No
     client = detection_client
     kit = create_kit(client)
     other = create_kit(client, "另一个套件")
-    moving = upload_scene(
+    moving = upload_moving_scene(
         client,
         kit["id"],
         make_board_scene(angle=9.0, offset=(90, -40))[0],
@@ -880,7 +912,7 @@ def test_failed_detection_writes_record_without_report(
     client = detection_client
     kit = create_kit(client)
     blank = np.full((600, 800, 3), (20, 20, 20), dtype=np.uint8)
-    moving = upload_scene(client, kit["id"], blank, "blank.png")
+    moving = upload_moving_scene(client, kit["id"], blank, "blank.png")
     upload_scene(client, kit["id"], make_board_scene()[0], "standard.png")
 
     job = wait_for_detection_job(
@@ -912,7 +944,7 @@ def test_delete_detection_records_single_and_bulk(
 
     client = detection_client
     kit = create_kit(client)
-    moving = upload_scene(
+    moving = upload_moving_scene(
         client,
         kit["id"],
         make_board_scene(angle=9.0, offset=(90, -40))[0],
@@ -1003,7 +1035,7 @@ def test_detection_record_trash_restore_and_purge(
 
     client = detection_client
     kit = create_kit(client)
-    moving = upload_scene(
+    moving = upload_moving_scene(
         client,
         kit["id"],
         make_board_scene(angle=9.0, offset=(90, -40))[0],
@@ -1083,7 +1115,7 @@ def test_detection_record_trash_bulk_all_and_clear(
 
     client = detection_client
     kit = create_kit(client)
-    moving = upload_scene(
+    moving = upload_moving_scene(
         client,
         kit["id"],
         make_board_scene(angle=9.0, offset=(90, -40))[0],
@@ -1130,7 +1162,7 @@ def test_expired_trash_entries_are_purged(
     client = detection_client
     container = client.app.state.container
     kit = create_kit(client)
-    moving = upload_scene(
+    moving = upload_moving_scene(
         client,
         kit["id"],
         make_board_scene(angle=9.0, offset=(90, -40))[0],
@@ -1187,7 +1219,7 @@ def test_detection_records_are_validated(detection_client: TestClient) -> None:
     assert malformed.json()["error"]["code"] == "validation_error"
 
 
-def test_detection_claim_blocks_and_recovers_stale_marker(
+def test_detection_claim_blocks_execution_and_recovers_stale_marker(
     detection_client: TestClient,
 ) -> None:
     """claim 文件是互斥的权威来源；没有对应任务的陈旧标记会被清理。"""
@@ -1209,15 +1241,17 @@ def test_detection_claim_blocks_and_recovers_stale_marker(
         encoding="utf-8",
     )
 
-    blocked = client.post(
-        f"/api/v1/kits/{kit['id']}/detection-jobs", json={"image_id": image["id"]}
+    # 提交能排队，但执行时抢不到检测权：任务按互斥冲突失败，标记原样保留。
+    blocked = wait_for_detection_job(
+        client, submit_detection_job(client, kit["id"], image["id"])["job_id"]
     )
-    assert blocked.status_code == 409, blocked.text
-    error = blocked.json()["error"]
+    assert blocked["status"] == "failed", blocked
+    error = blocked["error"]
     assert error["code"] == "detection_job_running"
     assert error["details"]["job_id"] == orphan_job_id
+    assert claim.exists()
 
-    # 超过宽限期仍找不到持有者：按陈旧标记清理，允许重新提交。
+    # 超过宽限期仍找不到持有者：按陈旧标记清理，任务正常跑完。
     stale = time.time() - 3600
     os.utime(claim, (stale, stale))
     job = wait_for_detection_job(

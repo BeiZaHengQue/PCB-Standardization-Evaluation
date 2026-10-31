@@ -190,7 +190,8 @@ class StitchingService:
                 kind="standard_stitched",
                 filename_prefix="stitched",
                 quality=_STITCHED_JPEG_QUALITY,
-                subdir=_category(run, "stitched", fallback="images"),
+                subdir="images",
+                directory=_category(run, "stitched"),
             )
         except ArtifactWriteError as exc:
             raise PipelineError(
@@ -217,7 +218,8 @@ class StitchingService:
                 kit_id,
                 payload,
                 filename_prefix="stitching_quality",
-                subdir=_category(run, "stitched", fallback="quality"),
+                subdir="quality",
+                directory=_category(run, "stitched"),
             )
             return saved.relative_url
         except ArtifactWriteError:
@@ -238,7 +240,8 @@ class StitchingService:
                 result.diagnostic_image,
                 filename_prefix="stitching_diagnostic",
                 quality=_DIAGNOSTIC_JPEG_QUALITY,
-                subdir=_category(run, "stitched", fallback="images"),
+                subdir="images",
+                directory=_category(run, "stitched"),
             )
             return saved.relative_url
         except ArtifactWriteError:
@@ -256,7 +259,7 @@ class StitchingService:
             progress(value, stage, message)
 
 
-def _category(run: RunWorkspace | None, name: str, *, fallback: str) -> str:
-    """有任务工作区时按类别归档，没有时退回旧的平铺目录。"""
+def _category(run: RunWorkspace | None, name: str) -> str | None:
+    """有任务工作区时按类别归档；没有工作区时交给调用方的默认 subdir。"""
 
-    return run.category(name) if run is not None else fallback
+    return run.category(name) if run is not None else None

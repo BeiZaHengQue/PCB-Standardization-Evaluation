@@ -290,11 +290,19 @@ class JobService:
         kit_id: str,
         payload: dict[str, Any],
         runner: Callable[[str], None],
+        record_id: str | None = None,
+        intake_key: str | None = None,
+        auto_setup: bool = False,
     ) -> dict[str, Any]:
         # 检查与落盘在同一把锁里完成，避免两个并发请求各建一个任务。
         with self._lock:
-            existing = self._find_active_job(job_type, kit_id, payload)
+            existing = self._find_active_job(
+                job_type, kit_id, payload, intake_key=intake_key
+            )
             if existing is not None:
+                # 复用的任务可能是手动提交的，补上标记让它继续跑后面的自动链。
+                if auto_setup and not existing.get("auto_setup"):
+                    self._update(existing["id"], auto_setup=True)
                 logger.info(
                     "复用进行中的任务 job_id=%s type=%s kit_id=%s status=%s",
                     existing["id"],
@@ -310,11 +318,20 @@ class JobService:
 
             job_id = str(uuid4())
             timestamp = now_iso()
-            run = RunWorkspace.create(
-                kind=_run_kind(job_type),
-                run_id=job_id,
-                created_at=timestamp,
-            )
+            # 检测一次一个记录目录：目录名用记录 id，删除记录时整个目录进回收站。
+            if job_type == "detection":
+                record_id = record_id or str(uuid4())
+                run = RunWorkspace.for_detection_record(
+                    kit_id=kit_id, record_id=record_id
+                )
+            else:
+                record_id = None
+                run = RunWorkspace.create(
+                    kind=_run_kind(job_type),
+                    kit_id=kit_id,
+                    run_id=job_id,
+                    created_at=timestamp,
+                )
             job = {
                 "id": job_id,
                 "type": job_type,
@@ -325,23 +342,17 @@ class JobService:
                 "result": None,
                 "error": None,
                 "kit_id": kit_id,
+                "record_id": record_id,
+                "intake_key": intake_key,
+                # 标准图就位后的自动链标记：处理完成后继续冻结模板、自动标注。
+                "auto_setup": bool(auto_setup),
                 "payload": payload,
                 "run_dir": run.relative_dir,
                 "created_at": timestamp,
                 "updated_at": timestamp,
             }
-            try:
-                # 同一套件同一时间只允许一个检测任务，避免两张板争用同一
-                # 模板缓存；claim 文件跨进程生效（多 worker 部署）。
-                if job_type == "detection":
-                    self._acquire_detection_claim(kit_id, job_id)
-                self.store.create(job)
-                self._write_run_manifest(job_id)
-            except Exception:
-                # 任务没落地就别继续占着套件，否则该套件再也提交不了检测。
-                if job_type == "detection":
-                    self._release_detection_claim(kit_id, job_id)
-                raise
+            self.store.create(job)
+            self._write_run_manifest(job_id)
         try:
             self._executor.submit(runner, job_id)
         except RuntimeError:
@@ -351,15 +362,28 @@ class JobService:
         return {"job_id": job_id, "status": "queued", "deduplicated": False}
 
     def _find_active_job(
-        self, job_type: str, kit_id: str, payload: dict[str, Any]
+        self,
+        job_type: str,
+        kit_id: str,
+        payload: dict[str, Any],
+        *,
+        intake_key: str | None = None,
     ) -> dict[str, Any] | None:
-        """同套件、同类型、同输入且仍未结束的任务；任务结束后允许重新提交。"""
+        """同套件、同类型、同输入且仍未结束的任务；任务结束后允许重新提交。
 
-        target = _payload_fingerprint(payload)
+        未分配池入口的 payload 带随机副本 id，不能按 payload 比对；改为比较
+        稳定的 ``intake_key``（池里的原图 id）。
+        """
+
+        target = None if intake_key is not None else _payload_fingerprint(payload)
         for job in self.store.list_jobs():
             if job.get("status") not in _ACTIVE_STATUSES:
                 continue
             if job.get("type") != job_type or job.get("kit_id") != kit_id:
+                continue
+            if intake_key is not None:
+                if job.get("intake_key") == intake_key:
+                    return job
                 continue
             if _payload_fingerprint(job.get("payload") or {}) == target:
                 return job
@@ -902,10 +926,15 @@ class JobService:
         if job is None:
             return
         try:
+            # 执行期间独占该套件：待测池批量检测会排多个任务，逐个抢锁、
+            # 做完即释放，模板缓存不会被两张板同时使用。
+            self._acquire_detection_claim(str(job["kit_id"]), job_id)
+            payload = job["payload"]
             source = ProcessingSource(
-                capture_ids=tuple(job["payload"].get("capture_ids") or []),
-                image_id=job["payload"].get("image_id"),
-                preparation_id=job["payload"].get("preparation_id"),
+                capture_ids=tuple(payload.get("capture_ids") or []),
+                image_id=payload.get("image_id"),
+                preparation_id=payload.get("preparation_id"),
+                file_id=payload.get("source_file_id"),
             )
             run = _job_run(job)
             outcome = self.pipeline.run_detection(
@@ -946,7 +975,8 @@ class JobService:
                 detection.aligned_image,
                 filename_prefix="detection_aligned",
                 quality=_ALIGNED_JPEG_QUALITY,
-                subdir=_run_category(run, "processed"),
+                subdir="images",
+                directory=_run_category(run, "processed"),
             )
             try:
                 overlay = self.artifact_service.write_jpeg(
@@ -954,7 +984,8 @@ class JobService:
                     detection.overlay_image,
                     filename_prefix="detection_overlay",
                     quality=_DIAGNOSTIC_JPEG_QUALITY,
-                    subdir=_run_category(run, "processed"),
+                    subdir="images",
+                    directory=_run_category(run, "processed"),
                 )
             except ArtifactWriteError:
                 logger.exception("保存叠加图失败 job_id=%s", job_id)
@@ -1083,7 +1114,8 @@ class JobService:
                     evaluation.overlay,
                     filename_prefix="evaluation_overlay",
                     quality=_DIAGNOSTIC_JPEG_QUALITY,
-                    subdir=subdir,
+                    subdir="images",
+                    directory=subdir,
                 )
                 evaluation.data["overlay_image_url"] = saved.relative_url
             except ArtifactWriteError:
@@ -1100,7 +1132,8 @@ class JobService:
                     image,
                     filename_prefix=f"evaluation_{annotation_id[:8]}",
                     quality=_DIAGNOSTIC_JPEG_QUALITY,
-                    subdir=subdir,
+                    subdir="images",
+                    directory=subdir,
                 )
                 item["evidence_image_url"] = saved.relative_url
             except ArtifactWriteError:
@@ -1195,7 +1228,7 @@ class JobService:
         run_dir = job.get("run_dir")
         if not kit_id or not run_dir:
             return
-        prefix = f"kits/{kit_id}/{run_dir}/"
+        prefix = f"{run_dir}/"
         try:
             removed_ids = set(self.registry.remove_under(prefix))
         except Exception:
@@ -1215,7 +1248,7 @@ class JobService:
                 logger.exception(
                     "清理任务板面处理记录失败 job_id=%s", job.get("id")
                 )
-        target = self.settings.data_dir / "kits" / kit_id / str(run_dir)
+        target = self.settings.data_dir / str(run_dir)
         try:
             shutil.rmtree(target, ignore_errors=True)
         except Exception:
@@ -1414,8 +1447,10 @@ def _job_run(job: dict[str, Any]) -> RunWorkspace | None:
     return RunWorkspace(str(run_dir)) if run_dir else None
 
 
-def _run_category(run: RunWorkspace | None, name: str) -> str:
-    return run.category(name) if run is not None else "images"
+def _run_category(run: RunWorkspace | None, name: str) -> str | None:
+    """任务工作区里按类别归档的目录（相对 data）；没有工作区时用默认 subdir。"""
+
+    return run.category(name) if run is not None else None
 
 
 def _error_summary(error: Any) -> dict[str, Any] | None:

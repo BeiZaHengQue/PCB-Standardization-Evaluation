@@ -39,6 +39,9 @@ class ArtifactService:
 
     派生图（矫正板、对齐图、叠加图）不进入套件的 ``images.json``；
     只有原始采集/拼接/上传图才进入。这样套件图片列表始终是输入资产。
+
+    ``directory`` 传相对 ``data/`` 的完整目录时优先使用（检测记录目录走这条路）；
+    不传则沿用套件目录 ``kits/{kit_id}/{subdir}``。
     """
 
     def __init__(
@@ -59,6 +62,7 @@ class ArtifactService:
         filename_prefix: str,
         quality: int = _JPEG_QUALITY,
         subdir: str = "images",
+        directory: str | None = None,
     ) -> SavedArtifact:
         if not self.kit_store.kit_dir(kit_id).is_dir():
             raise ArtifactWriteError(f"套件已删除，无法保存图片: {kit_id}")
@@ -71,6 +75,7 @@ class ArtifactService:
             image,
             data,
             subdir=subdir,
+            directory=directory,
             extension=".jpg",
             content_type="image/jpeg",
             filename_prefix=filename_prefix,
@@ -85,6 +90,7 @@ class ArtifactService:
         filename_prefix: str,
         quality: int = _JPEG_QUALITY,
         subdir: str = "images",
+        directory: str | None = None,
     ) -> dict[str, Any]:
         """保存原始来源图（拼接图等），并追加到套件图片列表。"""
 
@@ -94,6 +100,7 @@ class ArtifactService:
             filename_prefix=filename_prefix,
             quality=quality,
             subdir=subdir,
+            directory=directory,
         )
         asset = {
             "id": saved.file_id,
@@ -120,6 +127,7 @@ class ArtifactService:
         *,
         filename_prefix: str,
         subdir: str = "reports",
+        directory: str | None = None,
     ) -> SavedArtifact:
         if not self.kit_store.kit_dir(kit_id).is_dir():
             raise ArtifactWriteError(f"套件已删除，无法保存报告: {kit_id}")
@@ -132,6 +140,7 @@ class ArtifactService:
             None,
             data,
             subdir=subdir,
+            directory=directory,
             extension=".json",
             content_type="application/json",
             filename_prefix=filename_prefix,
@@ -148,9 +157,10 @@ class ArtifactService:
 
         try:
             data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
-            self.kit_store.write_artifact_bytes(
-                kit_id, _safe_subdir(run.relative_dir), "run.json", data
-            )
+            directory = _safe_directory(run.relative_dir)
+            target = self.settings.data_dir / directory / "run.json"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
         except Exception:
             logger.exception("写入任务清单失败 kit_id=%s run=%s", kit_id, run.relative_dir)
 
@@ -173,16 +183,22 @@ class ArtifactService:
         data: bytes,
         *,
         subdir: str,
+        directory: str | None,
         extension: str,
         content_type: str,
         filename_prefix: str,
     ) -> SavedArtifact:
         file_id = str(uuid4())
         filename = f"{filename_prefix}_{file_id[:8]}{extension}"
-        subdir = _safe_subdir(subdir)
-        relative_path = f"kits/{kit_id}/{subdir}/{filename}"
+        if directory is not None:
+            relative_dir = _safe_directory(directory)
+        else:
+            relative_dir = f"kits/{kit_id}/{_safe_subdir(subdir)}"
+        relative_path = f"{relative_dir}/{filename}"
+        target = self.settings.data_dir / relative_path
         try:
-            self.kit_store.write_artifact_bytes(kit_id, subdir, filename, data)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
             self.registry.register(
                 {
                     "file_id": file_id,
@@ -194,7 +210,7 @@ class ArtifactService:
                 }
             )
         except Exception as exc:
-            self._rollback(kit_id, subdir, filename, file_id)
+            self._rollback(kit_id, relative_dir, filename, file_id)
             raise ArtifactWriteError("派生文件保存失败") from exc
 
         width = int(image.shape[1]) if image is not None else None
@@ -209,18 +225,26 @@ class ArtifactService:
         )
 
     def _rollback(
-        self, kit_id: str, subdir: str, filename: str, file_id: str
+        self, kit_id: str, relative_dir: str, filename: str, file_id: str
     ) -> None:
         try:
             self.registry.remove(file_id)
         except Exception:
             logger.exception("清理派生文件登记失败 file_id=%s", file_id)
         try:
-            self.kit_store.kit_dir(kit_id).joinpath(subdir, filename).unlink(
-                missing_ok=True
-            )
+            (self.settings.data_dir / relative_dir / filename).unlink(missing_ok=True)
         except Exception:
             logger.exception("清理派生文件失败 kit_id=%s file=%s", kit_id, filename)
+
+
+def _safe_directory(directory: str) -> str:
+    """校验相对 ``data/`` 的目录：不允许绝对路径和 ``..``。"""
+
+    normalized = directory.replace("\\", "/").strip("/")
+    parts = normalized.split("/")
+    if not normalized or any(part in {"", ".", ".."} for part in parts):
+        raise ArtifactWriteError(f"非法的产物目录: {directory}")
+    return normalized
 
 
 def _safe_subdir(subdir: str) -> str:

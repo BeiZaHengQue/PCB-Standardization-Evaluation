@@ -152,7 +152,14 @@ def test_delete_kit_returns_json_and_removes_it(client: TestClient) -> None:
     response = client.delete(f"/api/v1/kits/{kit['id']}")
 
     assert response.status_code == 200
-    assert response.json()["data"] == {"deleted": True, "kit_id": kit["id"]}
+    assert response.json()["data"] == {
+        "deleted": True,
+        "kit_id": kit["id"],
+        # 空套件没有记录、任务与回收站条目，级联数量都为 0。
+        "detection_records_deleted": 0,
+        "job_files_deleted": 0,
+        "trash_entries_deleted": 0,
+    }
     assert client.get(f"/api/v1/kits/{kit['id']}").status_code == 404
     assert client.delete(f"/api/v1/kits/{kit['id']}").status_code == 404
 

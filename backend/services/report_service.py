@@ -163,5 +163,6 @@ class ReportService:
             kit_id,
             report,
             filename_prefix=f"detection_report_{job_id[:8]}",
-            subdir=run.category("report") if run is not None else "reports",
+            subdir="reports",
+            directory=run.category("report") if run is not None else None,
         )

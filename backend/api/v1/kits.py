@@ -147,11 +147,22 @@ def delete_kit(
 ) -> SingleResponse[DeleteKitData]:
     # 有排队/运行中的任务时删套件会让任务在磁盘上越界写入，先拦下来。
     container.job_service.assert_kit_idle(str(kit_id))
+    # 记录索引随套件目录一起消失，数量必须在删除前数好。
+    record_count = container.detection_record_service.count_records(str(kit_id))
     result = container.kit_service.delete(str(kit_id))
     # 套件目录已删，其任务文件一并删除，之后用 job_id 查询返回 404。
-    container.job_service.delete_kit_jobs(result["kit_id"])
-    # 回收站里属于该套件的条目也一并物理删除：套件已不存在，留着只会不可达。
-    container.trash_store.clear_kit(result["kit_id"])
+    job_files = container.job_service.delete_kit_jobs(result["kit_id"])
+    # 检测记录目录与回收站不在套件目录里，必须显式清掉；数量如实回传。
+    cascade = container.detection_record_service.delete_kit_storage(
+        result["kit_id"]
+    )
+    result.update(
+        {
+            "detection_records_deleted": record_count,
+            "job_files_deleted": job_files,
+            "trash_entries_deleted": cascade["trash_entries"],
+        }
+    )
     return SingleResponse[DeleteKitData](
         data=DeleteKitData(**result), request_id=request_id
     )

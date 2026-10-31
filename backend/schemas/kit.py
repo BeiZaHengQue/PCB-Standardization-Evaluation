@@ -113,3 +113,7 @@ class KitDetail(KitSummary):
 class DeleteKitData(BaseModel):
     deleted: bool
     kit_id: str
+    # 删套件时连带清掉的东西，数量如实回传前端提示。
+    detection_records_deleted: int = 0
+    job_files_deleted: int = 0
+    trash_entries_deleted: int = 0

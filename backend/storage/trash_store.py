@@ -62,7 +62,7 @@ class TrashStore:
             moved_from: Path | None = None
             try:
                 if run_dir:
-                    source = self._data_dir / "kits" / kit_key / run_dir
+                    source = self._run_source(kit_key, run_dir)
                     if source.is_dir():
                         shutil.move(str(source), str(entry / RUN_DIR))
                         moved_from = source
@@ -129,11 +129,24 @@ class TrashStore:
         source = self.entry_dir(kit_id, record_id) / RUN_DIR
         if not source.is_dir():
             return
-        destination = self._data_dir / "kits" / self._canonical(kit_id) / run_dir
+        destination = self._run_source(self._canonical(kit_id), run_dir)
         if destination.exists():
             raise StorageError(f"还原目标已存在: {destination}")
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(source), str(destination))
+
+    def _run_source(self, kit_id: str, run_dir: str) -> Path:
+        """解析记录产物的原位置。
+
+        新任务 ``run_dir`` 是相对 ``data/`` 的完整路径（检测记录目录形如
+        ``detection_records/{kit}/{record}``）；旧任务存的是相对
+        ``kits/{kit_id}/`` 的路径，这里做兼容。
+        """
+
+        normalized = run_dir.replace("\\", "/").strip("/")
+        if normalized.startswith(("kits/", "detection_records/")):
+            return self._data_dir / normalized
+        return self._data_dir / "kits" / kit_id / normalized
 
     def remove_entry(self, kit_id: str, record_id: str) -> bool:
         entry = self.entry_dir(kit_id, record_id)

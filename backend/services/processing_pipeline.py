@@ -37,13 +37,22 @@ logger = logging.getLogger(__name__)
 ProgressCallback = Callable[[float, str, str], None]
 
 
+# 检测记录目录里的来源图：只登记在文件表，不属于套件图片列表。
+RECORD_SOURCE_KIND = "detection_record_source"
+
+
 @dataclass(frozen=True, slots=True)
 class ProcessingSource:
-    """一次流程的输入来源；三选一。"""
+    """一次流程的输入来源；四选一。
+
+    ``file_id`` 用于检测入口从未分配池进图：图片先复制进记录目录再登记成
+    文件，不挂到套件 ``images.json``，所以只能按文件表加载。
+    """
 
     capture_ids: tuple[str, ...] = ()
     image_id: str | None = None
     preparation_id: str | None = None
+    file_id: str | None = None
 
     @property
     def kind(self) -> str:
@@ -51,6 +60,8 @@ class ProcessingSource:
             return "captures"
         if self.preparation_id:
             return "preparation"
+        if self.file_id:
+            return "file"
         return "image"
 
 
@@ -222,6 +233,9 @@ class ProcessingPipeline:
             )
             return stitched.asset, stitched.image, stitched
 
+        if source.file_id:
+            return self._load_record_file(source.file_id)
+
         image_id = source.image_id
         if not image_id:
             raise AppError(
@@ -231,6 +245,25 @@ class ProcessingPipeline:
         if asset is None:
             raise AppError(404, FILE_NOT_FOUND, "未找到该套件的图片")
         image = self.image_service.load_image(image_id)
+        return asset, image, None
+
+    def _load_record_file(
+        self, file_id: str
+    ) -> tuple[dict[str, Any], np.ndarray, None]:
+        """按文件表加载记录目录里的来源图；没有套件图片条目可查。"""
+
+        record, _ = self.image_service.resolve_file(file_id)
+        image = self.image_service.load_image(file_id)
+        asset = {
+            "id": file_id,
+            "kind": RECORD_SOURCE_KIND,
+            "original_filename": record.get("original_filename"),
+            "content_type": record.get("content_type"),
+            "width": int(image.shape[1]),
+            "height": int(image.shape[0]),
+            "relative_url": f"/api/v1/files/{file_id}",
+            "created_at": record.get("created_at"),
+        }
         return asset, image, None
 
     def _image_asset(

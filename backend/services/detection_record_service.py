@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import threading
 from typing import Any
 from uuid import UUID, uuid4
@@ -63,12 +64,14 @@ class DetectionRecordService:
         evaluation = report.get("evaluation") or {}
         finished_at = now_iso()
         record = {
-            "id": str(uuid4()),
+            # 记录 id 在任务创建时就定好，等于记录目录名。
+            "id": str(job.get("record_id") or uuid4()),
             "kit_id": str(job["kit_id"]),
             "job_id": str(job["id"]),
             "status": "succeeded",
             "created_at": job.get("created_at") or finished_at,
             "finished_at": finished_at,
+            "storage_dir": job.get("run_dir"),
             "source": _source_summary(
                 job.get("payload") or {}, result.get("image_id")
             ),
@@ -96,12 +99,13 @@ class DetectionRecordService:
 
         finished_at = now_iso()
         record = {
-            "id": str(uuid4()),
+            "id": str(job.get("record_id") or uuid4()),
             "kit_id": str(job["kit_id"]),
             "job_id": str(job["id"]),
             "status": "failed",
             "created_at": job.get("created_at") or finished_at,
             "finished_at": finished_at,
+            "storage_dir": job.get("run_dir"),
             "source": _source_summary(job.get("payload") or {}, None),
             "template_id": None,
             "aligned_image_url": None,
@@ -302,6 +306,38 @@ class DetectionRecordService:
         )
         return {"deleted": removed}
 
+    def count_records(self, kit_id: str) -> int:
+        """套件删除前先数记录：套件目录一删，记录索引就没了。"""
+
+        kit = self.kit_store.require(kit_id)
+        return len(self.kit_store.list_detection_records(kit["id"]))
+
+    def delete_kit_storage(self, kit_id: str) -> dict[str, int]:
+        """删套件后清理它散落在 ``data/`` 下的记录目录与回收站。
+
+        检测记录目录 ``data/detection_records/{kit}`` 与回收站
+        ``data/trash/{kit}`` 都不在套件目录里，删套件时必须显式清掉，
+        否则会留下永远不可达的孤儿目录。
+        """
+
+        kit_key = self._canonical_kit_id(kit_id)
+        records_dir = self.settings.data_dir / "detection_records" / kit_key
+        record_dirs = 0
+        with self._lock:
+            if records_dir.is_dir():
+                record_dirs = sum(
+                    1 for path in records_dir.iterdir() if path.is_dir()
+                )
+                shutil.rmtree(records_dir, ignore_errors=True)
+            trash_entries = self.trash_store.clear_kit(kit_key)
+        logger.info(
+            "清理套件检测记录存储 kit_id=%s record_dirs=%s trash_entries=%s",
+            kit_key,
+            record_dirs,
+            trash_entries,
+        )
+        return {"record_dirs": record_dirs, "trash_entries": trash_entries}
+
     def purge_expired_trash(self) -> int:
         """清理超过保留期的回收站条目；启动时与每次删除/还原后各跑一次。"""
 
@@ -325,13 +361,15 @@ class DetectionRecordService:
 
         record_id = str(record["id"])
         job = None
-        run_dir = None
+        run_dir = record.get("storage_dir")
         job_id = record.get("job_id")
         if isinstance(job_id, str):
             job = self.job_store.take(job_id)
             if job is not None:
-                run_dir = job.get("run_dir")
-        prefix = f"kits/{kit_id}/{run_dir}/" if run_dir else None
+                # 任务里的路径是权威来源；记录里的只是兜底（任务已被删时）。
+                run_dir = job.get("run_dir") or run_dir
+        run_dir = run_dir if isinstance(run_dir, str) and run_dir else None
+        prefix = f"{run_dir}/" if run_dir else None
         files = self.registry.detach_under(prefix) if prefix else []
         removed_ids = {str(item.get("file_id")) for item in files}
         preparations = self.kit_store.list_preparations(kit_id)
@@ -406,6 +444,15 @@ class DetectionRecordService:
         except (ValueError, AttributeError, TypeError) as exc:
             raise AppError(
                 422, VALIDATION_ERROR, "record_id 必须是 UUID"
+            ) from exc
+
+    @staticmethod
+    def _canonical_kit_id(kit_id: str) -> str:
+        try:
+            return str(UUID(str(kit_id)))
+        except (ValueError, AttributeError, TypeError) as exc:
+            raise AppError(
+                422, VALIDATION_ERROR, "kit_id 必须是 UUID"
             ) from exc
 
 

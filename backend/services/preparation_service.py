@@ -91,7 +91,8 @@ class PreparationService:
             board.image,
             filename_prefix="rectified",
             quality=_RECTIFIED_JPEG_QUALITY,
-            subdir=run.category("processed") if run is not None else "images",
+            subdir="images",
+            directory=run.category("processed") if run is not None else None,
         )
 
         record = {

@@ -185,7 +185,11 @@ def test_original_filename_is_sanitized(client: TestClient, settings: Settings) 
     assert names[0].endswith(f"_{data['image']['id'][:8]}.png")
 
 
-def test_reupload_keeps_old_image_and_switches_standard(client: TestClient) -> None:
+def test_reupload_retires_old_standard_image_to_pool(
+    client: TestClient,
+) -> None:
+    """换标准图：套件里只留新图，旧图退回标准池等下次分配。"""
+
     kit = create_kit(client)
 
     first = upload_standard_image(
@@ -200,9 +204,14 @@ def test_reupload_keeps_old_image_and_switches_standard(client: TestClient) -> N
     assert detail["status"] == "annotating"
 
     listed = client.get(f"/api/v1/kits/{kit['id']}/images").json()
-    assert listed["meta"]["total"] == 2
-    assert {image["id"] for image in listed["data"]} == {first["id"], second["id"]}
+    assert listed["meta"]["total"] == 1
+    assert {image["id"] for image in listed["data"]} == {second["id"]}
 
+    # 旧图没被删，只是搬回标准池；文件登记跟着更新，取图仍然 200。
+    pooled = client.get(
+        "/api/v1/inbox/images", params={"role": "standard"}
+    ).json()["data"]
+    assert first["id"] in {image["file_id"] for image in pooled}
     assert client.get(first["relative_url"]).status_code == 200
     assert client.get(second["relative_url"]).content == make_image(color=(0, 0, 255))
 
@@ -232,14 +241,16 @@ def test_file_endpoint_not_found_and_invalid_id(client: TestClient) -> None:
 
 def test_list_images_paginates(client: TestClient) -> None:
     kit = create_kit(client)
-    for color in ((255, 0, 0), (0, 255, 0), (0, 0, 255)):
-        upload_standard_image(client, kit["id"], data=make_image(color=color))
+    # 套件只装一张标准图；待测图另走待测图入口，否则每传一张就会把上一张退池。
+    upload_standard_image(client, kit["id"], data=make_image(color=(255, 0, 0)))
+    for color in ((0, 255, 0), (0, 0, 255), (255, 255, 0)):
+        upload_detection_image(client, kit["id"], data=make_image(color=color))
 
     page = client.get(
         f"/api/v1/kits/{kit['id']}/images", params={"limit": 2, "offset": 1}
     ).json()
 
-    assert page["meta"] == {"total": 3, "limit": 2, "offset": 1}
+    assert page["meta"] == {"total": 4, "limit": 2, "offset": 1}
     assert len(page["data"]) == 2
 
 

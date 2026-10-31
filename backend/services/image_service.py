@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -46,6 +47,9 @@ class ImageService:
         self.store = store
         self.kit_service = kit_service
         self.registry = registry
+        # 换标准图时把旧图退回未分配池；由容器在 InboxService 就绪后绑定，
+        # 避免 ImageService 反向依赖未分配池服务。
+        self.retire_standard_image: Callable[[str, str], Any] | None = None
 
     def upload_standard_image(
         self,
@@ -68,7 +72,7 @@ class ImageService:
         )
 
         try:
-            self.kit_service.set_standard_image(kit, asset)
+            self.replace_standard_image(kit, asset)
         except Exception:
             self._rollback_upload(kit["id"], asset["id"], absolute_path)
             raise
@@ -110,6 +114,121 @@ class ImageService:
             asset["height"],
         )
         return {"image": asset}
+
+    def replace_standard_image(
+        self, kit: dict[str, Any], asset: dict[str, Any]
+    ) -> dict[str, int]:
+        """换标准图：清掉上一张的派生数据、设新图，再把旧图退回未分配池。
+
+        池分配、直传、拼接设标准图都走这里，避免有一处漏清或漏退。
+        旧图退回失败只记日志，不回滚已经完成的新图切换。
+        """
+
+        previous_id = (kit.get("standard_image") or {}).get("id")
+        removed = self.purge_standard_derivatives(kit["id"])
+        self.kit_service.set_standard_image(kit, asset)
+        if any(removed.values()):
+            logger.info(
+                "换标准图已清理旧派生数据 kit_id=%s annotations=%s "
+                "preparations=%s files=%s model_results=%s",
+                kit["id"],
+                removed["annotations"],
+                removed["preparations"],
+                removed["files"],
+                removed["model_results"],
+            )
+        if (
+            self.retire_standard_image is not None
+            and isinstance(previous_id, str)
+            and previous_id != asset.get("id")
+        ):
+            try:
+                self.retire_standard_image(kit["id"], previous_id)
+            except Exception:
+                logger.exception(
+                    "旧标准图退回未分配池失败 kit_id=%s file_id=%s",
+                    kit["id"],
+                    previous_id,
+                )
+        return removed
+
+    def purge_standard_derivatives(self, kit_id: str) -> dict[str, int]:
+        """清掉当前标准图派生出来的板面处理、矫正图、标注与模型结果。
+
+        标准模板由调用方随后置空（``set_standard_image`` 负责）。旧标准图
+        本身是输入不是派生数据，不在这里删，由调用方退回未分配池；检测
+        记录属于历史，也不在这里删。
+        """
+
+        kit = self.kit_service.get(kit_id)
+        standard_id = (kit.get("standard_image") or {}).get("id")
+        template = kit.get("standard_template") or {}
+        template_rectified = template.get("rectified_image_id")
+
+        preparations = self.store.list_preparations(kit["id"])
+        related = [
+            record
+            for record in preparations
+            if standard_id and record.get("source_image_id") == standard_id
+        ]
+        if not related and not isinstance(template_rectified, str):
+            return {
+                "annotations": 0,
+                "preparations": 0,
+                "files": 0,
+                "model_results": 0,
+            }
+
+        related_ids = {record.get("id") for record in related}
+        kept_preparations = [
+            record
+            for record in preparations
+            if record.get("id") not in related_ids
+        ]
+
+        derived_image_ids: set[str] = set()
+        if isinstance(standard_id, str):
+            derived_image_ids.add(standard_id)
+        for record in related:
+            rectified_id = record.get("rectified_image_id")
+            if isinstance(rectified_id, str):
+                derived_image_ids.add(rectified_id)
+        if isinstance(template_rectified, str):
+            derived_image_ids.add(template_rectified)
+
+        annotations = self.store.list_annotations(kit["id"])
+        kept_annotations = [
+            record
+            for record in annotations
+            if record.get("image_id") not in derived_image_ids
+        ]
+
+        # 先写元数据再删文件：中途失败最多留下无引用的文件，不会留下悬空记录。
+        if len(kept_annotations) != len(annotations):
+            self.store.save_annotations(kit["id"], kept_annotations)
+        if related:
+            self.store.save_preparations(kit["id"], kept_preparations)
+        model_results = self._remove_model_results(
+            kit["id"], sorted(derived_image_ids)
+        )
+
+        # 矫正图是派生文件；套件图片列表里的用户图一律不碰。
+        user_image_ids = {
+            image.get("id") for image in self.store.list_images(kit["id"])
+        }
+        files = 0
+        for image_id in sorted(derived_image_ids - user_image_ids):
+            if self.registry.get(image_id) is None:
+                continue
+            self._remove_registered_file(image_id)
+            files += 1
+
+        return {
+            "annotations": len(annotations) - len(kept_annotations),
+            "preparations": len(related),
+            "files": files,
+            "model_results": model_results,
+        }
 
     def _store_uploaded_image(
         self,

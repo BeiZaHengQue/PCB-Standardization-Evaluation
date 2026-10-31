@@ -28,7 +28,7 @@ def upload_inbox(
     data: bytes | None = None,
     filename: str = "phone.jpg",
     content_type: str = "image/jpeg",
-    role: str | None = None,
+    role: str | None = "detection",
 ):
     if data is None:
         # 默认上传每次都换颜色：内容去重会把两份相同的字节合并成一条记录，
@@ -72,7 +72,7 @@ def test_upload_lands_in_inbox_without_touching_kits(
 
     assert image["source_format"] == "JPEG"
     assert image["content_type"] == "image/jpeg"
-    assert image["intended_role"] is None
+    assert image["intended_role"] == "detection"
     assert image["size_bytes"] > 0
     assert image["relative_url"] == f"/api/v1/files/{image['file_id']}"
     assert image["thumbnail_url"] == (
@@ -84,7 +84,7 @@ def test_upload_lands_in_inbox_without_touching_kits(
     )
     record = records[image["file_id"]]
     assert record["kit_id"] is None
-    assert record["relative_path"].startswith("inbox/images/")
+    assert record["relative_path"].startswith("inbox/detection/images/")
 
     original = client.get(image["relative_url"])
     assert original.status_code == 200
@@ -111,8 +111,9 @@ def test_duplicate_upload_reuses_existing_image(
     assert again["image"]["file_id"] == first["image"]["file_id"]
     assert again["image"]["relative_url"] == first["image"]["relative_url"]
     assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 1
-    assert len(list((settings.data_dir / "inbox" / "images").iterdir())) == 1
-    assert len(list((settings.data_dir / "inbox" / "thumbnails").iterdir())) == 1
+    pool = settings.data_dir / "inbox" / "detection"
+    assert len(list((pool / "images").iterdir())) == 1
+    assert len(list((pool / "thumbnails").iterdir())) == 1
 
 
 def test_different_content_is_not_deduplicated(client: TestClient) -> None:
@@ -174,7 +175,7 @@ def test_startup_purges_expired_inbox_images(
     """启动生命周期就清理过期图，不再只靠列表/上传入口的惰性清理。"""
 
     image = upload_ok(client)
-    index_path = settings.data_dir / "inbox" / "index.json"
+    index_path = settings.data_dir / "inbox" / "detection" / "index.json"
     index = json.loads(index_path.read_text(encoding="utf-8"))
     index[image["file_id"]]["uploaded_at"] = (
         datetime.now().astimezone() - timedelta(days=8)
@@ -184,7 +185,7 @@ def test_startup_purges_expired_inbox_images(
     with TestClient(create_app(settings)):
         # 只读索引与磁盘，不调用列表接口，避免惰性清理冒充启动清理。
         assert json.loads(index_path.read_text(encoding="utf-8")) == {}
-        assert list((settings.data_dir / "inbox" / "images").iterdir()) == []
+        assert list((settings.data_dir / "inbox" / "detection" / "images").iterdir()) == []
 
 
 def test_exif_orientation_reports_rotated_size(client: TestClient) -> None:
@@ -261,7 +262,7 @@ def test_delete_removes_file_and_index(
     assert client.get(image["relative_url"]).status_code == 404
     assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 0
 
-    thumbnails = settings.data_dir / "inbox" / "thumbnails"
+    thumbnails = settings.data_dir / "inbox" / "detection" / "thumbnails"
     assert list(thumbnails.iterdir()) == []
 
 
@@ -294,7 +295,7 @@ def test_assign_detection_moves_images_into_kit(
 
     upload_dir = settings.data_dir / "kits" / kit["id"] / "detection" / "uploads"
     assert len(list(upload_dir.iterdir())) == 2
-    assert list((settings.data_dir / "inbox" / "images").iterdir()) == []
+    assert list((settings.data_dir / "inbox" / "detection" / "images").iterdir()) == []
 
 
 def test_assign_standard_switches_kit_standard_image(
@@ -324,8 +325,8 @@ def test_assign_standard_switches_kit_standard_image(
 
 def test_assign_standard_requires_exactly_one_image(client: TestClient) -> None:
     kit = create_kit(client)
-    first = upload_ok(client)
-    second = upload_ok(client)
+    first = upload_ok(client, role="standard")
+    second = upload_ok(client, role="standard")
 
     response = client.post(
         f"/api/v1/kits/{kit['id']}/inbox-images",
@@ -369,7 +370,7 @@ def test_expired_images_are_purged_on_list(
     client: TestClient, settings: Settings
 ) -> None:
     image = upload_ok(client)
-    index_path = settings.data_dir / "inbox" / "index.json"
+    index_path = settings.data_dir / "inbox" / "detection" / "index.json"
     index = json.loads(index_path.read_text(encoding="utf-8"))
     index[image["file_id"]]["uploaded_at"] = (
         datetime.now().astimezone() - timedelta(days=8)
@@ -382,7 +383,7 @@ def test_expired_images_are_purged_on_list(
 
     assert listed["meta"]["total"] == 0
     assert client.get(image["relative_url"]).status_code == 404
-    assert list((settings.data_dir / "inbox" / "thumbnails").iterdir()) == []
+    assert list((settings.data_dir / "inbox" / "detection" / "thumbnails").iterdir()) == []
 
 
 def test_returned_image_can_be_reassigned(client: TestClient) -> None:
@@ -473,3 +474,160 @@ def test_assign_detection_rejected_for_published_kit(client: TestClient) -> None
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "kit_published_locked"
     assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 1
+
+
+def test_upload_requires_role(client: TestClient) -> None:
+    """手机端必须先选标准图还是待测图，图才能落进对应物理池。"""
+
+    response = upload_inbox(client, role=None)
+
+    assert response.status_code == 422
+
+
+def test_pools_deduplicate_independently(client: TestClient) -> None:
+    """去重范围是本池：同一内容进两个池会各存一条，互不合并。"""
+
+    payload = make_image(image_format="JPEG", color=(33, 44, 55))
+    standard = upload_inbox(client, data=payload, role="standard").json()["data"]
+    detection = upload_inbox(client, data=payload, role="detection").json()["data"]
+
+    assert standard["duplicate"] is False
+    assert detection["duplicate"] is False
+    assert standard["image"]["file_id"] != detection["image"]["file_id"]
+    assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 2
+    assert (
+        client.get(
+            "/api/v1/inbox/images", params={"role": "standard"}
+        ).json()["meta"]["total"]
+        == 1
+    )
+    assert (
+        client.get(
+            "/api/v1/inbox/images", params={"role": "detection"}
+        ).json()["meta"]["total"]
+        == 1
+    )
+
+
+def test_standard_pool_image_cannot_be_assigned_as_detection(
+    client: TestClient,
+) -> None:
+    """池之间不搬动：标准池的图不能按待测图分配，反之亦然。"""
+
+    kit = create_kit(client)
+    image = upload_ok(client, role="standard")
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/inbox-images",
+        json={"image_ids": [image["file_id"]], "role": "detection"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "inbox_role_mismatch"
+    assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 1
+
+
+def test_return_goes_back_to_source_pool(
+    client: TestClient, settings: Settings
+) -> None:
+    """标准图退回标准池，不会被丢进待测池。"""
+
+    kit = create_kit(client)
+    standard = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+
+    deleted = client.delete(f"/api/v1/kits/{kit['id']}/images/{standard['id']}")
+    assert deleted.status_code == 200, deleted.text
+
+    standard_pool = client.get(
+        "/api/v1/inbox/images", params={"role": "standard"}
+    ).json()
+    assert [item["file_id"] for item in standard_pool["data"]] == [standard["id"]]
+    assert standard_pool["data"][0]["intended_role"] == "standard"
+    assert (
+        client.get(
+            "/api/v1/inbox/images", params={"role": "detection"}
+        ).json()["meta"]["total"]
+        == 0
+    )
+    assert list((settings.data_dir / "inbox" / "detection" / "images").iterdir()) == []
+
+
+def test_legacy_single_pool_is_migrated(tmp_path) -> None:
+    """旧版单池索引按角色迁到双池，迁移后旧索引归档、图仍可访问。"""
+
+    settings = Settings(
+        project_root=tmp_path,
+        data_dir=tmp_path / "data",
+        logs_dir=tmp_path / "logs",
+    )
+    settings.ensure_directories()
+    legacy_dir = settings.inbox_dir
+    (legacy_dir / "images").mkdir(parents=True, exist_ok=True)
+    (legacy_dir / "thumbnails").mkdir(parents=True, exist_ok=True)
+
+    payload = make_image(image_format="JPEG", color=(50, 60, 70))
+    file_id = "22222222-2222-2222-2222-222222222222"
+    stored_name = f"inbox_20261001_{file_id[:8]}.jpg"
+    # 保留期内，避免进入列表时被 7 天清理带走。
+    uploaded_at = (
+        datetime.now().astimezone() - timedelta(days=1)
+    ).isoformat()
+    (legacy_dir / "images" / stored_name).write_bytes(payload)
+    (legacy_dir / "thumbnails" / f"{file_id}.jpg").write_bytes(payload)
+    (legacy_dir / "index.json").write_text(
+        json.dumps(
+            {
+                file_id: {
+                    "file_id": file_id,
+                    "stored_name": stored_name,
+                    "original_filename": "old.jpg",
+                    "source_format": "JPEG",
+                    "content_type": "image/jpeg",
+                    "width": 120,
+                    "height": 90,
+                    "size_bytes": len(payload),
+                    "intended_role": "standard",
+                    "content_sha256": "",
+                    "uploaded_at": uploaded_at,
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    settings.file_registry_path.write_text(
+        json.dumps(
+            {
+                file_id: {
+                    "file_id": file_id,
+                    "kit_id": None,
+                    "relative_path": f"inbox/images/{stored_name}",
+                    "content_type": "image/jpeg",
+                    "original_filename": "old.jpg",
+                    "created_at": uploaded_at,
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    with TestClient(create_app(settings)) as local:
+        listed = local.get("/api/v1/inbox/images").json()
+        assert [item["file_id"] for item in listed["data"]] == [file_id]
+        assert listed["data"][0]["intended_role"] == "standard"
+        assert (
+            local.get(f"/api/v1/inbox/images/{file_id}/thumbnail").status_code
+            == 200
+        )
+
+    assert (settings.inbox_pool_dir("standard") / "images" / stored_name).is_file()
+    assert (legacy_dir / "index.legacy.json").is_file()
+    registry = json.loads(
+        settings.file_registry_path.read_text(encoding="utf-8")
+    )
+    assert registry[file_id]["relative_path"] == (
+        f"inbox/standard/images/{stored_name}"
+    )

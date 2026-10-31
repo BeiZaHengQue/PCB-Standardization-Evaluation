@@ -4,27 +4,33 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from backend.config.settings import Settings
+from backend.config.settings import INBOX_POOL_ROLES, Settings
 from backend.core.errors import StorageError
 from backend.storage.json_store import JsonFile
 
 
 class InboxStore:
-    """未分配池索引与文件落盘。
+    """单个未分配池的索引与文件落盘。
 
-    未分配图不属于任何套件，文件放 ``data/inbox/`` 下；索引单独存
-    ``index.json``，``file_registry.json`` 仍负责按 file_id 统一取文件。
+    标准图与待测图是两个互不移动的物理池：``data/inbox/standard/`` 与
+    ``data/inbox/detection/``，每个池各有自己的 ``index.json``、``images/``
+    和 ``thumbnails/``。去重、列表、超期清理都以池为范围，``file_registry.json``
+    仍负责按 file_id 统一取文件。
     """
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, role: str) -> None:
+        if role not in INBOX_POOL_ROLES:
+            raise StorageError(f"未知的未分配池角色: {role}")
         self.settings = settings
-        self._file = JsonFile(settings.inbox_index_path)
+        self.role = role
+        self.base_dir = settings.inbox_pool_dir(role)
+        self._file = JsonFile(settings.inbox_pool_index_path(role))
         self._lock = threading.RLock()
 
     def _read_all(self) -> dict[str, dict[str, Any]]:
         data = self._file.read({})
         if not isinstance(data, dict):
-            raise StorageError("未分配池索引格式错误")
+            raise StorageError(f"{self.role} 未分配池索引格式错误")
         return data
 
     def list_all(self) -> dict[str, dict[str, Any]]:
@@ -42,8 +48,9 @@ class InboxStore:
             self._file.write(records)
 
     def find_by_content_hash(self, content_sha256: str) -> dict[str, Any] | None:
-        """按内容哈希找池里的同一张图，返回上传时间最新的一条。
+        """按内容哈希找本池里的同一张图，返回上传时间最新的一条。
 
+        去重只看本池：同一份内容分别传进标准池和待测池会各存一条。
         2026-10-30 之前写入的记录没有 ``content_sha256``，自然不参与去重；
         同一哈希存在多条时取最新，符合“刚传的这份就是它”的直觉。
         """
@@ -85,12 +92,10 @@ class InboxStore:
             return removed
 
     def image_path(self, stored_name: str) -> Path:
-        return self._safe_path(self.settings.inbox_dir / "images" / stored_name)
+        return self._safe_path(self.base_dir / "images" / stored_name)
 
     def thumbnail_path(self, file_id: str) -> Path:
-        return self._safe_path(
-            self.settings.inbox_dir / "thumbnails" / f"{file_id}.jpg"
-        )
+        return self._safe_path(self.base_dir / "thumbnails" / f"{file_id}.jpg")
 
     def write_image(self, stored_name: str, data: bytes) -> Path:
         path = self.image_path(stored_name)
@@ -105,7 +110,7 @@ class InboxStore:
         return path
 
     def _safe_path(self, path: Path) -> Path:
-        root = self.settings.inbox_dir.resolve()
+        root = self.base_dir.resolve()
         resolved = path.resolve()
         if not resolved.is_relative_to(root):
             raise StorageError("未分配池路径越界")

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from backend.config.settings import Settings
+from backend.config.settings import INBOX_POOL_ROLES, Settings
 from backend.services.annotation_service import AnnotationService
 from backend.services.artifact_service import ArtifactService
 from backend.services.camera_service import CameraService
@@ -39,7 +39,7 @@ class Container:
     kit_store: KitStore
     kit_service: KitService
     image_service: ImageService
-    inbox_store: InboxStore
+    inbox_stores: dict[str, InboxStore]
     inbox_service: InboxService
     artifact_service: ArtifactService
     stitching_service: StitchingService
@@ -69,10 +69,14 @@ class Container:
         kit_store = KitStore(settings)
         kit_service = KitService(kit_store, registry)
         image_service = ImageService(settings, kit_store, kit_service, registry)
-        inbox_store = InboxStore(settings)
+        inbox_stores = {
+            role: InboxStore(settings, role) for role in INBOX_POOL_ROLES
+        }
         inbox_service = InboxService(
-            settings, inbox_store, registry, image_service, kit_service
+            settings, inbox_stores, registry, image_service, kit_service
         )
+        # 换标准图时旧图退回池子：绑在这里，ImageService 不必反向依赖池服务。
+        image_service.retire_standard_image = inbox_service.return_from_kit
         artifact_service = ArtifactService(settings, kit_store, registry)
 
         camera_store = CameraStore(settings)
@@ -174,6 +178,7 @@ class Container:
             evaluation_service,
             detection_record_service,
             registry,
+            inbox_service,
         )
         return cls(
             settings=settings,
@@ -181,7 +186,7 @@ class Container:
             kit_store=kit_store,
             kit_service=kit_service,
             image_service=image_service,
-            inbox_store=inbox_store,
+            inbox_stores=inbox_stores,
             inbox_service=inbox_service,
             artifact_service=artifact_service,
             stitching_service=stitching_service,

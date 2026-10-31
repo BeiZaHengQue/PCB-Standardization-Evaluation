@@ -48,6 +48,7 @@ async def read_upload_limited(file: UploadFile, max_bytes: int) -> bytes:
     response_model=SingleResponse[StandardImageUploadData],
     status_code=201,
     responses=IMAGE_ERROR_RESPONSES,
+    deprecated=True,
 )
 async def upload_standard_image(
     kit_id: UUID,
@@ -56,6 +57,13 @@ async def upload_standard_image(
     file: Annotated[UploadFile, File(...)],
     auto_annotate: Annotated[bool, Form()] = True,
 ) -> SingleResponse[StandardImageUploadData]:
+    """直传一张标准图进套件。
+
+    **已弃用**：标准图先传未分配池（``intended_role=standard``），再经
+    ``POST /kits/{kit_id}/inbox-images`` 分配；分配后后端自动跑
+    「板面处理 → 冻结模板 → 自动标注」。保留此接口只为兼容已有调用方。
+    """
+
     # 已发布套件必须先下线；自动标注等任务运行中也不允许换标准图。
     kit = container.kit_service.get(str(kit_id))
     container.kit_service.assert_editable(kit, action="更换标准图")
@@ -89,6 +97,7 @@ async def upload_standard_image(
     response_model=SingleResponse[DetectionImageUploadData],
     status_code=201,
     responses=IMAGE_ERROR_RESPONSES,
+    deprecated=True,
 )
 async def upload_detection_image(
     kit_id: UUID,
@@ -96,7 +105,12 @@ async def upload_detection_image(
     request_id: RequestIdDep,
     file: Annotated[UploadFile, File(...)],
 ) -> SingleResponse[DetectionImageUploadData]:
-    """上传待测板图片；不会修改套件的标准图或标准模板引用。"""
+    """上传待测板图片；不会修改套件的标准图或标准模板引用。
+
+    **已弃用**：套件只装标准侧，待测图一律走未分配池（``POST /inbox/images``
+    带 ``intended_role=detection``，再由 ``detection-jobs/from-inbox`` 提交检测）。
+    保留此接口只为兼容已有调用方，前端不接。
+    """
 
     # 新增待测图同样改动了套件内容，已发布时先下线。
     kit = container.kit_service.get(str(kit_id))

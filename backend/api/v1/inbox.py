@@ -31,13 +31,13 @@ async def upload_inbox_image(
     container: ContainerDep,
     request_id: RequestIdDep,
     file: Annotated[UploadFile, File(...)],
-    intended_role: Annotated[InboxRole | None, Form()] = None,
+    intended_role: Annotated[InboxRole, Form()],
 ) -> SingleResponse[InboxUploadData]:
-    """手机端上传：进未分配池，不影响任何套件。"""
+    """上传：必须选择标准图还是待测图，图进对应的物理未分配池。"""
 
     data = await read_upload_limited(file, container.settings.max_upload_bytes)
     image, duplicate = container.inbox_service.upload(
-        filename=file.filename, data=data, intended_role=intended_role
+        filename=file.filename, data=data, role=intended_role
     )
     return SingleResponse[InboxUploadData](
         data=InboxUploadData(image=InboxImage(**image), duplicate=duplicate),

@@ -6,6 +6,9 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+# 未分配池的两个物理子池，顺序即列表默认顺序（标准在前）。
+INBOX_POOL_ROLES: tuple[str, ...] = ("standard", "detection")
+
 # 出现这些风险告警时，即使任务成功也标记为需要人工复核。
 # chain_drift 不在此列：按残差阈值单独判定，见 chain_drift_review_px。
 DEFAULT_REVIEW_WARNING_CODES = frozenset(
@@ -171,8 +174,10 @@ class Settings:
     def ensure_directories(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.kits_dir.mkdir(parents=True, exist_ok=True)
-        (self.inbox_dir / "images").mkdir(parents=True, exist_ok=True)
-        (self.inbox_dir / "thumbnails").mkdir(parents=True, exist_ok=True)
+        for role in INBOX_POOL_ROLES:
+            pool = self.inbox_pool_dir(role)
+            (pool / "images").mkdir(parents=True, exist_ok=True)
+            (pool / "thumbnails").mkdir(parents=True, exist_ok=True)
         self.camera_sessions_dir.mkdir(parents=True, exist_ok=True)
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -237,6 +242,8 @@ def load_settings(
         camera_preferred_fourcc=os.environ.get("PCB_CAMERA_FOURCC", "MJPG"),
         reference_cache_size=_env_int("PCB_REFERENCE_CACHE_SIZE", 8),
         max_capture_frames=_env_int("PCB_MAX_CAPTURE_FRAMES", 500),
+        # 批量检测按提交顺序排队；默认单线程，后续要多线程只改这个值。
+        job_worker_count=_env_int("PCB_JOB_WORKER_COUNT", 1),
         review_warning_codes=_env_codes("PCB_REVIEW_WARNING_CODES"),
         chain_drift_review_px=_env_float("PCB_CHAIN_DRIFT_REVIEW_PX", 10.0),
         align_review_inlier_ratio=_env_float("PCB_ALIGN_REVIEW_INLIER_RATIO", 0.55),

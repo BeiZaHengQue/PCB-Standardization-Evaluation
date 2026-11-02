@@ -36,7 +36,15 @@ class BoardOptions:
     “与背景不同色”的区域补回来，用来救回被分割误判成背景的板内深色元件。
     ``gap_fill_*`` 控制再进一步把颜色补不回的小块缺口（隔离柱、白色按键帽）
     按面积补回来；轮廓圆度高于 ``gap_fill_max_circularity`` 时整体不填，
-    避免圆形板四角被填成方形。
+    避免圆形板四角被填成方形。``background_wall_distance`` 是从画面边缘生长
+    背景时的 Lab 相邻像素差阈值：桌面阴影是缓慢渐变、可以长进去，板面、元件
+    和与桌面同色的白色端子都有明确边缘、长不进去；``background_edge_low`` /
+    ``background_edge_high`` / ``background_wall_dilate`` 是构成墙的 Canny
+    阈值和膨胀半径。``background_guard_ratio`` 是生长结果的保护阈值：被标成
+    背景的轮廓内像素超过轮廓面积这个比例时，认为板面与桌面同色、被一起长成了
+    背景，退回“轮廓内只允许色近背景的像素生长”的保守判据。``gap_fill_small_ratio``
+    以下的缺口即使长成了背景也整块补回（板角隔离柱）。``quad_overshoot_warn_ratio``
+    是矫正四边形面积超出板面凸包的告警阈值：超过说明四角可能带进背景。
     """
 
     max_working_dimension: int = 2000
@@ -47,6 +55,7 @@ class BoardOptions:
     contour_epsilon_ratio: float = 0.003
     contour_max_deviation_px: float = 1.5
     quad_containment_tolerance_ratio: float = 0.001
+    quad_overshoot_warn_ratio: float = 1.02
     border_margin_ratio: float = 0.005
     min_contrast: float = 20.0
     small_board_area_ratio: float = 0.10
@@ -56,7 +65,13 @@ class BoardOptions:
     background_ring_ratio: float = 0.02
     background_distance_factor: float = 3.0
     background_min_distance: float = 12.0
+    background_wall_distance: float = 6.0
+    background_edge_low: int = 40
+    background_edge_high: int = 120
+    background_wall_dilate: int = 2
+    background_guard_ratio: float = 0.15
     gap_fill_max_ratio: float = 0.09
+    gap_fill_small_ratio: float = 0.005
     gap_fill_max_circularity: float = 0.82
     morph_kernel_ratio: float = 0.005
     min_side_pixels: int = 48
@@ -255,12 +270,14 @@ def extract_board(
     bbox = _polygon_bbox(np.vstack([outline, quad]), width, height)
     angle = _quad_angle(quad)
     touches_edge = _touches_edge(contour, (height, width), opts.border_margin_ratio)
+    quad_overshoot = _quad_overshoot(quad, outline)
     warnings = _collect_warnings(
         area_ratio=area_ratio,
         solidity=candidate.solidity,
         contrast=candidate.contrast,
         touches_edge=touches_edge,
         output_scale=output_scale,
+        quad_overshoot=quad_overshoot,
         opts=opts,
     )
 
@@ -509,6 +526,15 @@ def _extract_quad(contour: np.ndarray, opts: BoardOptions) -> np.ndarray | None:
     return ordered
 
 
+def _quad_overshoot(quad: np.ndarray, outline: np.ndarray) -> float:
+    """矫正四边形面积相对板面凸包面积的倍数，用于判断四边是否带进背景。"""
+
+    hull_area = abs(float(cv2.contourArea(cv2.convexHull(outline))))
+    if hull_area <= 0.0:
+        return 1.0
+    return abs(float(cv2.contourArea(quad))) / hull_area
+
+
 def _quad_encloses(
     quad: np.ndarray, points: np.ndarray, opts: BoardOptions
 ) -> bool:
@@ -599,6 +625,7 @@ def _collect_warnings(
     contrast: float | None,
     touches_edge: bool,
     output_scale: float,
+    quad_overshoot: float,
     opts: BoardOptions,
 ) -> list[dict[str, str]]:
     warnings: list[dict[str, str]] = []
@@ -630,6 +657,19 @@ def _collect_warnings(
                 "message": (
                     f"板面轮廓实心度 {solidity:.2f} 偏低；异形板属正常，"
                     "否则请检查分割是否混入了背景。"
+                ),
+            }
+        )
+    if quad_overshoot > opts.quad_overshoot_warn_ratio:
+        # 圆形板、胶囊板和异形板的四边形本来就外接，这里的数字对它们是正常的；
+        # 几何上没法把“板形如此”和“矩形板拍歪”分开（实测轮廓内缩比例两者
+        # 重叠），所以只在措辞上说明，不当成错误。
+        warnings.append(
+            {
+                "code": "board_quad_overshoot",
+                "message": (
+                    f"矫正坐标系比板面大约 {quad_overshoot - 1.0:.1%}，"
+                    "四角可能带进背景（异形板属正常，矩形板请正对板面重新拍摄）。"
                 ),
             }
         )
@@ -754,10 +794,74 @@ def _content_mask(
         opts.background_min_distance,
         float(np.percentile(distance[ring], 50)) * opts.background_distance_factor,
     )
-    board = np.where((contour_mask > 0) | (distance > threshold), 255, 0).astype(
+    background = _background_mask(image, contour_mask, distance, threshold, opts)
+    content = (distance > threshold) & ~background
+    # 分割偶尔会把板边桌面并进轮廓；这些像素与外部桌面连通，由
+    # ``_background_mask`` 识别，即使落在轮廓内也必须压黑。
+    board = np.where(((contour_mask > 0) | content) & ~background, 255, 0).astype(
         np.uint8
     )
-    return _fill_small_gaps(board, quad_mask, outline, opts)
+    return _fill_small_gaps(board, quad_mask, outline, opts, background)
+
+
+def _background_mask(
+    image: np.ndarray,
+    contour_mask: np.ndarray,
+    distance: np.ndarray,
+    threshold: float,
+    opts: BoardOptions,
+) -> np.ndarray:
+    """从画面边缘出发，沿颜色连续的桌面区域生长，标出板外背景。
+
+    四边形对带透视的板必然外接，板边外侧会留一条桌面背景带；板角隔离柱、
+    白色接线端子又和桌面同色，单看颜色或连通性都分不开。这里换用“从画面
+    边缘长进来”的判据：桌面阴影是缓慢渐变，墙拦不住，会一路长进四边形；
+    板面、板上元件和端子都有明确边缘，会被墙隔开，不算背景。
+
+    墙由 Lab 相邻像素差和 Canny 边缘共同构成，并膨胀若干像素保证连续。不按
+    轮廓掩码限制生长范围：分割经常把板边桌面阴影并进轮廓，而阴影与外部桌面
+    颜色连续、应当压黑；板面与阴影之间有真实板边，只会被墙挡住。若生长结果
+    侵入轮廓内过多（板面与桌面同色、板边没有墙），说明放得过宽，退回“轮廓内
+    只允许色近背景的像素生长”的保守判据，避免整块板面被压黑。
+
+    画面边缘取不到种子（板贴边）时返回空掩码，调用方沿用颜色判据。
+    """
+
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    diff_h = np.linalg.norm(lab[:, 1:] - lab[:, :-1], axis=2)
+    diff_v = np.linalg.norm(lab[1:] - lab[:-1], axis=2)
+    wall = np.zeros(image.shape[:2], dtype=bool)
+    wall[:, 1:] |= diff_h > opts.background_wall_distance
+    wall[1:] |= diff_v > opts.background_wall_distance
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    wall |= cv2.Canny(gray, opts.background_edge_low, opts.background_edge_high) > 0
+    size = opts.background_wall_dilate * 2 + 1
+    wall = cv2.dilate(wall.astype(np.uint8), np.ones((size, size), np.uint8)) > 0
+
+    background = _grow_from_edges(~wall)
+    contour_area = int(np.count_nonzero(contour_mask))
+    if contour_area > 0:
+        claimed = int(np.count_nonzero(background & (contour_mask > 0)))
+        if claimed / contour_area > opts.background_guard_ratio:
+            inside = (contour_mask > 0) & (distance >= threshold)
+            background = _grow_from_edges(~wall & ~inside)
+    return background
+
+
+def _grow_from_edges(free: np.ndarray) -> np.ndarray:
+    """从画面四边的自由像素出发，返回与它们连通的所有自由像素。"""
+
+    count, labels = cv2.connectedComponents(free.astype(np.uint8), connectivity=4)
+    edge = np.zeros_like(free)
+    edge[0, :] = edge[-1, :] = True
+    edge[:, 0] = edge[:, -1] = True
+    seeds = np.unique(labels[edge & free])
+    seeds = seeds[seeds != 0]
+    if seeds.size == 0:
+        return np.zeros_like(free)
+    lookup = np.zeros(int(labels.max()) + 1, dtype=bool)
+    lookup[seeds] = True
+    return lookup[labels]
 
 
 def _fill_small_gaps(
@@ -765,6 +869,7 @@ def _fill_small_gaps(
     quad_mask: np.ndarray,
     outline: np.ndarray,
     opts: BoardOptions,
+    background: np.ndarray,
 ) -> np.ndarray:
     """把四边形内的小块背景缺口补进板面。
 
@@ -774,6 +879,8 @@ def _fill_small_gaps(
     面积 ``gap_fill_max_ratio`` 以内视为板上部件补回，更大的留作背景。
 
     圆形板四角是纯背景而不是部件，按轮廓圆度排除，避免被填成方形。
+    缺口里属于 ``background``（从画面边缘生长得到的板外背景）的像素保持
+    压黑，避免把刚压黑的桌面又填回来；板角隔离柱面积很小，整块补回。
     """
 
     perimeter = float(cv2.arcLength(outline.astype(np.float32), True))
@@ -786,16 +893,31 @@ def _fill_small_gaps(
     quad_area = float((quad_mask > 0).sum())
     if quad_area <= 0:
         return board
-    gap = ((quad_mask > 0) & (board == 0)).astype(np.uint8)
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(gap, connectivity=8)
+    gap = (quad_mask > 0) & (board == 0)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        gap.astype(np.uint8), connectivity=8
+    )
     filled = board
     touched = False
     for index in range(1, count):
-        if stats[index, cv2.CC_STAT_AREA] / quad_area <= opts.gap_fill_max_ratio:
-            if not touched:
-                filled = board.copy()
-                touched = True
-            filled[labels == index] = 255
+        left, top, width, height, area = stats[index]
+        area_ratio = float(area) / quad_area
+        if area_ratio > opts.gap_fill_max_ratio:
+            continue
+        region = labels[top : top + height, left : left + width] == index
+        # 压着板角的隔离柱与桌面同色，背景生长会把它们也算成背景；它们只是
+        # 角上一小块，按面积无条件补回。大缺口只补回不是背景的像素，这样
+        # 顶在四边形边上的白色接线端子能救回来，旁边的桌面背景带仍保持压黑。
+        if area_ratio < opts.gap_fill_small_ratio:
+            target = region
+        else:
+            target = region & ~background[top : top + height, left : left + width]
+        if not np.any(target):
+            continue
+        if not touched:
+            filled = board.copy()
+            touched = True
+        filled[top : top + height, left : left + width][target] = 255
     return filled
 
 

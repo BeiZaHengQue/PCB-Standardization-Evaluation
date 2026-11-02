@@ -105,11 +105,12 @@ def test_preserves_irregular_board_silhouette() -> None:
     assert mask_iou(result.mask, truth) > 0.95
 
     height, width = result.image.shape[:2]
+    background = np.asarray(BoardOptions().background_color, dtype=np.uint8)
     # 缺口在右下角，矫正图里应保持背景色而不是被补成矩形。
-    assert float(result.image[height - 4, width - 4].mean()) < 20.0
-    assert float(result.image[4, 4].mean()) > 25.0
-    assert float(result.image[4, width - 5].mean()) > 25.0
-    assert float(result.image[height - 4, 4].mean()) > 25.0
+    assert np.array_equal(result.image[height - 4, width - 4], background)
+    assert not np.array_equal(result.image[4, 4], background)
+    assert not np.array_equal(result.image[4, width - 5], background)
+    assert not np.array_equal(result.image[height - 4, 4], background)
 
 
 def test_preserves_irregular_silhouette_when_rotated() -> None:
@@ -322,7 +323,9 @@ def test_round_board_corners_stay_background() -> None:
 
     assert result.quality.passed is True, result.quality.failure_message
     assert result.image is not None
-    assert float((result.image.sum(axis=2) <= 10).mean()) > 0.15
+    # 四角应保持背景色，而不是被填成板面。
+    background = np.all(result.image >= 250, axis=2)
+    assert float(background.mean()) > 0.15
 
 
 def test_background_band_is_not_merged_into_board() -> None:

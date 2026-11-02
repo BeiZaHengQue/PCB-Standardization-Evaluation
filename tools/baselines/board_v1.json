@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "created_at": "2026-10-30T12:31:01+08:00",
+  "created_at": "2026-11-01T21:19:27+08:00",
   "sessions": {
     "be2a9a67": {
       "passed": true,
@@ -30,7 +30,9 @@
       "contrast": 41.92,
       "segmentation_channel": "value",
       "touches_edge": false,
-      "warnings": [],
+      "warnings": [
+        "board_quad_overshoot"
+      ],
       "canvas": [
         2849,
         1186
@@ -49,7 +51,9 @@
       "contrast": 45.89,
       "segmentation_channel": "value",
       "touches_edge": false,
-      "warnings": [],
+      "warnings": [
+        "board_quad_overshoot"
+      ],
       "canvas": [
         2832,
         1217
@@ -68,7 +72,9 @@
       "contrast": 39.73,
       "segmentation_channel": "value",
       "touches_edge": false,
-      "warnings": [],
+      "warnings": [
+        "board_quad_overshoot"
+      ],
       "canvas": [
         2939,
         1197
@@ -228,7 +234,9 @@
       "contrast": 125.63,
       "segmentation_channel": "saturation",
       "touches_edge": false,
-      "warnings": [],
+      "warnings": [
+        "board_quad_overshoot"
+      ],
       "canvas": [
         1100,
         900
@@ -275,7 +283,9 @@
       "contrast": 125.5,
       "segmentation_channel": "saturation",
       "touches_edge": false,
-      "warnings": [],
+      "warnings": [
+        "board_quad_overshoot"
+      ],
       "canvas": [
         1100,
         900
@@ -302,7 +312,9 @@
       "contrast": 104.26,
       "segmentation_channel": "value",
       "touches_edge": false,
-      "warnings": [],
+      "warnings": [
+        "board_quad_overshoot"
+      ],
       "canvas": [
         900,
         900

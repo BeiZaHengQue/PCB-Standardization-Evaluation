@@ -23,6 +23,7 @@ docs/plans/
 .scratch/
 
 # 内部开发文档
+docs/worklog/
 docs/TODO.md
 docs/DEVELOPMENT_LOG.md
 docs/项目收尾待办_*.md

@@ -7,7 +7,12 @@ const id = encodeURIComponent
  * 图片先进入「未分配池」，再由未分配池分配给套件。
  */
 export const uploadViewApi = {
-  upload(file, intendedRole = null) {
+  /**
+   * 后端要求 intended_role 必填：
+   * standard → 标准池，detection → 待测池。
+   * 默认 detection，避免漏传时被 422 拒绝。
+   */
+  upload(file, intendedRole = 'detection') {
     return request('/inbox/images', {
       method: 'POST',
       formData: toFormData({ file, intended_role: intendedRole }),

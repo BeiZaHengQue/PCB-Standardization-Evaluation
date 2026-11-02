@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { kitDetailViewApi } from '../../api/kitdetailview_api.js'
-import { annotateViewApi } from '../../api/annotateview_api.js'
 import { uploadViewApi } from '../../api/uploadview_api.js'
 import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
@@ -199,46 +198,66 @@ async function pollJob(fetcher, jobId, timeoutMs = 120000) {
   throw new Error('任务超时，请稍后重试')
 }
 
-/** 标准图分配后的固定链路：板面矫正 → 冻结模板 → 自动标注。 */
-async function runStandardPipeline(imageId) {
-  if (!imageId || pipeline.value.active) return
+/**
+ * 标准图分配后，后端已经启动「板面处理 → 冻结模板 → 自动标注」。
+ * 前端只轮询 auto_setup.processing_job_id，不再手动调三个接口。
+ */
+async function runAutoSetup(autoSetup) {
+  if (!autoSetup || pipeline.value.active) return
   resetPipeline()
   pipeline.value.active = true
   try {
+    if (!autoSetup.processing_job_id) {
+      const message = autoSetup.error?.message || '自动处理没有启动，请重新分配标准图'
+      pipeline.value.error = message
+      setStep('processing', 'error', message)
+      return
+    }
+
     setStep('processing', 'running')
-    const created = await kitDetailViewApi.createProcessingJob(kitId.value, { image_id: imageId })
     const processing = await pollJob(
-      (jobId) => kitDetailViewApi.getProcessingJob(jobId),
-      created?.data?.job_id,
+      (jobId) => kitDetailViewApi.getJob(jobId),
+      autoSetup.processing_job_id,
     )
-    const preparationId = processing.result?.preparation_id
-    if (!preparationId) throw new Error('板面处理没有返回 preparation_id')
+    const result = processing.result || {}
     setStep(
       'processing',
       'success',
-      processing.result?.quality?.review_required ? '完成，建议复核板面' : '完成',
+      result.quality?.review_required ? '完成，建议复核板面' : '完成',
     )
 
-    setStep('template', 'running')
-    const frozen = await kitDetailViewApi.freezeTemplate(kitId.value, preparationId)
-    const annotationImageId = frozen?.data?.template?.rectified_image_id || imageId
-    setStep('template', 'success')
+    const auto = result.auto_setup || {}
+    if (auto.template_id) {
+      setStep('template', 'success', auto.template_version ? `v${auto.template_version}` : '完成')
+    } else {
+      setStep('template', 'error', auto.error?.message || '冻结模板失败')
+    }
 
-    setStep('annotation', 'running')
-    try {
-      const auto = await annotateViewApi.autoAnnotate(kitId.value, annotationImageId)
-      const annotationJob = await pollJob(
-        (jobId) => kitDetailViewApi.getJob(jobId),
-        auto?.data?.job_id,
-      )
-      const createdCount = annotationJob.result?.created ?? annotationJob.result?.kept ?? 0
-      setStep('annotation', 'success', `生成 ${createdCount} 个候选框`)
-    } catch (err) {
-      if (err.code === 'model_not_ready' || err.status === 503) {
-        setStep('annotation', 'warning', '模型未就绪，可稍后在标注页重跑自动标注')
-      } else {
-        throw err
+    if (auto.annotation_job_id) {
+      setStep('annotation', 'running')
+      try {
+        const annotationJob = await pollJob(
+          (jobId) => kitDetailViewApi.getJob(jobId),
+          auto.annotation_job_id,
+        )
+        const createdCount =
+          annotationJob.result?.created ?? annotationJob.result?.kept ?? 0
+        setStep('annotation', 'success', `生成 ${createdCount} 个候选框`)
+      } catch (err) {
+        setStep(
+          'annotation',
+          'warning',
+          err.code === 'model_not_ready'
+            ? '模型未就绪，可稍后在标注页重跑自动标注'
+            : err.message || '自动标注失败',
+        )
       }
+    } else if (auto.error) {
+      setStep(
+        'annotation',
+        auto.error.code === 'model_not_ready' ? 'warning' : 'error',
+        auto.error.message,
+      )
     }
     await load()
   } catch (err) {
@@ -255,8 +274,12 @@ async function runStandardPipeline(imageId) {
 
 async function onPoolAssigned(payload) {
   await load()
-  if (payload?.role === 'standard' && payload.images?.[0]?.id) {
-    await runStandardPipeline(payload.images[0].id)
+  if (payload?.role !== 'standard') return
+  if (payload.auto_setup) {
+    await runAutoSetup(payload.auto_setup)
+  } else {
+    pipeline.value.error = '后端没有返回自动处理任务，请重新分配标准图'
+    setStep('processing', 'error', pipeline.value.error)
   }
 }
 
@@ -429,14 +452,6 @@ onBeforeUnmount(() => {
               </span>
             </li>
           </ol>
-          <button
-            v-if="!pipeline.active && kit.standard_image"
-            type="button"
-            class="kit-pipeline__retry"
-            @click="runStandardPipeline(kit.standard_image.id)"
-          >
-            重跑自动处理
-          </button>
         </section>
 
         <section v-if="!locked" class="kit-upload">

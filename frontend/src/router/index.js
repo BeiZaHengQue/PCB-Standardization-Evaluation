@@ -4,6 +4,7 @@ import WorkspaceView from '../views/WorkspaceView.vue'
 import OverviewView from '../views/workspace/OverviewView.vue'
 import KitsView from '../views/workspace/KitsView.vue'
 import KitDetailView from '../views/workspace/KitDetailView.vue'
+import KitSetupView from '../views/workspace/KitSetupView.vue'
 import InboxView from '../views/workspace/InboxView.vue'
 import DetectionView from '../views/workspace/DetectionView.vue'
 import UploadView from '../views/workspace/UploadView.vue'
@@ -36,6 +37,19 @@ const routes = [
         name: 'workspace-kits',
         component: KitsView,
         meta: { title: '套件库' },
+      },
+      {
+        path: 'kits/:kitId/setup',
+        redirect: (to) => ({
+          name: 'workspace-kit-setup',
+          params: { kitId: to.params.kitId, step: 'upload' },
+        }),
+      },
+      {
+        path: 'kits/:kitId/setup/:step',
+        name: 'workspace-kit-setup',
+        component: KitSetupView,
+        meta: { title: '创建套件' },
       },
       {
         path: 'kits/:kitId',

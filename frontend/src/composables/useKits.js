@@ -14,6 +14,8 @@ export function useKits({ pageSize = 12 } = {}) {
   const creating = ref(false)
   const createError = ref(null)
   const createForm = reactive({ name: '', description: '' })
+  const draftKits = ref([])
+  const checkingDrafts = ref(false)
 
   const deleteTarget = ref(null)
   const deleteInfo = ref(null)
@@ -63,6 +65,20 @@ export function useKits({ pageSize = 12 } = {}) {
     createError.value = null
   }
 
+  /** 新建前检查是否已有草稿，避免用户忘记上次没走完的套件。 */
+  async function checkDrafts() {
+    checkingDrafts.value = true
+    try {
+      const payload = await kitsViewApi.list({ status: 'draft', limit: 20, offset: 0 })
+      draftKits.value = payload?.data || []
+    } catch {
+      draftKits.value = []
+    } finally {
+      checkingDrafts.value = false
+    }
+    return draftKits.value
+  }
+
   async function create() {
     if (!createForm.name.trim()) {
       createError.value = '套件名称不能为空'
@@ -71,7 +87,7 @@ export function useKits({ pageSize = 12 } = {}) {
     creating.value = true
     createError.value = null
     try {
-      await kitsViewApi.create({
+      const payload = await kitsViewApi.create({
         name: createForm.name.trim(),
         description: createForm.description,
       })
@@ -79,7 +95,7 @@ export function useKits({ pageSize = 12 } = {}) {
       filters.status = ''
       filters.offset = 0
       await load()
-      return true
+      return payload?.data || true
     } catch (err) {
       createError.value = err
       return false
@@ -154,6 +170,8 @@ export function useKits({ pageSize = 12 } = {}) {
     creating,
     createError,
     createForm,
+    draftKits,
+    checkingDrafts,
     deleteTarget,
     deleteInfo,
     deleteLoading,
@@ -166,6 +184,7 @@ export function useKits({ pageSize = 12 } = {}) {
     applyFilters,
     goPage,
     resetCreate,
+    checkDrafts,
     create,
     prepareDelete,
     confirmDelete,

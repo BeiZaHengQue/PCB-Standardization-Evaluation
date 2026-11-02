@@ -96,6 +96,7 @@ async function assign() {
       role: role.value,
       images: payload?.data?.images || [],
       warnings: payload?.data?.warnings || [],
+      auto_setup: payload?.data?.auto_setup || null,
     })
   } catch (err) {
     actionError.value = err.message || '分配失败'
@@ -136,7 +137,8 @@ onMounted(load)
         <p class="inbox-pool__eyebrow">Inbox</p>
         <h3 class="inbox-pool__title">未分配池</h3>
         <p class="inbox-pool__sub">
-          共 {{ images.length }} 张；标准图与待测图分池存放，套件里删除的图片会退回原池，
+          当前查看：{{ role === 'standard' ? '标准池' : '待测池' }} · 共
+          {{ images.length }} 张；标准图与待测图分池存放，套件里删除的图片会退回原池，
           7 天内可重新分配或物理删除。
         </p>
       </div>

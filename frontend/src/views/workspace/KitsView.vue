@@ -19,6 +19,8 @@ const {
   creating,
   createError,
   createForm,
+  draftKits,
+  checkingDrafts,
   page,
   pageCount,
   isEmpty,
@@ -26,6 +28,7 @@ const {
   applyFilters,
   goPage,
   resetCreate,
+  checkDrafts,
   create,
   deleteTarget,
   deleteInfo,
@@ -38,20 +41,41 @@ const {
 } = useKits()
 
 const showCreate = ref(false)
+const showDraftWarning = ref(false)
 const router = useRouter()
 
 function openKit(kit) {
   router.push({ name: 'workspace-kit-detail', params: { kitId: kit.id } })
 }
 
-function openCreate() {
+async function openCreate() {
   resetCreate()
+  showDraftWarning.value = false
+  await checkDrafts()
+  if (draftKits.value.length) {
+    showDraftWarning.value = true
+    return
+  }
+  showCreate.value = true
+}
+
+function continueCreate() {
+  showDraftWarning.value = false
   showCreate.value = true
 }
 
 async function submitCreate() {
-  const success = await create()
-  if (success) showCreate.value = false
+  const created = await create()
+  if (!created) return
+  showCreate.value = false
+  if (created?.id) {
+    router.push({
+      name: 'workspace-kit-setup',
+      params: { kitId: created.id, step: 'upload' },
+    })
+  } else {
+    router.push({ name: 'workspace-kits' })
+  }
 }
 
 onMounted(load)
@@ -65,7 +89,14 @@ onMounted(load)
         <h2 class="kits-view__title">套件库</h2>
         <p class="kits-view__sub">共 {{ meta.total }} 个套件</p>
       </div>
-      <BaseButton variant="secondary" size="md" @click="openCreate">新建套件</BaseButton>
+      <BaseButton
+        variant="secondary"
+        size="md"
+        :disabled="checkingDrafts"
+        @click="openCreate"
+      >
+        {{ checkingDrafts ? '检查草稿…' : '新建套件' }}
+      </BaseButton>
     </header>
 
     <div class="kits-view__toolbar">
@@ -141,6 +172,23 @@ onMounted(load)
       </button>
     </footer>
 
+    <div v-if="showDraftWarning" class="modal-backdrop" @click.self="showDraftWarning = false">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="draft-warning-title">
+        <h3 id="draft-warning-title" class="modal__title">还有未完成的草稿</h3>
+        <p class="draft-warning__text">检测到 {{ draftKits.length }} 个草稿套件：</p>
+        <ul class="draft-warning__list">
+          <li v-for="draft in draftKits" :key="draft.id">{{ draft.name }}</li>
+        </ul>
+        <p class="draft-warning__text">继续新建会保留这些草稿，之后可以分别进入完成。</p>
+        <div class="modal__actions">
+          <button type="button" class="modal__cancel" @click="showDraftWarning = false">
+            取消
+          </button>
+          <BaseButton size="md" @click="continueCreate">继续新建</BaseButton>
+        </div>
+      </div>
+    </div>
+
     <div v-if="showCreate" class="modal-backdrop" @click.self="showCreate = false">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="create-kit-title">
         <h3 id="create-kit-title" class="modal__title">新建套件</h3>
@@ -196,6 +244,10 @@ onMounted(load)
         </p>
       </div>
     </ConfirmDialog>
+
+    <aside class="kits-hint">
+      创建好的套件请打开左侧栏点击套件检测上传套件完成检测
+    </aside>
   </section>
 </template>
 
@@ -406,6 +458,50 @@ onMounted(load)
 
 .delete-summary__error {
   color: #b42318;
+}
+
+.kits-hint {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 20;
+  width: 280px;
+  padding: 12px 14px;
+  border: 1px solid rgba(22, 121, 95, 0.18);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #5d6561;
+  font-size: 11px;
+  font-weight: 300;
+  line-height: 1.7;
+  box-shadow: 0 18px 50px -30px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.draft-warning__text {
+  color: #5d6561;
+  font-size: 12px;
+  font-weight: 300;
+  line-height: 1.7;
+}
+
+.draft-warning__list {
+  max-height: 120px;
+  overflow-y: auto;
+  margin: 0;
+  padding-left: 18px;
+  color: #333b38;
+  font-size: 12px;
+  font-weight: 300;
+  line-height: 1.8;
+}
+
+@media (max-width: 900px) {
+  .kits-hint {
+    position: static;
+    width: auto;
+  }
 }
 
 .kits-view__pager {

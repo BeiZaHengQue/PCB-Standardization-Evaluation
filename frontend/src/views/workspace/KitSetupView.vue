@@ -248,7 +248,7 @@ onBeforeUnmount(() => {
                 class="setup-gallery__item"
               >
                 <img
-                  :src="fileUrl(image.thumbnail_url)"
+                  :src="fileUrl(image.relative_url)"
                   :alt="image.original_filename"
                   loading="lazy"
                 />

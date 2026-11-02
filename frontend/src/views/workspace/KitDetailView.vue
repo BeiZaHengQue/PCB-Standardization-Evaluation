@@ -22,6 +22,8 @@ const error = ref(null)
 const pendingItems = ref([])
 let pendingSeq = 0
 const fileInput = ref(null)
+// 上传目标池：与「上传图片」页一致，标准池建套件用、待测池检测用。
+const uploadRole = ref('detection')
 const uploading = ref(false)
 const uploadError = ref(null)
 const uploadNotice = ref('')
@@ -123,7 +125,7 @@ async function uploadPending() {
       item.status = 'uploading'
       item.error = null
       try {
-        await uploadViewApi.upload(item.file)
+        await uploadViewApi.upload(item.file, uploadRole.value)
         item.status = 'success'
         success += 1
       } catch (err) {
@@ -445,6 +447,28 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <div class="kit-upload__role">
+            <span class="kit-upload__role-label">上传到</span>
+            <label class="kit-upload__role-option">
+              <input
+                v-model="uploadRole"
+                type="radio"
+                value="standard"
+                :disabled="locked || uploading"
+              />
+              标准图池（建套件用）
+            </label>
+            <label class="kit-upload__role-option">
+              <input
+                v-model="uploadRole"
+                type="radio"
+                value="detection"
+                :disabled="locked || uploading"
+              />
+              待测图池（检测用）
+            </label>
+          </div>
+
           <div class="kit-upload__row">
             <label class="kit-upload__filebox">
               <input
@@ -469,7 +493,7 @@ onBeforeUnmount(() => {
           </div>
 
           <p class="kit-upload__hint">
-            上传后图片会出现在上方未分配池，勾选并选择「标准图 / 待测图」后再分配。
+            上传后图片会进入所选未分配池，在上方切到对应池勾选后再分配。
           </p>
 
           <div v-if="pendingItems.length" class="pending-grid">
@@ -853,6 +877,25 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(0, 0, 0, 0.07);
   border-radius: 16px;
   background: rgba(255, 255, 255, 0.66);
+}
+
+.kit-upload__role {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  font-size: 14px;
+}
+
+.kit-upload__role-label {
+  color: #556;
+}
+
+.kit-upload__role-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
 }
 
 .kit-upload__head {

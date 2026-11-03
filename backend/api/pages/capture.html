@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<title>PCB 拍照上传</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f1f5f9;
+    --card: #ffffff;
+    --text: #0f172a;
+    --muted: #64748b;
+    --line: #e2e8f0;
+    --primary: #2563eb;
+    --primary-press: #1d4ed8;
+    --danger: #dc2626;
+    --ok: #16a34a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b1120;
+      --card: #111c33;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --line: #1e293b;
+      --primary: #3b82f6;
+      --primary-press: #2563eb;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI",
+      "PingFang SC", "Microsoft YaHei", sans-serif;
+    padding: env(safe-area-inset-top) 16px calc(24px + env(safe-area-inset-bottom));
+  }
+  header { padding: 20px 0 8px; }
+  h1 { margin: 0; font-size: 20px; }
+  .sub { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 16px;
+    margin-top: 14px;
+  }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .label { color: var(--muted); font-size: 13px; }
+  .value { font-weight: 600; }
+  .hint { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+  .actions.single { grid-template-columns: 1fr; }
+  button, .pick {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-height: 48px; padding: 0 16px; border-radius: 12px;
+    border: 1px solid var(--line); background: var(--card); color: var(--text);
+    font-size: 16px; text-align: center; cursor: pointer; user-select: none;
+  }
+  .pick:active { background: var(--line); }
+  button.primary { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+  button.primary:active { background: var(--primary-press); }
+  button:disabled, .pick.disabled { opacity: .45; pointer-events: none; }
+  input[type=file] { display: none; }
+  .status {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+    background: rgba(37, 99, 235, .12); color: var(--primary);
+  }
+  .status.closed { background: rgba(220, 38, 38, .12); color: var(--danger); }
+  .queue { margin-top: 14px; display: grid; gap: 10px; }
+  .item {
+    display: grid; grid-template-columns: 64px 1fr auto; gap: 12px;
+    align-items: center; padding: 10px; border: 1px solid var(--line); border-radius: 12px;
+  }
+  .thumb {
+    width: 64px; height: 64px; border-radius: 8px; object-fit: cover;
+    background: var(--line); display: block;
+  }
+  .thumb-fallback {
+    width: 64px; height: 64px; border-radius: 8px; background: var(--line);
+    display: flex; align-items: center; justify-content: center;
+    color: var(--muted); font-size: 11px; text-align: center; padding: 4px;
+  }
+  .name { font-size: 14px; word-break: break-all; }
+  .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .remove {
+    min-height: 36px; padding: 0 12px; font-size: 14px;
+    color: var(--danger); border-color: transparent; background: transparent;
+  }
+  .progress { height: 4px; background: var(--line); border-radius: 999px; overflow: hidden; margin-top: 8px; }
+  .progress > i { display: block; height: 100%; width: 0; background: var(--primary); transition: width .15s; }
+  .toast {
+    position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom));
+    transform: translateX(-50%); max-width: calc(100vw - 48px);
+    padding: 10px 16px; border-radius: 10px; background: #0f172a; color: #fff;
+    font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  .toast.show { opacity: .95; }
+  .toast.error { background: var(--danger); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>PCB 拍照上传</h1>
+  <p class="sub" id="subtitle">正在读取二维码…</p>
+</header>
+
+<main>
+  <section class="card" id="summary" hidden>
+    <div class="row">
+      <div>
+        <div class="label">套件</div>
+        <div class="value" id="kit-name">—</div>
+      </div>
+      <span class="status" id="status-pill">—</span>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <div>
+        <div class="label">用途</div>
+        <div class="value" id="role-name">—</div>
+      </div>
+      <div style="text-align:right">
+        <div class="label">已上传</div>
+        <div class="value" id="count-text">0 / 0</div>
+      </div>
+    </div>
+    <p class="hint" id="expires-text"></p>
+  </section>
+
+  <section class="card hidden" id="standard-panel">
+    <div class="label">标准图（拍一张清晰的整板照片）</div>
+    <p class="hint">上传后会替换当前标准图，电脑端点「开始处理」后才跑板面处理与自动标注。</p>
+    <div class="actions">
+      <label class="pick" id="standard-camera">拍照</label>
+      <label class="pick" id="standard-album">从相册选</label>
+      <input type="file" id="standard-camera-input" accept="image/*" capture="environment">
+      <input type="file" id="standard-album-input" accept="image/*">
+    </div>
+    <div class="queue" id="standard-queue"></div>
+    <div class="actions single hidden" id="standard-submit-wrap">
+      <button class="primary" id="standard-submit">确认上传</button>
+    </div>
+  </section>
+
+  <section class="card hidden" id="detection-panel">
+    <div class="label">待测图（可连续拍或从相册批量选）</div>
+    <p class="hint">先预览确认，再逐张上传；本批最多 10 张。</p>
+    <div class="actions">
+      <label class="pick" id="detection-camera">拍照</label>
+      <label class="pick" id="detection-album">从相册选</label>
+      <input type="file" id="detection-camera-input" accept="image/*" capture="environment">
+      <input type="file" id="detection-album-input" accept="image/*" multiple>
+    </div>
+    <div class="queue" id="detection-queue"></div>
+    <div class="actions single hidden" id="detection-submit-wrap">
+      <button class="primary" id="detection-submit">上传全部</button>
+    </div>
+  </section>
+
+  <section class="card" id="closed-panel" hidden>
+    <p class="hint" id="closed-text" style="margin:0"></p>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  var token = location.pathname.split("/").filter(Boolean).pop();
+  var api = "/api/v1/capture/" + encodeURIComponent(token);
+  var session = null;
+  var standardFile = null;
+  var detectionQueue = [];
+  var busy = false;
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  function toast(message, isError) {
+    var el = $("toast");
+    el.textContent = message;
+    el.className = "toast show" + (isError ? " error" : "");
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(function () { el.className = "toast"; }, 2600);
+  }
+
+  function statusText(status) {
+    return {
+      active: "等待上传",
+      consumed: "已上传完成",
+      revoked: "二维码已作废",
+      expired: "二维码已过期"
+    }[status] || status;
+  }
+
+  function roleText(role) {
+    return role === "standard" ? "标准图" : "待测图";
+  }
+
+  function render() {
+    if (!session) return;
+    var active = session.status === "active";
+    $("kit-name").textContent = session.kit_name || "（套件已删除）";
+    $("role-name").textContent = roleText(session.role);
+    $("count-text").textContent = session.upload_count + " / " + session.limit;
+    $("subtitle").textContent = active
+      ? "拍照或选图，确认后上传"
+      : statusText(session.status);
+
+    var pill = $("status-pill");
+    pill.textContent = statusText(session.status);
+    pill.className = "status" + (active ? "" : " closed");
+
+    var expires = new Date(session.expires_at);
+    $("expires-text").textContent = isNaN(expires)
+      ? ""
+      : "二维码有效至 " + expires.toLocaleTimeString("zh-CN",
+          { hour: "2-digit", minute: "2-digit" });
+
+    var standard = session.role === "standard";
+    $("standard-panel").classList.toggle("hidden", !standard);
+    $("detection-panel").classList.toggle("hidden", standard);
+    $("closed-panel").classList.toggle("hidden", active);
+    if (!active) {
+      $("closed-text").textContent = session.status === "consumed"
+        ? "本次上传已完成，可以在电脑端继续操作。"
+        : "二维码已失效，请在电脑端重新生成。";
+    }
+    if (!standard) {
+      $("detection-camera").classList.toggle("disabled", !active);
+      $("detection-album").classList.toggle("disabled", !active);
+    }
+  }
+
+  function fetchSession() {
+    return fetch(api, { cache: "no-store" })
+      .then(function (res) {
+        if (!res.ok) throw new Error("二维码无效或已失效");
+        return res.json();
+      })
+      .then(function (body) {
+        session = body.data;
+        render();
+      })
+      .catch(function (err) {
+        $("subtitle").textContent = "无法打开";
+        $("closed-panel").classList.remove("hidden");
+        $("closed-text").textContent = err.message;
+      });
+  }
+
+  function thumbFor(file) {
+    var wrap = document.createElement("div");
+    if (!file) return wrap;
+    var img = document.createElement("img");
+    img.className = "thumb";
+    img.alt = "";
+    var url = URL.createObjectURL(file);
+    img.onload = function () { URL.revokeObjectURL(url); };
+    img.onerror = function () {
+      URL.revokeObjectURL(url);
+      var fb = document.createElement("div");
+      fb.className = "thumb-fallback";
+      fb.textContent = "无法预览";
+      wrap.replaceChild(fb, img);
+    };
+    img.src = url;
+    wrap.appendChild(img);
+    return wrap;
+  }
+
+  function itemNode(file, opts) {
+    var item = document.createElement("div");
+    item.className = "item";
+    item.appendChild(thumbFor(file));
+
+    var info = document.createElement("div");
+    var name = document.createElement("div");
+    name.className = "name";
+    name.textContent = file.name || "照片";
+    var meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = file.size
+      ? (file.size / 1024 / 1024).toFixed(1) + " MB"
+      : "";
+    var progress = document.createElement("div");
+    progress.className = "progress hidden";
+    progress.innerHTML = "<i></i>";
+    info.appendChild(name);
+    info.appendChild(meta);
+    info.appendChild(progress);
+    item.appendChild(info);
+
+    if (opts && opts.onRemove) {
+      var remove = document.createElement("button");
+      remove.className = "remove";
+      remove.textContent = "移除";
+      remove.addEventListener("click", opts.onRemove);
+      item.appendChild(remove);
+    }
+    item.progress = progress;
+    return item;
+  }
+
+  function uploadFile(file, onProgress) {
+    return new Promise(function (resolve, reject) {
+      var form = new FormData();
+      form.append("file", file, file.name || "capture.jpg");
+      var xhr = new XMLHttpRequest();
+      xhr.open("POST", api + "/images");
+      xhr.upload.onprogress = function (event) {
+        if (event.lengthComputable && onProgress) {
+          onProgress(event.loaded / event.total);
+        }
+      };
+      xhr.onload = function () {
+        var body = null;
+        try { body = JSON.parse(xhr.responseText); } catch (e) { /* 非 JSON */ }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(body.data);
+        } else {
+          reject(new Error(
+            (body && body.error && body.error.message) || "上传失败"
+          ));
+        }
+      };
+      xhr.onerror = function () { reject(new Error("网络中断，请重试")); };
+      xhr.send(form);
+    });
+  }
+
+  // ---------- 标准图 ----------
+
+  function pickStandard(file) {
+    if (!file || busy) return;
+    standardFile = file;
+    var queue = $("standard-queue");
+    queue.innerHTML = "";
+    queue.appendChild(itemNode(file, {
+      onRemove: function () {
+        standardFile = null;
+        queue.innerHTML = "";
+        $("standard-submit-wrap").classList.add("hidden");
+      }
+    }));
+    $("standard-submit-wrap").classList.remove("hidden");
+  }
+
+  $("standard-camera-input").addEventListener("change", function (event) {
+    pickStandard(event.target.files[0]);
+    event.target.value = "";
+  });
+  $("standard-album-input").addEventListener("change", function (event) {
+    pickStandard(event.target.files[0]);
+    event.target.value = "";
+  });
+
+  $("standard-submit").addEventListener("click", function () {
+    if (!standardFile || busy) return;
+    busy = true;
+    var button = $("standard-submit");
+    button.disabled = true;
+    button.textContent = "上传中…";
+    uploadFile(standardFile, null)
+      .then(function (data) {
+        session = data.session;
+        standardFile = null;
+        render();
+        $("standard-queue").innerHTML = "";
+        $("standard-submit-wrap").classList.add("hidden");
+        toast("标准图已上传，请到电脑端点击「开始处理」");
+      })
+      .catch(function (err) { toast(err.message, true); })
+      .finally(function () {
+        busy = false;
+        button.disabled = false;
+        button.textContent = "确认上传";
+      });
+  });
+
+  // ---------- 待测图 ----------
+
+  function addDetection(files) {
+    if (!files || busy) return;
+    var remaining = session.limit - session.upload_count - detectionQueue.length;
+    var accepted = Array.prototype.slice.call(files, 0, Math.max(remaining, 0));
+    if (accepted.length < files.length) {
+      toast("本批最多 " + session.limit + " 张，超出的已忽略", true);
+    }
+    accepted.forEach(function (file) { detectionQueue.push(file); });
+    renderDetectionQueue();
+  }
+
+  function renderDetectionQueue() {
+    var queue = $("detection-queue");
+    queue.innerHTML = "";
+    detectionQueue.forEach(function (file, index) {
+      queue.appendChild(itemNode(file, {
+        onRemove: function () {
+          detectionQueue.splice(index, 1);
+          renderDetectionQueue();
+        }
+      }));
+    });
+    $("detection-submit-wrap").classList.toggle(
+      "hidden", detectionQueue.length === 0 || busy
+    );
+    var submit = $("detection-submit");
+    submit.textContent = "上传全部（" + detectionQueue.length + " 张）";
+  }
+
+  $("detection-camera-input").addEventListener("change", function (event) {
+    addDetection(event.target.files);
+    event.target.value = "";
+  });
+  $("detection-album-input").addEventListener("change", function (event) {
+    addDetection(event.target.files);
+    event.target.value = "";
+  });
+
+  $("detection-submit").addEventListener("click", function () {
+    if (!detectionQueue.length || busy) return;
+    busy = true;
+    var button = $("detection-submit");
+    button.disabled = true;
+    var pending = detectionQueue.slice();
+
+    function next() {
+      var file = pending.shift();
+      if (!file) {
+        busy = false;
+        button.disabled = false;
+        renderDetectionQueue();
+        toast("本批全部上传完成");
+        return;
+      }
+      var node = $("detection-queue").children[detectionQueue.indexOf(file)];
+      if (node && node.progress) node.progress.classList.remove("hidden");
+      button.textContent = "上传中…（剩 " + pending.length + " 张）";
+      uploadFile(file, function (ratio) {
+        if (node && node.progress) {
+          node.progress.firstChild.style.width = Math.round(ratio * 100) + "%";
+        }
+      })
+        .then(function (data) {
+          session = data.session;
+          var index = detectionQueue.indexOf(file);
+          var current = index >= 0 ? $("detection-queue").children[index] : null;
+          if (current) current.remove();
+          detectionQueue.splice(index, 1);
+          render();
+          next();
+        })
+        .catch(function (err) {
+          busy = false;
+          button.disabled = false;
+          renderDetectionQueue();
+          toast(err.message, true);
+        });
+    }
+    next();
+  });
+
+  fetchSession();
+})();
+</script>
+</body>
+</html>

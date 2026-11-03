@@ -133,6 +133,12 @@ class Settings:
         return self.data_dir / "file_registry.json"
 
     @property
+    def capture_sessions_path(self) -> Path:
+        """扫码直传会话：token 绑定 kit_id + role，过期即失效。"""
+
+        return self.data_dir / "capture_sessions.json"
+
+    @property
     def inbox_dir(self) -> Path:
         """未分配池根目录：手机拍摄上传、尚未归属任何套件的原图。"""
 

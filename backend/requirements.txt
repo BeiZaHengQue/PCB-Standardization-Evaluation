@@ -6,6 +6,8 @@ python-multipart==0.0.32
 Pillow==12.3.0
 # 手机原图常为 HEIC；OpenCV 解码不了，上传时统一转 JPEG。
 pillow-heif==1.8.1
+# 扫码直传：后端离线生成二维码 PNG，不依赖外部服务。
+qrcode==8.2
 
 # 测试依赖
 pytest==9.1.1

@@ -7,6 +7,7 @@ from backend.services.annotation_service import AnnotationService
 from backend.services.artifact_service import ArtifactService
 from backend.services.camera_service import CameraService
 from backend.services.capabilities_service import CapabilitiesService
+from backend.services.capture_service import CaptureService
 from backend.services.detection_record_service import DetectionRecordService
 from backend.services.detection_service import DetectionService
 from backend.services.evaluation_service import EvaluationService
@@ -21,6 +22,7 @@ from backend.services.report_service import ReportService
 from backend.services.stitching_service import StitchingService
 from backend.services.template_service import TemplateService
 from backend.storage.camera_store import CameraStore
+from backend.storage.capture_store import CaptureStore
 from backend.storage.file_registry import FileRegistry
 from backend.storage.inbox_store import InboxStore
 from backend.storage.job_store import JobStore
@@ -58,6 +60,7 @@ class Container:
     job_store: JobStore
     trash_store: TrashStore
     job_service: JobService
+    capture_service: CaptureService
 
     @classmethod
     def create(
@@ -180,6 +183,13 @@ class Container:
             registry,
             inbox_service,
         )
+        capture_service = CaptureService(
+            settings,
+            CaptureStore(settings),
+            kit_service,
+            image_service,
+            job_service,
+        )
         return cls(
             settings=settings,
             registry=registry,
@@ -205,4 +215,5 @@ class Container:
             job_store=job_store,
             trash_store=trash_store,
             job_service=job_service,
+            capture_service=capture_service,
         )

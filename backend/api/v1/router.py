@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from backend.api.v1 import (
     annotations,
     camera,
+    capture,
     detection,
     files,
     health,
@@ -31,3 +32,6 @@ api_router.include_router(stitching.router)
 api_router.include_router(processing.router)
 api_router.include_router(detection.router)
 api_router.include_router(files.router)
+api_router.include_router(capture.kit_router)
+api_router.include_router(capture.router)
+api_router.include_router(capture.session_router)

@@ -35,7 +35,7 @@
 - 模型结果图：自动标注成功后保存模型原始输出的整图快照，供标注查看页对照，
   重跑覆盖、删图连带清理
 - 标注 CRUD 与按图片/状态/来源过滤
-- pytest 自动化测试（292 个用例，2026-10-30 全量通过）
+- pytest 自动化测试（320 个用例，2026-11-03 全量通过）
 
 **未实现**：BOM 解析、元件类型识别、`archived` 入口。
 面向前端的完整接口说明见
@@ -171,6 +171,11 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | GET | `/api/v1/inbox/images/{file_id}/thumbnail` |
 | DELETE | `/api/v1/inbox/images/{file_id}` |
 | POST | `/api/v1/kits/{kit_id}/inbox-images` |
+| POST | `/api/v1/kits/{kit_id}/capture-sessions` |
+| DELETE | `/api/v1/capture-sessions/{token}` |
+| GET | `/api/v1/capture/{token}` |
+| POST | `/api/v1/capture/{token}/images` |
+| GET | `/api/v1/capture/{token}/qr.png` |
 | GET | `/api/v1/camera/devices` |
 | POST | `/api/v1/camera/sessions` |
 | GET | `/api/v1/camera/sessions/{session_id}` |
@@ -226,6 +231,30 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 - `POST /api/v1/kits/{kit_id}/inbox-images` 把选中的图移入套件；`role=standard`
   必须恰好 1 张，会切换标准图并清空模板，需要重新走板面处理 → 冻结 → 自动标注。
   任一张失败整体回滚。
+
+### 扫码直传（验证中，2026-11-02 需求）
+
+替代「上传池 → 电脑端分配」的手机入口：电脑端按用途生成二维码，手机扫码拍照/
+选图，本地预览确认后直接传进目标套件。**当前是最小验证版，尚未真机验证**；
+未分配池存量流程保持不变。
+
+- `POST /api/v1/kits/{kit_id}/capture-sessions`（JSON `{"role": "standard"|"detection"}`）
+  创建会话，返回 `token`、手机地址 `url`、二维码图片地址 `qr_png_url`。
+  同一套件同一用途的旧有效码自动作废。
+- `GET /c/{token}` 是后端托管的零依赖手机页：拍照、相册多选、本地预览队列、
+  逐张上传进度；页面不依赖 CDN 或前端构建产物。
+- `POST /api/v1/capture/{token}/images`（multipart `file`）上传一张图并直接落进套件：
+  标准图上传成功即消费会话（`status=consumed`）并替换旧标准图；待测图每会话最多
+  10 张。标准图**不会**自动跑板面处理，电脑端点「开始处理」才触发。
+- 二维码内容在创建时固定为局域网地址（本机地址自动换成默认路由网卡 IP），有效期
+  1 小时；过期返回 `410 capture_session_expired`，已用/作废返回
+  `409 capture_session_closed`，未知码返回 `404 capture_session_not_found`。
+- `GET /api/v1/capture/{token}/qr.png` 用 `qrcode` 库离线生成；`DELETE
+  /api/v1/capture-sessions/{token}` 手动作废。
+- 会话存在 `data/capture_sessions.json`，启动与创建新码时清理过期超过 1 天的记录。
+- 真机验证脚本：`python tools/capture_qr.py --role standard`（不带 `--kit-id`
+  会列出套件）。待验证项：微信内置浏览器拍照/相册、iOS HEIC、局域网 HTTP 文件选择、
+  电脑防火墙放行 8765。
 
 ### 环境与依赖自检
 

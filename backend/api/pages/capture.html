@@ -149,7 +149,7 @@
 
   <section class="card hidden" id="detection-panel">
     <div class="label">待测图（可连续拍或从相册批量选）</div>
-    <p class="hint">先预览确认，再逐张上传；本批最多 10 张。</p>
+    <p class="hint" id="detection-hint">先预览确认，再逐张上传。</p>
     <div class="actions">
       <label class="pick" id="detection-camera" for="detection-camera-input">拍照</label>
       <label class="pick" id="detection-album" for="detection-album-input">从相册选</label>
@@ -233,8 +233,13 @@
         : "二维码已失效，请在电脑端重新生成。";
     }
     if (!standard) {
-      $("detection-camera").classList.toggle("disabled", !active);
-      $("detection-album").classList.toggle("disabled", !active);
+      var full = session.upload_count >= session.limit;
+      $("detection-camera").classList.toggle("disabled", !active || full);
+      $("detection-album").classList.toggle("disabled", !active || full);
+      $("detection-hint").textContent = full
+        ? "本批 " + session.limit + " 张已传满，请在电脑端重新生成二维码后再传。"
+        : "先预览确认，再逐张上传；本批还剩 "
+          + (session.limit - session.upload_count) + " 张额度。";
     }
   }
 
@@ -389,9 +394,18 @@
   function addDetection(files) {
     if (!files || busy) return;
     var remaining = session.limit - session.upload_count - detectionQueue.length;
-    var accepted = Array.prototype.slice.call(files, 0, Math.max(remaining, 0));
+    if (remaining <= 0) {
+      toast("本批 " + session.limit + " 张已传满，请在电脑端重新生成二维码", true);
+      return;
+    }
+    var accepted = Array.prototype.slice.call(files, 0, remaining);
     if (accepted.length < files.length) {
-      toast("本批最多 " + session.limit + " 张，超出的已忽略", true);
+      // 微信/iOS 多选也可能只返回部分文件，所以把"选了几张、进来几张"都说清楚。
+      toast(
+        "本次选 " + files.length + " 张，本批还剩 " + remaining +
+        " 张额度，已加入 " + accepted.length + " 张",
+        true
+      );
     }
     accepted.forEach(function (file) { detectionQueue.push(file); });
     renderDetectionQueue();
@@ -437,7 +451,12 @@
         busy = false;
         button.disabled = false;
         renderDetectionQueue();
-        toast("本批全部上传完成");
+        render();
+        toast(
+          session.upload_count >= session.limit
+            ? "本批 " + session.limit + " 张已传满，请在电脑端重新生成二维码"
+            : "本批全部上传完成"
+        );
         return;
       }
       var node = $("detection-queue").children[detectionQueue.indexOf(file)];

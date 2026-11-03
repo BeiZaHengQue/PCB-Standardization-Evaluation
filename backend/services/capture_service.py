@@ -193,7 +193,8 @@ class CaptureService:
                 raise AppError(
                     409,
                     CAPTURE_LIMIT_EXCEEDED,
-                    f"本批最多上传 {DETECTION_BATCH_LIMIT} 张待测图",
+                    f"本批 {DETECTION_BATCH_LIMIT} 张已传满，"
+                    "请在电脑端重新生成二维码",
                     details={"limit": DETECTION_BATCH_LIMIT},
                 )
             result = self.image_service.upload_detection_image(

@@ -249,7 +249,10 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 - `POST /api/v1/capture/{token}/images`（multipart `file`）上传一张图并直接落进套件：
   标准图上传成功即消费会话（`status=consumed`）并替换旧标准图；待测图在 1 小时
   有效期内**不限张数**（会话视图里 `limit` 为 `null`），传满一批不用重新扫码。
-  标准图**不会**自动跑板面处理，电脑端点「开始处理」才触发。
+  标准图**不会**自动跑板面处理，电脑端出现「开始处理」按钮，用户点了才触发。
+  该按钮不依赖新接口：前端按现有分步接口串行调用 processing-jobs →
+  standard-template → annotations/auto，每步状态可直接做进度动画。
+  详见 [`docs/扫码直传方案.md`](docs/扫码直传方案.md) 1.1。
 - 二维码内容在创建时固定为局域网地址：请求 Host 只有确实挂在本机网卡上才采信，
   否则回退到默认路由网卡 IP（换网络后浏览器仍带旧网段地址时，不会生成手机打不开
   的死码）。选地址时用 psutil 排除 VMware/Hyper-V/VirtualBox/Clash TUN/蓝牙等

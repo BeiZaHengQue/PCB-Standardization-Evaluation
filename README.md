@@ -35,7 +35,7 @@
 - 模型结果图：自动标注成功后保存模型原始输出的整图快照，供标注查看页对照，
   重跑覆盖、删图连带清理
 - 标注 CRUD 与按图片/状态/来源过滤
-- pytest 自动化测试（320 个用例，2026-11-03 全量通过）
+- pytest 自动化测试（327 个用例，2026-11-03 全量通过）
 
 **未实现**：BOM 解析、元件类型识别、`archived` 入口。
 面向前端的完整接口说明见
@@ -217,8 +217,9 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 ### 手机上传与未分配池
 
 - `POST /api/v1/inbox/images`（multipart，可选 `intended_role=standard|detection`）
-  接收 JPEG/PNG/HEIC 原图，原样保存不缩放；HEIC 转 JPEG（质量 95，分辨率不变）。
-  服务端按 EXIF 方向校正宽高。
+  接收手机常见图片：JPG/PNG 原样保存不缩放；HEIC/HEIF、MPO（Android/iPhone 多图
+  JPEG）、WebP、AVIF、GIF、BMP、TIFF 转 JPEG（质量 95，分辨率不变）。服务端按 EXIF
+  方向校正宽高；带透明通道的图合成到白底。
 - 上传按落盘内容的 sha256 去重：同一份内容重复上传返回 `duplicate=true` 并复用既有
   记录，不重复落盘。只在未分配池内比对，已分配进套件的图不受影响。
 - 未分配图记录在 `data/inbox/index.json`，与套件无关；`file_registry.json` 里 `kit_id=None`。

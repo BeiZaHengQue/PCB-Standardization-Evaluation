@@ -121,13 +121,15 @@ def test_upload_rejects_corrupt_and_empty_files(client: TestClient) -> None:
 def test_upload_rejects_unsupported_image_format(client: TestClient) -> None:
     kit = create_kit(client)
 
+    # PPM 能被 PIL 识别但不在兼容白名单里；GIF/WebP 等手机常见格式已支持转码。
     response = client.post(
         f"/api/v1/kits/{kit['id']}/standard-image",
-        files={"file": ("pcb.gif", make_image(image_format="GIF"), "image/gif")},
+        files={"file": ("pcb.ppm", make_image(image_format="PPM"), "image/x-portable-pixmap")},
     )
 
     assert response.status_code == 415
     assert response.json()["error"]["code"] == "file_type_not_supported"
+    assert response.json()["error"]["details"]["detected_format"] == "PPM"
 
 
 def test_upload_rejects_too_many_bytes(client: TestClient) -> None:

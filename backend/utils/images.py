@@ -28,10 +28,19 @@ _SUPPORTED_FORMATS: dict[str, tuple[str, str]] = {
     "PNG": (".png", "image/png"),
 }
 
-# 手机原图常见 HEIC：OpenCV 解码不了，统一转 JPEG 存储，分辨率不变。
+# 手机相册与聊天软件常见的非 JPEG/PNG 格式：统一转 JPEG 存储，分辨率不变，
+# 下游 OpenCV 只认标准 JPEG。MPO 是 Android 相机的多图 JPEG，PIL 把 format
+# 报成 MPO 而不是 JPEG，不在这里会被误判成不支持；GIF 取第一帧。
 _TRANSCODE_FORMATS: dict[str, tuple[str, str]] = {
     "HEIF": (".jpg", "image/jpeg"),
     "HEIC": (".jpg", "image/jpeg"),
+    "MPO": (".jpg", "image/jpeg"),
+    "WEBP": (".jpg", "image/jpeg"),
+    "AVIF": (".jpg", "image/jpeg"),
+    "GIF": (".jpg", "image/jpeg"),
+    "BMP": (".jpg", "image/jpeg"),
+    "TIFF": (".jpg", "image/jpeg"),
+    "JPEG2000": (".jpg", "image/jpeg"),
 }
 
 # EXIF Orientation 5~8 表示旋转 90/270 度，宽高需要对调。
@@ -101,10 +110,11 @@ def inspect_image(data: bytes, max_pixels: int = 0) -> DecodedImage:
             extension, content_type = _TRANSCODE_FORMATS[image_format]
             transcode = True
         else:
+            detected = image_format or "未知"
             raise AppError(
                 415,
                 FILE_TYPE_NOT_SUPPORTED,
-                "仅支持 JPEG、PNG 或 HEIC 图片",
+                f"不支持的图片格式（{detected}），请换一张 JPG/PNG 图片",
                 details={"detected_format": image_format or None},
             )
 
@@ -129,16 +139,25 @@ def inspect_image(data: bytes, max_pixels: int = 0) -> DecodedImage:
 
 
 def to_jpeg_bytes(data: bytes, quality: int = JPEG_TRANSCODE_QUALITY) -> bytes:
-    """把 HEIC 等 OpenCV 无法解码的格式转成 JPEG，不缩放。
+    """把手机常见的非 JPEG/PNG 格式转成 JPEG，不缩放。
 
-    方向在转码时烘焙进像素并丢弃 EXIF，避免下游再判一次。
+    方向在转码时烘焙进像素并丢弃 EXIF，避免下游再判一次。带透明通道的
+    WebP/GIF 合成到白底——PCB 照片不会透明，但截图类图片不合成会发黑。
     """
 
     try:
         with Image.open(io.BytesIO(data)) as image:
             image.load()
             oriented = ImageOps.exif_transpose(image)
-            rgb = oriented if oriented.mode == "RGB" else oriented.convert("RGB")
+            if oriented.mode in ("RGBA", "LA") or (
+                oriented.mode == "P" and "transparency" in oriented.info
+            ):
+                rgba = oriented.convert("RGBA")
+                canvas = Image.new("RGB", rgba.size, (255, 255, 255))
+                canvas.paste(rgba, mask=rgba.getchannel("A"))
+                rgb = canvas
+            else:
+                rgb = oriented if oriented.mode == "RGB" else oriented.convert("RGB")
             buffer = io.BytesIO()
             # subsampling=0 保留色度细节，PCB 丝印与焊点边缘对色度更敏感。
             rgb.save(buffer, format="JPEG", quality=quality, subsampling=0)

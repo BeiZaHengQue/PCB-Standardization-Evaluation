@@ -5,6 +5,7 @@ import itertools
 import json
 from datetime import datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -213,6 +214,61 @@ def test_heic_is_transcoded_to_jpeg(client: TestClient) -> None:
     downloaded = client.get(image["relative_url"])
     assert downloaded.headers["content-type"] == "image/jpeg"
     assert downloaded.content[:2] == b"\xff\xd8"
+
+
+def album_image(image_format: str, size: tuple[int, int] = (80, 60)) -> bytes:
+    """生成手机相册/聊天软件里常见的格式；MPO 要按多图 JPEG 写。"""
+
+    buffer = io.BytesIO()
+    image = Image.new("RGB", size, (10, 120, 200))
+    if image_format == "MPO":
+        image.save(
+            buffer, format="MPO", save_all=True, append_images=[image]
+        )
+    else:
+        image.save(buffer, format=image_format)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    "image_format", ["MPO", "WEBP", "AVIF", "GIF", "BMP", "TIFF"]
+)
+def test_phone_album_formats_are_transcoded_to_jpeg(
+    client: TestClient, image_format: str
+) -> None:
+    image = upload_ok(
+        client,
+        data=album_image(image_format),
+        filename=f"album.{image_format.lower()}",
+        content_type=f"image/{image_format.lower()}",
+    )
+
+    assert image["source_format"] == image_format
+    assert image["content_type"] == "image/jpeg"
+    assert (image["width"], image["height"]) == (80, 60)
+
+    downloaded = client.get(image["relative_url"])
+    assert downloaded.headers["content-type"] == "image/jpeg"
+    assert downloaded.content[:2] == b"\xff\xd8"
+
+
+def test_transparent_webp_is_composited_on_white(client: TestClient) -> None:
+    buffer = io.BytesIO()
+    Image.new("RGBA", (40, 30), (200, 30, 30, 0)).save(
+        buffer, format="WEBP"
+    )
+    image = upload_ok(
+        client,
+        data=buffer.getvalue(),
+        filename="transparent.webp",
+        content_type="image/webp",
+    )
+
+    downloaded = client.get(image["relative_url"])
+    with Image.open(io.BytesIO(downloaded.content)) as composited:
+        red, green, blue = composited.convert("RGB").getpixel((20, 15))
+    # 全透明区域应合成到白底，而不是转码成黑色。
+    assert min(red, green, blue) >= 250
 
 
 def test_unlimited_settings_accept_large_image(tmp_path) -> None:

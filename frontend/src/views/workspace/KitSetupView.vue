@@ -6,6 +6,7 @@ import { inboxViewApi } from '../../api/inboxview_api.js'
 import { uploadViewApi } from '../../api/uploadview_api.js'
 import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
+import CaptureDialog from '../../components/CaptureDialog.vue'
 import InboxPoolPanel from '../../components/InboxPoolPanel.vue'
 import KitFlowSteps from '../../components/KitFlowSteps.vue'
 import { formatFileSize } from '../../utils/format.js'
@@ -36,6 +37,8 @@ const uploading = ref(false)
 const uploadError = ref(null)
 const uploadNotice = ref('')
 const uploadRole = ref('detection')
+const captureOpen = ref(false)
+const captureRole = ref('detection')
 
 const standardImage = computed(() => kit.value?.standard_image || null)
 const testImages = computed(() =>
@@ -135,6 +138,15 @@ function goStep(step) {
   })
 }
 
+function openCapture(role) {
+  captureRole.value = role
+  captureOpen.value = true
+}
+
+async function onCaptureUploaded() {
+  await load()
+}
+
 function exitWizard() {
   // 草稿套件保留；图片留在未分配池，下次可以继续。
   router.push({ name: 'workspace-kits' })
@@ -179,43 +191,94 @@ onBeforeUnmount(() => {
     <AsyncState :loading="loading" :error="error" empty-text="套件不存在" @retry="load">
       <div v-if="kit" class="kit-setup__body">
         <section v-if="currentStep === 'upload'" class="setup-card">
-          <p class="setup-card__label">第一步 · 上传图片</p>
-          <p class="setup-card__hint">
-            图片先进入未分配池，下一步再分配给当前套件；标准图与待测图是分开的两个池，
-            上传时就要选好目标池。
-          </p>
+          <div class="setup-step-head">
+            <div>
+              <p class="setup-card__label">第一步 · 上传图片</p>
+              <p class="setup-card__hint">
+                手机扫码直接把照片导入本套件；电脑上传保留在右上角，图片进入未分配池。
+              </p>
+            </div>
 
-          <div class="setup-role">
-            <span class="setup-role__label">上传到</span>
-            <label class="setup-role__option">
-              <input v-model="uploadRole" type="radio" value="standard" :disabled="uploading" />
-              标准图池（建套件用）
-            </label>
-            <label class="setup-role__option">
-              <input v-model="uploadRole" type="radio" value="detection" :disabled="uploading" />
-              待测图池（检测用）
-            </label>
+            <div class="setup-upload-compact">
+              <label class="setup-filebox setup-filebox--compact">
+                <input
+                  type="file"
+                  accept="image/*,.heic,.heif"
+                  multiple
+                  :disabled="uploading"
+                  @change="onFilesChange"
+                />
+                <span>选择图片</span>
+              </label>
+              <button
+                type="button"
+                class="setup-btn is-small"
+                :disabled="!pendingItems.length || uploading"
+                @click="uploadPending"
+              >
+                {{ uploading ? '上传中…' : `上传（${pendingItems.length}）` }}
+              </button>
+            </div>
           </div>
 
-          <div class="setup-upload">
-            <label class="setup-filebox">
-              <input
-                type="file"
-                accept="image/*,.heic,.heif"
-                multiple
-                :disabled="uploading"
-                @change="onFilesChange"
-              />
-              <span>选择图片（可多选）</span>
-            </label>
-            <button
-              type="button"
-              class="setup-btn is-primary"
-              :disabled="!pendingItems.length || uploading"
-              @click="uploadPending"
-            >
-              {{ uploading ? '上传中…' : `上传到${uploadRole === 'standard' ? '标准池' : '待测池'}（${pendingItems.length}）` }}
-            </button>
+          <div class="setup-capture">
+            <div>
+              <p class="setup-capture__title">手机扫码上传</p>
+              <p class="setup-capture__hint">
+                扫码后照片直接进当前套件，不需要先经过全局池。
+              </p>
+            </div>
+            <div class="setup-capture__actions">
+              <button
+                type="button"
+                class="setup-btn is-primary"
+                @click="openCapture('standard')"
+              >
+                扫码传标准图
+              </button>
+              <button
+                type="button"
+                class="setup-btn"
+                @click="openCapture('detection')"
+              >
+                扫码传待测图
+              </button>
+            </div>
+          </div>
+
+          <div v-if="standardImage || testImages.length" class="setup-pool">
+            <p class="setup-pool__head">
+              手机已导入套件：标准图 {{ standardImage ? 1 : 0 }} · 待测图
+              {{ testImages.length }}
+            </p>
+            <div class="setup-gallery">
+              <figure v-if="standardImage" class="setup-gallery__item">
+                <img
+                  :src="fileUrl(standardImage.relative_url)"
+                  :alt="standardImage.original_filename"
+                  loading="lazy"
+                />
+                <figcaption>
+                  <span class="setup-gallery__name">{{ standardImage.original_filename }}</span>
+                  <span class="setup-gallery__role">标准图</span>
+                </figcaption>
+              </figure>
+              <figure
+                v-for="image in testImages"
+                :key="image.id"
+                class="setup-gallery__item"
+              >
+                <img
+                  :src="fileUrl(image.relative_url)"
+                  :alt="image.original_filename"
+                  loading="lazy"
+                />
+                <figcaption>
+                  <span class="setup-gallery__name">{{ image.original_filename }}</span>
+                  <span class="setup-gallery__role">待测图</span>
+                </figcaption>
+              </figure>
+            </div>
           </div>
 
           <div v-if="pendingItems.length" class="setup-pending">
@@ -239,7 +302,7 @@ onBeforeUnmount(() => {
 
           <div class="setup-pool">
             <p class="setup-pool__head">
-              未分配池已有 <strong>{{ poolImages.length }}</strong> 张
+              未分配池（电脑上传）已有 <strong>{{ poolImages.length }}</strong> 张
             </p>
             <div v-if="poolImages.length" class="setup-gallery">
               <figure
@@ -260,7 +323,7 @@ onBeforeUnmount(() => {
                 </figcaption>
               </figure>
             </div>
-            <p v-else class="setup-card__hint">还没有图片，先上传几张。</p>
+            <p v-else class="setup-card__hint">还没有图片。</p>
           </div>
 
           <div class="setup-actions setup-actions--right">
@@ -355,6 +418,15 @@ onBeforeUnmount(() => {
         </section>
       </div>
     </AsyncState>
+
+    <CaptureDialog
+      :open="captureOpen"
+      :kit-id="kitId"
+      :kit-name="kit?.name || ''"
+      :role="captureRole"
+      @close="captureOpen = false"
+      @uploaded="onCaptureUploaded"
+    />
   </section>
 </template>
 
@@ -452,6 +524,65 @@ onBeforeUnmount(() => {
   font-size: 11px;
   font-weight: 300;
   line-height: 1.7;
+}
+
+.setup-step-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.setup-upload-compact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.setup-filebox--compact {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
+.setup-btn.is-small {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 11px;
+}
+
+.setup-capture {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px;
+  border: 1px solid rgba(22, 121, 95, 0.16);
+  border-radius: 14px;
+  background: rgba(22, 121, 95, 0.04);
+}
+
+.setup-capture__title {
+  color: #111413;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.setup-capture__hint {
+  margin-top: 4px;
+  color: #6f7672;
+  font-size: 11px;
+  font-weight: 300;
+  line-height: 1.6;
+}
+
+.setup-capture__actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .setup-upload {

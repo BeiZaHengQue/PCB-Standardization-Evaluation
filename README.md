@@ -233,11 +233,13 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
   必须恰好 1 张，会切换标准图并清空模板，需要重新走板面处理 → 冻结 → 自动标注。
   任一张失败整体回滚。
 
-### 扫码直传（验证中，2026-11-02 需求）
+### 扫码直传（2026-11-03，真机验证通过）
 
 替代「上传池 → 电脑端分配」的手机入口：电脑端按用途生成二维码，手机扫码拍照/
-选图，本地预览确认后直接传进目标套件。**当前是最小验证版，尚未真机验证**；
-未分配池存量流程保持不变。
+选图，本地预览确认后直接传进目标套件。真机（iPhone 15 Pro Max，微信内置浏览器）
+已验证拍照、相册多选、逐张上传；完整方案见
+[`docs/扫码直传方案.md`](docs/扫码直传方案.md)。
+未分配池存量流程保持不变，退场分三期，见 `docs/TODO.md`。
 
 - `POST /api/v1/kits/{kit_id}/capture-sessions`（JSON `{"role": "standard"|"detection"}`）
   创建会话，返回 `token`、手机地址 `url`、二维码图片地址 `qr_png_url`。
@@ -260,8 +262,12 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
   /api/v1/capture-sessions/{token}` 手动作废。
 - 会话存在 `data/capture_sessions.json`，启动与创建新码时清理过期超过 1 天的记录。
 - 真机验证脚本：`python tools/capture_qr.py --role standard`（不带 `--kit-id`
-  会列出套件）。待验证项：微信内置浏览器拍照/相册、iOS HEIC、局域网 HTTP 文件选择、
-  电脑防火墙放行 8765。
+  会列出套件）。脚本会打印「当前网络」和手机 health 自检地址。
+- 图片格式：JPEG/PNG 直存；HEIC/HEIF、MPO、WebP、AVIF、GIF、BMP、TIFF、JPEG2000
+  转 JPEG，透明通道合成白底。iPhone「兼容性最佳」的 JPEG 会被识别成 MPO，按 JPEG 处理。
+- 排查顺序：先核对二维码下面的网络与手机 Wi-Fi 是否一致 → 手机访问
+  `http://<ip>:8765/api/v1/health` → 仍不通多半是路由器 AP 隔离/访客网络，
+  改用手机热点或 iPhone USB 共享。
 
 ### 环境与依赖自检
 

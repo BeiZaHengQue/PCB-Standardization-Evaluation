@@ -47,6 +47,7 @@ JOB_INTERRUPTED = "job_interrupted"
 JOB_NOT_CANCELLABLE = "job_not_cancellable"
 KIT_HAS_RUNNING_JOBS = "kit_has_running_jobs"
 STITCHING_INSUFFICIENT_IMAGES = "stitching_insufficient_images"
+# 拼接采集帧上限；扫码直传待测图自 2026-11-03 起不限张数，不再返回该码。
 CAPTURE_LIMIT_EXCEEDED = "capture_limit_exceeded"
 STITCHING_FAILED = "stitching_failed"
 IMAGE_QUALITY_REJECTED = "image_quality_rejected"

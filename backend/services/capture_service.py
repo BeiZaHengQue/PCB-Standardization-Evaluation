@@ -8,7 +8,6 @@ from uuid import uuid4
 
 from backend.config.settings import Settings
 from backend.core.errors import (
-    CAPTURE_LIMIT_EXCEEDED,
     CAPTURE_SESSION_CLOSED,
     CAPTURE_SESSION_EXPIRED,
     CAPTURE_SESSION_NOT_FOUND,
@@ -23,9 +22,10 @@ from backend.utils.time import now_iso
 
 logger = logging.getLogger(__name__)
 
-# 二维码有效期与待测图单批上限，2026-11-02 拍板。
+# 二维码有效期，2026-11-02 拍板。
+# 待测图不设单会话张数上限（2026-11-03 北子决定走方案 B）：1 小时有效期内想传多少
+# 传多少，避免传满 10 张必须回电脑端重新生成码。
 CAPTURE_TTL_SECONDS = 3600
-DETECTION_BATCH_LIMIT = 10
 # 过期记录再保留一天：手机端还能看到「二维码已过期」，而不是莫名其妙的 404。
 EXPIRED_RECORD_GRACE = timedelta(days=1)
 CAPTURE_ROLES = ("standard", "detection")
@@ -166,7 +166,8 @@ class CaptureService:
             "status": status,
             "expires_at": record["expires_at"],
             "upload_count": record.get("upload_count", 0),
-            "limit": 1 if record["role"] == "standard" else DETECTION_BATCH_LIMIT,
+            # 标准图一码一张；待测图 None 表示 1 小时有效期内不限张数。
+            "limit": 1 if record["role"] == "standard" else None,
         }
 
     # ---------------- 上传 ----------------
@@ -189,14 +190,6 @@ class CaptureService:
             record["status"] = STATUS_CONSUMED
         else:
             self.kit_service.assert_editable(kit, action="新增待测图片")
-            if record.get("upload_count", 0) >= DETECTION_BATCH_LIMIT:
-                raise AppError(
-                    409,
-                    CAPTURE_LIMIT_EXCEEDED,
-                    f"本批 {DETECTION_BATCH_LIMIT} 张已传满，"
-                    "请在电脑端重新生成二维码",
-                    details={"limit": DETECTION_BATCH_LIMIT},
-                )
             result = self.image_service.upload_detection_image(
                 kit["id"], filename=filename, data=data
             )

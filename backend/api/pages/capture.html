@@ -149,7 +149,7 @@
 
   <section class="card hidden" id="detection-panel">
     <div class="label">待测图（可连续拍或从相册批量选）</div>
-    <p class="hint" id="detection-hint">先预览确认，再逐张上传。</p>
+    <p class="hint" id="detection-hint">先预览确认，再逐张上传；有效期内不限张数。</p>
     <div class="actions">
       <label class="pick" id="detection-camera" for="detection-camera-input">拍照</label>
       <label class="pick" id="detection-album" for="detection-album-input">从相册选</label>
@@ -208,7 +208,9 @@
     var active = session.status === "active";
     $("kit-name").textContent = session.kit_name || "（套件已删除）";
     $("role-name").textContent = roleText(session.role);
-    $("count-text").textContent = session.upload_count + " / " + session.limit;
+    $("count-text").textContent = session.limit
+      ? session.upload_count + " / " + session.limit
+      : session.upload_count + " 张";
     $("subtitle").textContent = active
       ? "拍照或选图，确认后上传"
       : statusText(session.status);
@@ -233,13 +235,11 @@
         : "二维码已失效，请在电脑端重新生成。";
     }
     if (!standard) {
-      var full = session.upload_count >= session.limit;
-      $("detection-camera").classList.toggle("disabled", !active || full);
-      $("detection-album").classList.toggle("disabled", !active || full);
-      $("detection-hint").textContent = full
-        ? "本批 " + session.limit + " 张已传满，请在电脑端重新生成二维码后再传。"
-        : "先预览确认，再逐张上传；本批还剩 "
-          + (session.limit - session.upload_count) + " 张额度。";
+      // 待测图不限张数，只有会话失效才禁用入口。
+      $("detection-camera").classList.toggle("disabled", !active);
+      $("detection-album").classList.toggle("disabled", !active);
+      $("detection-hint").textContent = "已上传 " + session.upload_count
+        + " 张；有效期内可继续选图上传，不用重新扫码。";
     }
   }
 
@@ -392,22 +392,10 @@
   // ---------- 待测图 ----------
 
   function addDetection(files) {
-    if (!files || busy) return;
-    var remaining = session.limit - session.upload_count - detectionQueue.length;
-    if (remaining <= 0) {
-      toast("本批 " + session.limit + " 张已传满，请在电脑端重新生成二维码", true);
-      return;
-    }
-    var accepted = Array.prototype.slice.call(files, 0, remaining);
-    if (accepted.length < files.length) {
-      // 微信/iOS 多选也可能只返回部分文件，所以把"选了几张、进来几张"都说清楚。
-      toast(
-        "本次选 " + files.length + " 张，本批还剩 " + remaining +
-        " 张额度，已加入 " + accepted.length + " 张",
-        true
-      );
-    }
-    accepted.forEach(function (file) { detectionQueue.push(file); });
+    if (!files || !files.length || busy) return;
+    Array.prototype.forEach.call(files, function (file) {
+      detectionQueue.push(file);
+    });
     renderDetectionQueue();
   }
 
@@ -452,11 +440,7 @@
         button.disabled = false;
         renderDetectionQueue();
         render();
-        toast(
-          session.upload_count >= session.limit
-            ? "本批 " + session.limit + " 张已传满，请在电脑端重新生成二维码"
-            : "本批全部上传完成"
-        );
+        toast("已上传 " + session.upload_count + " 张，可以继续选图");
         return;
       }
       var node = $("detection-queue").children[detectionQueue.indexOf(file)];

@@ -50,7 +50,10 @@ def test_create_session_returns_scan_urls(client: TestClient) -> None:
     assert session["kit_id"] == kit["id"]
     assert session["kit_name"] == "扫码测试套件"
     assert session["upload_count"] == 0
-    assert session["limit"] == 10
+    # 待测图不限张数；标准图仍是 1 张一码。
+    assert session["limit"] is None
+    standard = create_session(client, kit["id"], role="standard")
+    assert standard["limit"] == 1
     assert session["token"]
     assert session["url"].endswith(f"/c/{session['token']}")
     assert session["qr_png_url"] == (
@@ -110,13 +113,13 @@ def test_standard_upload_replaces_image_and_consumes_session(
     assert again.json()["error"]["code"] == "capture_session_closed"
 
 
-def test_detection_uploads_count_and_stop_at_batch_limit(
-    client: TestClient,
-) -> None:
+def test_detection_uploads_are_not_capped(client: TestClient) -> None:
+    """待测图不设单会话张数上限：传满 10 张后仍能继续上传。"""
+
     kit = create_kit(client)
     session = create_session(client, kit["id"], role="detection")
 
-    for index in range(10):
+    for index in range(12):
         response = upload_capture(
             client,
             session["token"],
@@ -126,15 +129,11 @@ def test_detection_uploads_count_and_stop_at_batch_limit(
         )
         assert response.status_code == 201, response.text
 
-    assert response.json()["data"]["session"]["upload_count"] == 10
+    assert response.json()["data"]["session"]["upload_count"] == 12
     detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
-    assert detail["images_count"] == 10
+    assert detail["images_count"] == 12
     # 待测图不碰标准图。
     assert detail["standard_image"] is None
-
-    overflow = upload_capture(client, session["token"])
-    assert overflow.status_code == 409
-    assert overflow.json()["error"]["code"] == "capture_limit_exceeded"
 
 
 def test_expired_session_cannot_upload(

@@ -19,7 +19,8 @@ class CaptureSessionCreate(BaseModel):
 class CaptureSessionData(BaseModel):
     """会话状态；手机页与电脑端轮询共用，不含 token。
 
-    ``limit`` 是该用途本批可上传的张数：标准图固定 1，待测图 10。
+    ``limit`` 是该用途可上传的张数上限：标准图固定 1，待测图为 ``None``——
+    表示有效期内不限张数（2026-11-03 起取消单会话 10 张上限）。
     """
 
     id: str
@@ -29,7 +30,7 @@ class CaptureSessionData(BaseModel):
     status: CaptureStatus
     expires_at: str
     upload_count: int
-    limit: int
+    limit: int | None
 
 
 class CaptureSessionStartedData(CaptureSessionData):

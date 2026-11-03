@@ -97,8 +97,9 @@ def main() -> int:
     download(f"{base}{session['qr_png_url']}", png_path)
 
     role_name = "标准图" if args.role == "standard" else "待测图"
+    limit_text = f"{session['limit']} 张" if session["limit"] else "不限张数"
     print(f"套件：{session['kit_name']}（{kit_id}）")
-    print(f"用途：{role_name}，本批上限 {session['limit']} 张")
+    print(f"用途：{role_name}，{limit_text}（有效期内）")
     print(f"手机地址：{session['url']}")
     print(f"二维码：{png_path}")
     print(f"有效期至：{session['expires_at']}")

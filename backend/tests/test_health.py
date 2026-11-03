@@ -99,6 +99,11 @@ def test_openapi_only_lists_implemented_endpoints(client: TestClient) -> None:
         "/api/v1/inbox/images/{file_id}",
         "/api/v1/inbox/images/{file_id}/thumbnail",
         "/api/v1/kits/{kit_id}/inbox-images",
+        "/api/v1/kits/{kit_id}/capture-sessions",
+        "/api/v1/capture-sessions/{token}",
+        "/api/v1/capture/{token}",
+        "/api/v1/capture/{token}/images",
+        "/api/v1/capture/{token}/qr.png",
     }
 
 

@@ -136,8 +136,8 @@
     <div class="label">标准图（拍一张清晰的整板照片）</div>
     <p class="hint">上传后会替换当前标准图，电脑端点「开始处理」后才跑板面处理与自动标注。</p>
     <div class="actions">
-      <label class="pick" id="standard-camera">拍照</label>
-      <label class="pick" id="standard-album">从相册选</label>
+      <label class="pick" for="standard-camera-input">拍照</label>
+      <label class="pick" for="standard-album-input">从相册选</label>
       <input type="file" id="standard-camera-input" accept="image/*" capture="environment">
       <input type="file" id="standard-album-input" accept="image/*">
     </div>
@@ -151,8 +151,8 @@
     <div class="label">待测图（可连续拍或从相册批量选）</div>
     <p class="hint">先预览确认，再逐张上传；本批最多 10 张。</p>
     <div class="actions">
-      <label class="pick" id="detection-camera">拍照</label>
-      <label class="pick" id="detection-album">从相册选</label>
+      <label class="pick" id="detection-camera" for="detection-camera-input">拍照</label>
+      <label class="pick" id="detection-album" for="detection-album-input">从相册选</label>
       <input type="file" id="detection-camera-input" accept="image/*" capture="environment">
       <input type="file" id="detection-album-input" accept="image/*" multiple>
     </div>

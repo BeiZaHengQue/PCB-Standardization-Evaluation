@@ -15,6 +15,13 @@ from backend.tests.helpers import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _stub_wifi_ssid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """不让测试真的去调 netsh，同时固定「当前网络」的返回值。"""
+
+    monkeypatch.setattr("backend.api.v1.capture.wifi_ssid", lambda: "TestWiFi")
+
+
 def create_session(
     client: TestClient, kit_id: str, role: str = "detection"
 ) -> dict:
@@ -60,6 +67,9 @@ def test_create_session_returns_scan_urls(client: TestClient) -> None:
     assert session["qr_png_url"] == (
         f"/api/v1/capture/{session['token']}/qr.png"
     )
+    # 电脑端二维码下面要显示「当前网络：TestWiFi（ip）」。
+    assert session["network"]["ssid"] == "TestWiFi"
+    assert session["network"]["ip"]
 
     detail = client.get(f"/api/v1/capture/{session['token']}")
     assert detail.status_code == 200
@@ -83,6 +93,7 @@ def test_capture_url_keeps_host_that_belongs_to_this_machine(
     assert response.status_code == 201, response.text
     data = response.json()["data"]
     assert data["url"] == f"http://192.168.238.68:8765/c/{data['token']}"
+    assert data["network"]["ip"] == "192.168.238.68"
 
 
 def test_capture_url_falls_back_when_host_is_not_local(
@@ -104,6 +115,7 @@ def test_capture_url_falls_back_when_host_is_not_local(
     assert response.status_code == 201, response.text
     data = response.json()["data"]
     assert data["url"] == f"http://192.168.238.68:8765/c/{data['token']}"
+    assert data["network"]["ip"] == "192.168.238.68"
 
 
 def test_new_session_revokes_previous_same_role(client: TestClient) -> None:

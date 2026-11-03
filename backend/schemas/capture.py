@@ -33,12 +33,24 @@ class CaptureSessionData(BaseModel):
     limit: int | None
 
 
+class CaptureNetworkInfo(BaseModel):
+    """手机要连的局域网网络；``ssid`` 取不到（未连 Wi-Fi、非 Windows）时为空串。
+
+    电脑端弹窗在二维码下面显示「当前网络：<ssid>（<ip>）」，让用户能对着手机
+    核对是不是同一个 Wi-Fi。
+    """
+
+    ip: str
+    ssid: str
+
+
 class CaptureSessionStartedData(CaptureSessionData):
     """电脑端创建会话后拿到的东西：手机扫码地址与二维码图片地址。"""
 
     token: str
     url: str
     qr_png_url: str
+    network: CaptureNetworkInfo
 
 
 class CaptureUploadData(BaseModel):

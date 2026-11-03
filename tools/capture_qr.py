@@ -22,6 +22,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -100,10 +101,15 @@ def main() -> int:
     limit_text = f"{session['limit']} 张" if session["limit"] else "不限张数"
     print(f"套件：{session['kit_name']}（{kit_id}）")
     print(f"用途：{role_name}，{limit_text}（有效期内）")
+    network = session.get("network") or {}
+    ssid = network.get("ssid") or "未连接 Wi-Fi"
+    print(f"当前网络：{ssid}（{network.get('ip') or '—'}）")
     print(f"手机地址：{session['url']}")
     print(f"二维码：{png_path}")
     print(f"有效期至：{session['expires_at']}")
-    print("\n用手机扫码，或直接在手机浏览器打开上面的地址。")
+    print("\n手机扫码前请先连到同一个 Wi-Fi，或直接在手机浏览器打开上面的地址。")
+    print(f"打不开时先在手机访问 http://{urlsplit(session['url']).netloc}"
+          "/api/v1/health 自检。")
     return 0
 
 

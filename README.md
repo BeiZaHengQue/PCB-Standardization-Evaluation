@@ -250,7 +250,11 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
   标准图**不会**自动跑板面处理，电脑端点「开始处理」才触发。
 - 二维码内容在创建时固定为局域网地址：请求 Host 只有确实挂在本机网卡上才采信，
   否则回退到默认路由网卡 IP（换网络后浏览器仍带旧网段地址时，不会生成手机打不开
-  的死码）。有效期 1 小时；过期返回 `410 capture_session_expired`，已用/作废返回
+  的死码）。选地址时用 psutil 排除 VMware/Hyper-V/VirtualBox/Clash TUN/蓝牙等
+  虚拟网卡，它们有 IPv4 但手机连不到。
+- 创建码的响应带 `network: {ip, ssid}`，电脑端在二维码下面显示「当前网络：
+  <ssid>（<ip>）」，方便对着手机核对是不是同一个 Wi-Fi；`ssid` 取不到时为空串。
+- 有效期 1 小时；过期返回 `410 capture_session_expired`，已用/作废返回
   `409 capture_session_closed`，未知码返回 `404 capture_session_not_found`。
 - `GET /api/v1/capture/{token}/qr.png` 用 `qrcode` 库离线生成；`DELETE
   /api/v1/capture-sessions/{token}` 手动作废。

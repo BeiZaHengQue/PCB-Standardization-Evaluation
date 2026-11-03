@@ -8,6 +8,8 @@ Pillow==12.3.0
 pillow-heif==1.8.1
 # 扫码直传：后端离线生成二维码 PNG，不依赖外部服务。
 qrcode==8.2
+# 扫码直传：按网卡名排除 VMware/Hyper-V/Clash 等虚拟网卡，避免二维码选到手机连不到的地址。
+psutil==7.2.2
 
 # 测试依赖
 pytest==9.1.1

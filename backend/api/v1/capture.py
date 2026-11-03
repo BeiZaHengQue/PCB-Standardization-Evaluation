@@ -18,7 +18,7 @@ from backend.schemas.capture import (
     CaptureUploadData,
 )
 from backend.schemas.common import ErrorResponse, SingleResponse
-from backend.utils.network import lan_addresses
+from backend.utils.network import lan_addresses, wifi_ssid
 
 # 扫码直传的两类入口：
 # - ``/api/v1/kits/{kit_id}/capture-sessions`` 电脑端创建码
@@ -65,6 +65,16 @@ def _base_url(request: Request, port: int) -> str:
     return f"{request.url.scheme}://{host}"
 
 
+def _lan_ip(request: Request, port: int) -> str:
+    """给电脑端显示「当前网络」用，与 ``_base_url`` 选中的地址保持一致。"""
+
+    addresses = lan_addresses()
+    hostname = (request.headers.get("host") or f"127.0.0.1:{port}").split(":")[0]
+    if hostname in addresses:
+        return hostname
+    return addresses[0] if addresses else "127.0.0.1"
+
+
 @kit_router.post(
     "/{kit_id}/capture-sessions",
     response_model=SingleResponse[CaptureSessionStartedData],
@@ -89,6 +99,11 @@ def create_capture_session(
         "token": record["token"],
         "url": record["url"],
         "qr_png_url": f"/api/v1/capture/{record['token']}/qr.png",
+        # 电脑端二维码弹窗显示「当前网络：<ssid>（<ip>）」，方便手机对照连网。
+        "network": {
+            "ip": _lan_ip(request, container.settings.port),
+            "ssid": wifi_ssid(),
+        },
     }
     return SingleResponse[CaptureSessionStartedData](
         data=CaptureSessionStartedData(**data), request_id=request_id

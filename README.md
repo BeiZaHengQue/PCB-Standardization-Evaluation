@@ -248,8 +248,9 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
   标准图上传成功即消费会话（`status=consumed`）并替换旧标准图；待测图在 1 小时
   有效期内**不限张数**（会话视图里 `limit` 为 `null`），传满一批不用重新扫码。
   标准图**不会**自动跑板面处理，电脑端点「开始处理」才触发。
-- 二维码内容在创建时固定为局域网地址（本机地址自动换成默认路由网卡 IP），有效期
-  1 小时；过期返回 `410 capture_session_expired`，已用/作废返回
+- 二维码内容在创建时固定为局域网地址：请求 Host 只有确实挂在本机网卡上才采信，
+  否则回退到默认路由网卡 IP（换网络后浏览器仍带旧网段地址时，不会生成手机打不开
+  的死码）。有效期 1 小时；过期返回 `410 capture_session_expired`，已用/作废返回
   `409 capture_session_closed`，未知码返回 `404 capture_session_not_found`。
 - `GET /api/v1/capture/{token}/qr.png` 用 `qrcode` 库离线生成；`DELETE
   /api/v1/capture-sessions/{token}` 手动作废。

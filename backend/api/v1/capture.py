@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import io
-import ipaddress
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
@@ -19,7 +18,7 @@ from backend.schemas.capture import (
     CaptureUploadData,
 )
 from backend.schemas.common import ErrorResponse, SingleResponse
-from backend.utils.network import is_usable_lan_address, preferred_lan_address
+from backend.utils.network import lan_addresses
 
 # 扫码直传的两类入口：
 # - ``/api/v1/kits/{kit_id}/capture-sessions`` 电脑端创建码
@@ -49,25 +48,21 @@ def _base_url(request: Request, port: int) -> str:
 
     电脑端创建会话时请求通常来自 ``127.0.0.1``，直接拿 Host 会生成手机打不开
     的二维码；本机地址一律换成默认路由网卡的局域网 IP。
+
+    Host 只有确实挂在本机网卡上才采信：换过网络后浏览器地址栏可能还留着旧网段
+    的 IP，照着写进二维码会让手机必然超时（2026-11-03 真机踩过）。主机名
+    （``DESKTOP-XXX``、``testserver``）手机不一定能解析，同样走回退。
     """
 
+    addresses = lan_addresses()
     host = request.headers.get("host") or f"127.0.0.1:{port}"
     hostname = host.split(":")[0]
-    if not _is_lan_ipv4(hostname):
-        # 主机名（如 DESKTOP-XXX、testserver）手机不一定能解析，统一换成网卡 IP。
-        lan = preferred_lan_address()
+    if hostname not in addresses:
+        lan = addresses[0] if addresses else ""
         if lan:
             return f"http://{lan}:{port}"
         return f"http://127.0.0.1:{port}"
     return f"{request.url.scheme}://{host}"
-
-
-def _is_lan_ipv4(hostname: str) -> bool:
-    try:
-        ipaddress.IPv4Address(hostname)
-    except ValueError:
-        return False
-    return is_usable_lan_address(hostname)
 
 
 @kit_router.post(

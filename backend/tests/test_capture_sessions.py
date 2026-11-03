@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.config.settings import Settings
@@ -63,6 +64,46 @@ def test_create_session_returns_scan_urls(client: TestClient) -> None:
     detail = client.get(f"/api/v1/capture/{session['token']}")
     assert detail.status_code == 200
     assert detail.json()["data"]["status"] == "active"
+
+
+def test_capture_url_keeps_host_that_belongs_to_this_machine(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "backend.api.v1.capture.lan_addresses", lambda: ["192.168.238.68"]
+    )
+    kit = create_kit(client)
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/capture-sessions",
+        json={"role": "detection"},
+        headers={"host": "192.168.238.68:8765"},
+    )
+
+    assert response.status_code == 201, response.text
+    data = response.json()["data"]
+    assert data["url"] == f"http://192.168.238.68:8765/c/{data['token']}"
+
+
+def test_capture_url_falls_back_when_host_is_not_local(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """换网络后浏览器仍带着旧网段 IP，二维码不能照抄，否则手机必然超时。"""
+
+    monkeypatch.setattr(
+        "backend.api.v1.capture.lan_addresses", lambda: ["192.168.238.68"]
+    )
+    kit = create_kit(client)
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/capture-sessions",
+        json={"role": "detection"},
+        headers={"host": "192.168.3.130:8765"},
+    )
+
+    assert response.status_code == 201, response.text
+    data = response.json()["data"]
+    assert data["url"] == f"http://192.168.238.68:8765/c/{data['token']}"
 
 
 def test_new_session_revokes_previous_same_role(client: TestClient) -> None:

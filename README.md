@@ -244,8 +244,12 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 - `POST /api/v1/kits/{kit_id}/capture-sessions`（JSON `{"role": "standard"|"detection"}`）
   创建会话，返回 `token`、手机地址 `url`、二维码图片地址 `qr_png_url`。
   同一套件同一用途的旧有效码自动作废。
-- `GET /c/{token}` 是后端托管的零依赖手机页：拍照、相册多选、本地预览队列、
-  逐张上传进度；页面不依赖 CDN 或前端构建产物。
+- `GET /c/{token}` 是手机页入口，二维码固定指向它。**正式手机页由前端用 Vue
+  实现**（2026-11-03 北子拍板），前端契约见
+  [`docs/前端接口文档.md`](docs/前端接口文档.md) 2.2.2、需求见
+  [`docs/前端接口需求.md`](docs/前端接口需求.md) 2.7。后端目前返回零依赖兜底页
+  `backend/api/pages/capture.html`（拍照、相册多选、本地预览队列、逐张上传），
+  前端页上线后由 `/c/{token}` 跳转过去，兜底页再决定去留。
 - `POST /api/v1/capture/{token}/images`（multipart `file`）上传一张图并直接落进套件：
   标准图上传成功即消费会话（`status=consumed`）并替换旧标准图；待测图在 1 小时
   有效期内**不限张数**（会话视图里 `limit` 为 `null`），传满一批不用重新扫码。

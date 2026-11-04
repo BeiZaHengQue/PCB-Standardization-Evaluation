@@ -107,6 +107,23 @@ def test_region_outside_board_is_unknown() -> None:
     assert result.reason == "region_outside_board"
 
 
+def test_region_outside_board_is_unknown_on_white_background() -> None:
+    """背景填白后，板外区域按近白像素判，不能当成板面参与比对。"""
+
+    image = make_pcb_canvas(320, 240)
+    height, width = image.shape[:2]
+    y0 = int(BBOX["y"] * height)
+    y1 = int((BBOX["y"] + BBOX["height"]) * height)
+    x0 = int(BBOX["x"] * width)
+    x1 = int((BBOX["x"] + BBOX["width"]) * width)
+    image[y0:y1, x0:x1] = 255
+
+    [result] = evaluate_regions(image, image.copy(), [_annotation()])
+
+    assert result.status == STATUS_UNKNOWN
+    assert result.reason == "region_outside_board"
+
+
 def test_category_pass_score_relaxes_solder_joint() -> None:
     image = make_pcb_canvas(320, 240)
     # 3x3 模糊保留结构、削掉细节，归一化互相关落在 0.85~0.95 之间，

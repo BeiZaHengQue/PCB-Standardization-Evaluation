@@ -45,6 +45,17 @@ class BoardOptions:
     背景，退回“轮廓内只允许色近背景的像素生长”的保守判据。``gap_fill_small_ratio``
     以下的缺口即使长成了背景也整块补回（板角隔离柱）。``quad_overshoot_warn_ratio``
     是矫正四边形面积超出板面凸包的告警阈值：超过说明四角可能带进背景。
+
+    ``tight_crop`` 控制矫正后是否裁到板面外接矩形：透视四边形是外接的，直接
+    输出会在板边外留一圈背景。先在矫正坐标系里逐行/逐列取板面边界、鲁棒拟合
+    四条直线，再按拟合矩形紧裁，并把矩形外扩到囊括接线端子、板角隔离柱这类
+    凸出块，并按拟合四边的倾角把板面旋转到轴对齐。矩形内原样保留、不作任何
+    压色，所以隔离柱和端子不会被当成背景吃掉。``tight_crop_min_tilt`` 是触发
+    回正的最小倾角（度），更小的倾斜忽略，省掉一次插值。
+    ``tight_crop_min_cover`` 是拟合矩形对原板面的覆盖率下限，低于它说明板不是
+    矩形（圆板、异形板），跳过紧裁以免切掉板面。``tight_crop_outlier_ratio`` 是
+    单个凸出块占矫正画布的面积上限，超过按背景处理。``background_color`` 是
+    跳过紧裁时板面以外像素的填充色。
     """
 
     max_working_dimension: int = 2000
@@ -70,9 +81,14 @@ class BoardOptions:
     background_edge_high: int = 120
     background_wall_dilate: int = 2
     background_guard_ratio: float = 0.15
+    background_color: tuple[int, int, int] = (255, 255, 255)
     gap_fill_max_ratio: float = 0.09
     gap_fill_small_ratio: float = 0.005
     gap_fill_max_circularity: float = 0.82
+    tight_crop: bool = True
+    tight_crop_min_cover: float = 0.95
+    tight_crop_outlier_ratio: float = 0.01
+    tight_crop_min_tilt: float = 0.1
     morph_kernel_ratio: float = 0.005
     min_side_pixels: int = 48
     max_output_dimension: int = 8000
@@ -111,11 +127,15 @@ class BoardQuality:
 class BoardResult:
     """板提取结果。
 
-    成功时 ``image`` 是矫正后的板图，板面以外的像素为黑色，因此异形板的轮廓
-    （缺口、圆角）会被保留而不是被填成矩形；板内贴近板边、被分割误判成背景的
-    深色元件（蜂鸣器、黑色接插件）会按四边形外侧的背景色比对补回来，不会在
-    矫正时被压黑。``mask``、``quad``、``contour``、``bbox`` 均使用原图坐标，
-    原图保持不变，调用方可以把它作为事实源。
+    成功时 ``image`` 是矫正后的板图。默认紧裁到板面外接矩形：矩形内原样保留
+    （即使那里是板外背景，也不再压色），矩形外没有残留像素，所以隔离柱、接线
+    端子不会被当成背景吃掉，输出边缘是笔直的矩形。板不是矩形（圆板、异形板）
+    时跳过紧裁，改为保留真实轮廓、板面以外按 ``BoardOptions.background_color``
+    填充（默认白）。板内贴近板边、被分割误判成背景的深色元件（蜂鸣器、黑色
+    接插件）会按四边形外侧的背景色比对补回来，不会在矫正时被当作背景。
+    ``mask``、``quad``、``contour``、``bbox`` 均使用原图坐标，原图保持不变，
+    调用方可以把它作为事实源；``homography`` 映射到紧裁、回正后的 ``image``
+    坐标。
 
     ``quad`` 只用于旋转/透视矫正，始终是四点；``contour`` 是板的真实外轮廓
     （可能多于四点），``mask`` 按该轮廓填充，不含 ``image`` 里补回的元件区域。
@@ -250,14 +270,6 @@ def extract_board(
 
     mask = _polygon_mask((height, width), outline)
     content_mask = _content_mask(bgr, mask, quad, outline, opts)
-    rectified = cv2.warpPerspective(
-        bgr,
-        homography,
-        (output_width, output_height),
-        flags=cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=(0, 0, 0),
-    )
     rectified_mask = cv2.warpPerspective(
         content_mask,
         homography,
@@ -266,7 +278,24 @@ def extract_board(
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=0,
     )
-    rectified = _apply_mask(rectified, rectified_mask)
+    tightened = _tighten_rectified(rectified_mask, homography, opts)
+    if tightened is not None:
+        # 紧裁 + 回正后的画布就是板面外接矩形：矩形内原样保留，不再按真实轮廓
+        # 压色，免得凸出板边的隔离柱、端子被掩码吃掉。回正会转到原矫正画布之外，
+        # 所以把变换串进总 homography 再从原图采样，避免填出黑边。
+        transform, output_width, output_height = tightened
+        homography = transform @ homography.astype(np.float64)
+    rectified = cv2.warpPerspective(
+        bgr,
+        homography,
+        (output_width, output_height),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0, 0, 0),
+    )
+    if tightened is None:
+        # 圆板、异形板拟合不出矩形四边：保持原轮廓，板外按背景色填充。
+        rectified = _apply_mask(rectified, rectified_mask, opts.background_color)
     bbox = _polygon_bbox(np.vstack([outline, quad]), width, height)
     angle = _quad_angle(quad)
     touches_edge = _touches_edge(contour, (height, width), opts.border_margin_ratio)
@@ -927,11 +956,199 @@ def _polygon_mask(shape: tuple[int, int], polygon: np.ndarray) -> np.ndarray:
     return mask
 
 
-def _apply_mask(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """按板面掩码压暗板外像素，保留真实轮廓和边缘过渡。"""
+def _apply_mask(
+    image: np.ndarray,
+    mask: np.ndarray,
+    background: tuple[int, int, int] = (0, 0, 0),
+) -> np.ndarray:
+    """按板面掩码把板外像素涂成 ``background``，保留真实轮廓和边缘过渡。"""
 
     alpha = (mask.astype(np.float32) / 255.0)[:, :, None]
-    return np.clip(image.astype(np.float32) * alpha, 0, 255).astype(np.uint8)
+    fill = np.asarray(background, dtype=np.float32).reshape(1, 1, 3)
+    blended = image.astype(np.float32) * alpha + fill * (1.0 - alpha)
+    return np.clip(blended, 0, 255).astype(np.uint8)
+
+
+def _tighten_rectified(
+    mask: np.ndarray,
+    homography: np.ndarray,
+    opts: BoardOptions,
+) -> tuple[np.ndarray, int, int] | None:
+    """算出「矫正坐标 → 板面外接矩形」的变换和输出尺寸。
+
+    透视四边形是外接的，直接输出会在板边外留一圈背景。矫正后板近似轴对齐
+    矩形，逐行/逐列取板面边界、剔除离群（端子凸出、局部凹陷）后鲁棒拟合出
+    四条边，再按拟合倾角把板面回正，最后把矩形外扩到囊括所有凸出块（接线
+    端子、板角隔离柱）。矩形内不作任何压色，因此隔离柱与端子必然保留。
+
+    拟合覆盖率低于 ``tight_crop_min_cover`` 时说明板不是矩形（圆板、异形板），
+    返回 ``None``，由调用方按原轮廓处理。
+    """
+
+    if not opts.tight_crop or mask.size == 0:
+        return None
+    binary = mask > 127
+    if not binary.any():
+        return None
+
+    fitted_edges = _fit_edges(binary)
+    if fitted_edges is None:
+        return None
+    polygon, tilt = fitted_edges
+
+    height, width = binary.shape
+    fitted = _polygon_mask((height, width), polygon) > 0
+    area = int(np.count_nonzero(binary))
+    if area == 0 or float(np.count_nonzero(fitted & binary)) / area < opts.tight_crop_min_cover:
+        return None
+
+    final = fitted | _protrusion_mask(binary, fitted, opts)
+    transform = np.eye(3, dtype=np.float64)
+    if abs(math.degrees(tilt)) >= opts.tight_crop_min_tilt:
+        # 透视四边形往往是轴对齐的外接矩形，板面在矫正图里仍是斜的；
+        # 按拟合四边的倾角回正，板边才会平行于输出画布。
+        final, transform = _rotate_mask(final, math.degrees(-tilt))
+
+    rows, cols = np.nonzero(final)
+    if rows.size == 0:
+        return None
+    left = max(0, int(cols.min()))
+    right = min(final.shape[1], int(cols.max()) + 1)
+    top = max(0, int(rows.min()))
+    bottom = min(final.shape[0], int(rows.max()) + 1)
+    if right - left < 8 or bottom - top < 8:
+        return None
+
+    shift = np.array(
+        [[1.0, 0.0, -float(left)], [0.0, 1.0, -float(top)], [0.0, 0.0, 1.0]]
+    )
+    return shift @ transform, right - left, bottom - top
+
+
+def _rotate_mask(mask: np.ndarray, degrees: float) -> tuple[np.ndarray, np.ndarray]:
+    """绕画布中心旋转掩码，并把画布扩到能容纳整张图。
+
+    返回旋转后的掩码和对应的 3×3 齐次变换，供 homography 串接。
+    """
+
+    height, width = mask.shape[:2]
+    center = (width / 2.0, height / 2.0)
+    matrix = cv2.getRotationMatrix2D(center, degrees, 1.0)
+    cos = abs(matrix[0, 0])
+    sin = abs(matrix[0, 1])
+    new_width = int(round(height * sin + width * cos))
+    new_height = int(round(height * cos + width * sin))
+    matrix[0, 2] += new_width / 2.0 - center[0]
+    matrix[1, 2] += new_height / 2.0 - center[1]
+    rotated = cv2.warpAffine(
+        mask.astype(np.uint8) * 255,
+        matrix,
+        (new_width, new_height),
+        flags=cv2.INTER_NEAREST,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    )
+    return rotated > 127, np.vstack([matrix, [0.0, 0.0, 1.0]])
+
+
+def _fit_edges(binary: np.ndarray) -> tuple[np.ndarray, float] | None:
+    """用四条鲁棒直线拟合板面边界。
+
+    返回左上/右上/右下/左下交点和板面倾角（弧度，正值表示板沿顺时针倾斜）。
+    """
+
+    height, width = binary.shape
+    rows = np.arange(height, dtype=np.float64)
+    cols = np.arange(width, dtype=np.float64)
+    has_row = binary.any(axis=1)
+    has_col = binary.any(axis=0)
+    if np.count_nonzero(has_row) < 10 or np.count_nonzero(has_col) < 10:
+        return None
+
+    left = np.argmax(binary, axis=1).astype(np.float64)[has_row]
+    right = (width - 1 - np.argmax(binary[:, ::-1], axis=1)).astype(np.float64)[has_row]
+    top = np.argmax(binary, axis=0).astype(np.float64)[has_col]
+    bottom = (height - 1 - np.argmax(binary[::-1, :], axis=0)).astype(np.float64)[has_col]
+    row_axis = rows[has_row]
+    col_axis = cols[has_col]
+
+    left_line = _fit_edge_line(left, row_axis)
+    right_line = _fit_edge_line(right, row_axis)
+    top_line = _fit_edge_line(top, col_axis)
+    bottom_line = _fit_edge_line(bottom, col_axis)
+    if None in (left_line, right_line, top_line, bottom_line):
+        return None
+
+    corners = []
+    for horizontal, vertical in (
+        (top_line, left_line),
+        (top_line, right_line),
+        (bottom_line, right_line),
+        (bottom_line, left_line),
+    ):
+        point = _line_meet(horizontal, vertical)
+        if point is None:
+            return None
+        corners.append(point)
+    tilt = (
+        math.atan(left_line[0])
+        + math.atan(right_line[0])
+        + math.atan(top_line[0])
+        + math.atan(bottom_line[0])
+    ) / 4.0
+    return np.asarray(corners, dtype=np.float32), float(tilt)
+
+
+def _fit_edge_line(
+    values: np.ndarray, coords: np.ndarray, iterations: int = 3
+) -> tuple[float, float] | None:
+    """拟合一条边界直线，按残差反复剔除离群点（凸出元件、分割凹陷）。"""
+
+    keep = np.ones(values.size, dtype=bool)
+    for _ in range(iterations):
+        if np.count_nonzero(keep) < 10:
+            return None
+        slope, intercept = np.polyfit(coords[keep], values[keep], 1)
+        residual = np.abs(values - (slope * coords + intercept))
+        mad = float(np.median(residual[keep])) + 1e-6
+        keep = residual <= max(3.0 * mad, 4.0)
+    if np.count_nonzero(keep) < 10:
+        return None
+    slope, intercept = np.polyfit(coords[keep], values[keep], 1)
+    if not (np.isfinite(slope) and np.isfinite(intercept)):
+        return None
+    return float(slope), float(intercept)
+
+
+def _line_meet(
+    horizontal: tuple[float, float], vertical: tuple[float, float]
+) -> tuple[float, float] | None:
+    """求 y = a*x + b 与 x = c*y + d 的交点。"""
+
+    slope_y, offset_y = horizontal
+    slope_x, offset_x = vertical
+    denominator = 1.0 - slope_y * slope_x
+    if abs(denominator) < 1e-6:
+        return None
+    y = (slope_y * offset_x + offset_y) / denominator
+    return float(slope_x * y + offset_x), float(y)
+
+
+def _protrusion_mask(
+    binary: np.ndarray, fitted: np.ndarray, opts: BoardOptions
+) -> np.ndarray:
+    """拟合矩形外的原板面小块（凸出板边的端子、板角隔离柱）。"""
+
+    extra = (binary & ~fitted).astype(np.uint8)
+    if not extra.any():
+        return np.zeros_like(binary)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(extra, connectivity=8)
+    limit = opts.tight_crop_outlier_ratio * binary.size
+    keep = np.zeros_like(binary)
+    for index in range(1, count):
+        if stats[index, cv2.CC_STAT_AREA] <= limit:
+            keep[labels == index] = True
+    return keep
 
 
 def _polygon_bbox(

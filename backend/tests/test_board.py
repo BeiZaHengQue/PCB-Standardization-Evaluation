@@ -20,6 +20,7 @@ from backend.vision.board import (
     CODE_INVALID_IMAGE,
     CODE_NOT_FOUND,
     BoardOptions,
+    _tighten_rectified,
     extract_board,
 )
 
@@ -422,3 +423,62 @@ def test_geometry_outputs_are_consistent() -> None:
         ]
     )
     assert np.allclose(projected, expected, atol=1.0)
+
+
+def _rect_mask(
+    height: int, width: int, x0: int, y0: int, x1: int, y1: int
+) -> np.ndarray:
+    mask = np.zeros((height, width), dtype=np.uint8)
+    mask[y0:y1, x0:x1] = 255
+    return mask
+
+
+def test_tighten_rectified_crops_to_board_rectangle() -> None:
+    """矩形板紧裁到板面外接矩形，并把左上角平移到原点。"""
+
+    mask = _rect_mask(600, 800, 40, 40, 760, 560)
+
+    tightened = _tighten_rectified(mask, np.eye(3), BoardOptions())
+
+    assert tightened is not None
+    transform, width, height = tightened
+    assert (width, height) == (720, 520)
+    corner = transform @ np.array([40.0, 40.0, 1.0])
+    assert corner[0] == pytest.approx(0.0, abs=1.0)
+    assert corner[1] == pytest.approx(0.0, abs=1.0)
+
+
+def test_tighten_rectified_skips_when_disabled() -> None:
+    mask = _rect_mask(600, 800, 40, 40, 760, 560)
+
+    options = BoardOptions(tight_crop=False)
+
+    assert _tighten_rectified(mask, np.eye(3), options) is None
+
+
+def test_tighten_rectified_straightens_tilted_board() -> None:
+    """四边形检测成轴对齐外接框时，板面在矫正图里仍是斜的，紧裁要回正。
+
+    12° 斜板若不回正，外接尺寸约 821×677；回正后应贴回 720×520。
+    """
+
+    mask = np.zeros((900, 900), dtype=np.uint8)
+    corners = cv2.boxPoints(((450.0, 450.0), (720.0, 520.0), 12.0))
+    cv2.fillPoly(mask, [corners.astype(np.int32)], 255)
+
+    tightened = _tighten_rectified(mask, np.eye(3), BoardOptions())
+
+    assert tightened is not None
+    _, width, height = tightened
+    short_side, long_side = sorted((width, height))
+    assert short_side == pytest.approx(520, abs=25)
+    assert long_side == pytest.approx(720, abs=25)
+
+
+def test_tighten_rectified_skips_round_board() -> None:
+    """圆板拟合不出矩形四边，紧裁返回 None，由调用方按原轮廓填白。"""
+
+    mask = np.zeros((700, 700), dtype=np.uint8)
+    cv2.circle(mask, (350, 350), 280, 255, -1)
+
+    assert _tighten_rectified(mask, np.eye(3), BoardOptions()) is None

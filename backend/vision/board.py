@@ -1006,8 +1006,9 @@ def _tighten_rectified(
     transform = np.eye(3, dtype=np.float64)
     if abs(math.degrees(tilt)) >= opts.tight_crop_min_tilt:
         # 透视四边形往往是轴对齐的外接矩形，板面在矫正图里仍是斜的；
-        # 按拟合四边的倾角回正，板边才会平行于输出画布。
-        final, transform = _rotate_mask(final, math.degrees(-tilt))
+        # 按拟合四边的倾角回正，板边才会平行于输出画布。tilt 的定义见
+        # _fit_edges：正值对应板面在图像坐标里顺时针倾斜，转 +tilt 度回正。
+        final, transform = _rotate_mask(final, math.degrees(tilt))
 
     rows, cols = np.nonzero(final)
     if rows.size == 0:
@@ -1090,9 +1091,12 @@ def _fit_edges(binary: np.ndarray) -> tuple[np.ndarray, float] | None:
         if point is None:
             return None
         corners.append(point)
+    # 左右边界拟合 x = a*y + b，上下边界拟合 y = a*x + b，两者的斜率方向约定
+    # 相反；直接相加会把板面倾角抵消成 0（12° 斜板只算出 1.2°）。统一取
+    # 「板边相对画布的倾角」再平均：左右边取 -atan(a)，上下边取 +atan(a)。
     tilt = (
-        math.atan(left_line[0])
-        + math.atan(right_line[0])
+        -math.atan(left_line[0])
+        - math.atan(right_line[0])
         + math.atan(top_line[0])
         + math.atan(bottom_line[0])
     ) / 4.0

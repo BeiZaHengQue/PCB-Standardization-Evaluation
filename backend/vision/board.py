@@ -54,8 +54,12 @@ class BoardOptions:
     回正的最小倾角（度），更小的倾斜忽略，省掉一次插值。
     ``tight_crop_min_cover`` 是拟合矩形对原板面的覆盖率下限，低于它说明板不是
     矩形（圆板、异形板），跳过紧裁以免切掉板面。``tight_crop_outlier_ratio`` 是
-    单个凸出块占矫正画布的面积上限，超过按背景处理。``background_color`` 是
-    跳过紧裁时板面以外像素的填充色。
+    单个凸出块占矫正画布的面积上限，超过按背景处理。
+    ``tight_crop_protrusion_min_area`` 是凸出块的最小面积：板边外背景带的碎点
+    面积只有几十像素，全保留会把框一路撑到画布边缘。``tight_crop_protrusion_max_gap``
+    要求凸出块与拟合矩形相距不超过该值（像素），``tight_crop_protrusion_max_overshoot``
+    限制凸出块越过拟合边的最大距离，用来挡掉贴着矩形但一直延伸到背景里的
+    细长噪声。``background_color`` 是跳过紧裁时板面以外像素的填充色。
     """
 
     max_working_dimension: int = 2000
@@ -88,6 +92,9 @@ class BoardOptions:
     tight_crop: bool = True
     tight_crop_min_cover: float = 0.95
     tight_crop_outlier_ratio: float = 0.01
+    tight_crop_protrusion_min_area: int = 100
+    tight_crop_protrusion_max_gap: float = 4.0
+    tight_crop_protrusion_max_overshoot: int = 20
     tight_crop_min_tilt: float = 0.1
     morph_kernel_ratio: float = 0.005
     min_side_pixels: int = 48
@@ -1141,17 +1148,53 @@ def _line_meet(
 def _protrusion_mask(
     binary: np.ndarray, fitted: np.ndarray, opts: BoardOptions
 ) -> np.ndarray:
-    """拟合矩形外的原板面小块（凸出板边的端子、板角隔离柱）。"""
+    """拟合矩形外的原板面小块（凸出板边的端子、板角隔离柱）。
+
+    板边外残留的背景带会碎成几十到几百像素的小点，原样保留会把紧裁框一路
+    撑到画布边缘。真实凸出块贴着拟合矩形、离板边不远，因此按面积、到矩形的
+    距离和越过板边的距离三重过滤；背景碎点通常很远或很细长。
+    """
 
     extra = (binary & ~fitted).astype(np.uint8)
     if not extra.any():
         return np.zeros_like(binary)
+    height, width = fitted.shape
     count, labels, stats, _ = cv2.connectedComponentsWithStats(extra, connectivity=8)
     limit = opts.tight_crop_outlier_ratio * binary.size
-    keep = np.zeros_like(binary)
+    to_fitted = cv2.distanceTransform((~fitted).astype(np.uint8), cv2.DIST_L2, 5)
+    has_row = fitted.any(axis=1)
+    has_col = fitted.any(axis=0)
+    lefts = np.where(has_row, np.argmax(fitted, axis=1), 0)
+    rights = np.where(
+        has_row, width - 1 - np.argmax(fitted[:, ::-1], axis=1), width - 1
+    )
+    tops = np.where(has_col, np.argmax(fitted, axis=0), 0)
+    bottoms = np.where(
+        has_col, height - 1 - np.argmax(fitted[::-1, :], axis=0), height - 1
+    )
+    keep = np.zeros_like(fitted)
     for index in range(1, count):
-        if stats[index, cv2.CC_STAT_AREA] <= limit:
-            keep[labels == index] = True
+        area = int(stats[index, cv2.CC_STAT_AREA])
+        if area > limit or area < opts.tight_crop_protrusion_min_area:
+            continue
+        x, y, w, h = (int(v) for v in stats[index, :4])
+        region = labels[y : y + h, x : x + w] == index
+        rows, cols = np.nonzero(region)
+        rows += y
+        cols += x
+        if float(to_fitted[rows, cols].min()) > opts.tight_crop_protrusion_max_gap:
+            continue
+        overshoot = np.maximum.reduce(
+            [
+                lefts[rows] - cols,
+                cols - rights[rows],
+                tops[cols] - rows,
+                rows - bottoms[cols],
+            ]
+        )
+        if int(overshoot.max()) > opts.tight_crop_protrusion_max_overshoot:
+            continue
+        keep[y : y + h, x : x + w] |= region
     return keep
 
 

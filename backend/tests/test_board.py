@@ -20,6 +20,7 @@ from backend.vision.board import (
     CODE_INVALID_IMAGE,
     CODE_NOT_FOUND,
     BoardOptions,
+    _protrusion_mask,
     _tighten_rectified,
     extract_board,
 )
@@ -482,3 +483,56 @@ def test_tighten_rectified_skips_round_board() -> None:
     cv2.circle(mask, (350, 350), 280, 255, -1)
 
     assert _tighten_rectified(mask, np.eye(3), BoardOptions()) is None
+
+
+def _protrusion_fixture() -> tuple[np.ndarray, np.ndarray]:
+    """400×400 画布：板面矩形 50..349，外加三类拟合矩形外的块。"""
+
+    mask = np.zeros((400, 400), dtype=np.uint8)
+    mask[50:350, 50:350] = 255
+    mask[150:170, 30:50] = 255  # 贴左边的端子，20×20
+    mask[200:205, 351:356] = 255  # 贴着拟合边的小碎点，5×5
+    mask[370:374, 300:380] = 255  # 底边外细长条，远离拟合边
+    mask[20:26, 370:376] = 255  # 右上角远处的背景碎点
+    fitted = np.zeros((400, 400), dtype=bool)
+    fitted[50:350, 50:350] = True
+    return mask > 127, fitted
+
+
+def test_protrusion_mask_keeps_terminal_touching_board_edge() -> None:
+    binary, fitted = _protrusion_fixture()
+
+    keep = _protrusion_mask(binary, fitted, BoardOptions())
+
+    assert keep[160, 40]
+
+
+def test_protrusion_mask_drops_specks_by_area_gap_and_overshoot() -> None:
+    """面积过小、离拟合矩形太远、越出太多的碎点都不参与外扩。"""
+
+    binary, fitted = _protrusion_fixture()
+
+    keep = _protrusion_mask(binary, fitted, BoardOptions())
+
+    assert not keep[202, 353]  # 紧跟拟合边但面积 25px
+    assert not keep[372, 340]  # 底边外细长条，外伸超过 20px
+    assert not keep[23, 373]  # 右上角远处碎点
+
+
+def test_protrusion_mask_filters_can_be_disabled() -> None:
+    """把三重过滤放空，退化成原来的「面积不超过上限就保留」。"""
+
+    binary, fitted = _protrusion_fixture()
+    options = BoardOptions(
+        tight_crop_protrusion_min_area=0,
+        tight_crop_protrusion_max_gap=1e9,
+        tight_crop_protrusion_max_overshoot=10**9,
+    )
+
+    keep = _protrusion_mask(binary, fitted, options)
+
+    assert keep[202, 353]
+    assert keep[372, 340]
+    assert keep[23, 373]
+
+

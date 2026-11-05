@@ -24,6 +24,7 @@ from backend.vision.board import (
     _background_wall,
     _edge_ring,
     _protrusion_mask,
+    _quad_axis_aligned,
     _select_background_wall,
     _tighten_rectified,
     extract_board,
@@ -478,6 +479,35 @@ def test_tighten_rectified_straightens_tilted_board() -> None:
     short_side, long_side = sorted((width, height))
     assert short_side == pytest.approx(520, abs=25)
     assert long_side == pytest.approx(720, abs=25)
+
+
+def test_tighten_rectified_keeps_tilt_when_quad_already_rotated() -> None:
+    """四边形自带旋转时矫正后板边已轴对齐，mask 边缘的拟合倾角不可信。
+
+    同样的 12° 斜板，禁止回正后应保持外接框尺寸（约 821×677），
+    而不是被"回正"到 720×520。
+    """
+
+    mask = np.zeros((900, 900), dtype=np.uint8)
+    corners = cv2.boxPoints(((450.0, 450.0), (720.0, 520.0), 12.0))
+    cv2.fillPoly(mask, [corners.astype(np.int32)], 255)
+
+    tightened = _tighten_rectified(mask, np.eye(3), BoardOptions(), allow_tilt=False)
+
+    assert tightened is not None
+    _, width, height = tightened
+    # 回正后应贴着 720×520；不回正时外接框明显更宽（实测约 786×660）。
+    assert max(width, height) > 760
+    assert min(width, height) > 540
+
+
+def test_quad_axis_aligned_detects_rotation() -> None:
+    aligned = np.array([[10.0, 10.0], [90.0, 10.0], [90.0, 50.0], [10.0, 50.0]])
+    assert _quad_axis_aligned(aligned, 1.0)
+
+    rotated = cv2.boxPoints(((50.0, 30.0), (80.0, 40.0), 12.0)).astype(np.float32)
+    assert not _quad_axis_aligned(rotated, 1.0)
+    assert _quad_axis_aligned(rotated, -1.0)
 
 
 def test_tighten_rectified_skips_round_board() -> None:

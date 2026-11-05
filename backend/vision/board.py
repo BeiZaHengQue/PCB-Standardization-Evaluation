@@ -110,6 +110,7 @@ class BoardOptions:
     tight_crop_protrusion_max_gap: float = 4.0
     tight_crop_protrusion_max_overshoot: int = 20
     tight_crop_min_tilt: float = 0.1
+    tight_crop_quad_axis_tolerance: float = 1.0
     morph_kernel_ratio: float = 0.005
     min_side_pixels: int = 48
     max_output_dimension: int = 8000
@@ -299,7 +300,12 @@ def extract_board(
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=0,
     )
-    tightened = _tighten_rectified(rectified_mask, homography, opts)
+    tightened = _tighten_rectified(
+        rectified_mask,
+        homography,
+        opts,
+        allow_tilt=_quad_axis_aligned(quad, opts.tight_crop_quad_axis_tolerance),
+    )
     if tightened is not None:
         # 紧裁 + 回正后的画布就是板面外接矩形：矩形内原样保留，不再按真实轮廓
         # 压色，免得凸出板边的隔离柱、端子被掩码吃掉。回正会转到原矫正画布之外，
@@ -1043,10 +1049,31 @@ def _apply_mask(
     return np.clip(blended, 0, 255).astype(np.uint8)
 
 
+def _quad_axis_aligned(quad: np.ndarray, tolerance_deg: float) -> bool:
+    """四边形四条边是否都平行于画布坐标轴（允许 ``tolerance_deg`` 偏差）。
+
+    四边形是矫正坐标系：它自带旋转时，透视矫正已经把板边摆正，矫正图里再按
+    掩码边缘拟合出的倾角只反映分割形变（板角被啃掉、板边被啃得深浅不一），
+    是假倾斜，按它回正反而把端正的板边转斜。只有四边形本身轴对齐（板摆得
+    很正、四边形被近似成外接框）时，矫正图里才可能残留真实倾斜。
+    ``tolerance_deg < 0`` 时不做限制，始终允许回正。
+    """
+
+    if tolerance_deg < 0:
+        return True
+    for index in range(4):
+        vector = quad[(index + 1) % 4] - quad[index]
+        angle = abs(math.degrees(math.atan2(float(vector[1]), float(vector[0])))) % 90.0
+        if min(angle, 90.0 - angle) > tolerance_deg:
+            return False
+    return True
+
+
 def _tighten_rectified(
     mask: np.ndarray,
     homography: np.ndarray,
     opts: BoardOptions,
+    allow_tilt: bool = True,
 ) -> tuple[np.ndarray, int, int] | None:
     """算出「矫正坐标 → 板面外接矩形」的变换和输出尺寸。
 
@@ -1054,6 +1081,9 @@ def _tighten_rectified(
     矩形，逐行/逐列取板面边界、剔除离群（端子凸出、局部凹陷）后鲁棒拟合出
     四条边，再按拟合倾角把板面回正，最后把矩形外扩到囊括所有凸出块（接线
     端子、板角隔离柱）。矩形内不作任何压色，因此隔离柱与端子必然保留。
+
+    ``allow_tilt`` 为假时不按拟合倾角回正：调用方已经确认透视四边形自带
+    旋转，矫正后的板边理应轴对齐，此时的拟合倾角不可信。
 
     拟合覆盖率低于 ``tight_crop_min_cover`` 时说明板不是矩形（圆板、异形板），
     返回 ``None``，由调用方按原轮廓处理。
@@ -1078,7 +1108,7 @@ def _tighten_rectified(
 
     final = fitted | _protrusion_mask(binary, fitted, opts)
     transform = np.eye(3, dtype=np.float64)
-    if abs(math.degrees(tilt)) >= opts.tight_crop_min_tilt:
+    if allow_tilt and abs(math.degrees(tilt)) >= opts.tight_crop_min_tilt:
         # 透视四边形往往是轴对齐的外接矩形，板面在矫正图里仍是斜的；
         # 按拟合四边的倾角回正，板边才会平行于输出画布。tilt 的定义见
         # _fit_edges：正值对应板面在图像坐标里顺时针倾斜，转 +tilt 度回正。

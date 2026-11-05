@@ -42,9 +42,16 @@ class BoardOptions:
     ``background_edge_high`` / ``background_wall_dilate`` 是构成墙的 Canny
     阈值和膨胀半径。``background_guard_ratio`` 是生长结果的保护阈值：被标成
     背景的轮廓内像素超过轮廓面积这个比例时，认为板面与桌面同色、被一起长成了
-    背景，退回“轮廓内只允许色近背景的像素生长”的保守判据。``gap_fill_small_ratio``
-    以下的缺口即使长成了背景也整块补回（板角隔离柱）。``quad_overshoot_warn_ratio``
-    是矫正四边形面积超出板面凸包的告警阈值：超过说明四角可能带进背景。
+    背景，退回“轮廓内只允许色近背景的像素生长”的保守判据。
+    ``background_smooth_size`` 是算墙之前对图像做中值滤波的核大小：桌面细纹理
+    会在墙里打出空洞，生长顺空洞漏进板边，形成一圈压不掉的背景带。
+    ``background_band_px`` / ``background_band_factor`` / ``background_band_force``
+    是轮廓边界带的处理：板边阴影与板面同色系但更接近桌面，边界带（到轮廓
+    距离不超过 ``background_band_px``）内只有距离超过 ``threshold`` 的
+    ``background_band_factor`` 倍才受保护，低于 ``background_band_force`` 倍的
+    直接判背景。``gap_fill_small_ratio`` 以下的缺口即使长成了背景也整块补回
+    （板角隔离柱）。``quad_overshoot_warn_ratio`` 是矫正四边形面积超出板面凸包的
+    告警阈值：超过说明四角可能带进背景。
 
     ``tight_crop`` 控制矫正后是否裁到板面外接矩形：透视四边形是外接的，直接
     输出会在板边外留一圈背景。先在矫正坐标系里逐行/逐列取板面边界、鲁棒拟合
@@ -85,6 +92,13 @@ class BoardOptions:
     background_edge_high: int = 120
     background_wall_dilate: int = 2
     background_guard_ratio: float = 0.15
+    background_smooth_size: int = 5
+    background_edge_ring_ratio: float = 0.12
+    background_noise_wall_ratio: float = 0.30
+    background_noise_smooth_ratio: float = 0.05
+    background_band_px: int = 30
+    background_band_factor: float = 2.5
+    background_band_force: float = 2.0
     background_color: tuple[int, int, int] = (255, 255, 255)
     gap_fill_max_ratio: float = 0.09
     gap_fill_small_ratio: float = 0.005
@@ -840,6 +854,59 @@ def _content_mask(
     return _fill_small_gaps(board, quad_mask, outline, opts, background)
 
 
+def _background_wall(image: np.ndarray, opts: BoardOptions) -> np.ndarray:
+    """Lab 相邻像素差与 Canny 边缘构成的“墙”，膨胀后保证连续。"""
+
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+    diff_h = np.linalg.norm(lab[:, 1:] - lab[:, :-1], axis=2)
+    diff_v = np.linalg.norm(lab[1:] - lab[:-1], axis=2)
+    wall = np.zeros(image.shape[:2], dtype=bool)
+    wall[:, 1:] |= diff_h > opts.background_wall_distance
+    wall[1:] |= diff_v > opts.background_wall_distance
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    wall |= cv2.Canny(gray, opts.background_edge_low, opts.background_edge_high) > 0
+    size = opts.background_wall_dilate * 2 + 1
+    return cv2.dilate(wall.astype(np.uint8), np.ones((size, size), np.uint8)) > 0
+
+
+def _select_background_wall(image: np.ndarray, opts: BoardOptions) -> np.ndarray:
+    """选用于背景生长的墙：桌面噪声打满时改用平滑图的墙。
+
+    桌面细纹理会在墙里留下密集成片的小孔，生长顺孔漏进板边，板边留一圈
+    压不掉的背景带。只有「原墙很密、平滑后几乎消失」才认定原墙整片是噪声；
+    真实板边被平滑后会残留明显边缘，此时保留原图墙，避免紧裁框跟着变化。
+    """
+
+    wall = _background_wall(image, opts)
+    if opts.background_smooth_size < 3:
+        return wall
+    ring = _edge_ring(image.shape[:2], opts.background_edge_ring_ratio)
+    if not ring.any():
+        return wall
+    if float(wall[ring].mean()) <= opts.background_noise_wall_ratio:
+        return wall
+    size = min(opts.background_smooth_size, min(image.shape[:2]) | 1)
+    if size < 3:
+        return wall
+    smooth_wall = _background_wall(cv2.medianBlur(image, size), opts)
+    if float(smooth_wall[ring].mean()) >= opts.background_noise_smooth_ratio:
+        return wall
+    return smooth_wall
+
+
+def _edge_ring(shape: tuple[int, int], ratio: float) -> np.ndarray:
+    """画面四周宽度为 ``ratio * 短边`` 的环带，用来估计桌面区域的墙密度。"""
+
+    height, width = shape
+    band = max(8, int(round(min(height, width) * ratio)))
+    ring = np.zeros(shape, dtype=bool)
+    ring[:band] = True
+    ring[-band:] = True
+    ring[:, :band] = True
+    ring[:, -band:] = True
+    return ring
+
+
 def _background_mask(
     image: np.ndarray,
     contour_mask: np.ndarray,
@@ -863,16 +930,7 @@ def _background_mask(
     画面边缘取不到种子（板贴边）时返回空掩码，调用方沿用颜色判据。
     """
 
-    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
-    diff_h = np.linalg.norm(lab[:, 1:] - lab[:, :-1], axis=2)
-    diff_v = np.linalg.norm(lab[1:] - lab[:-1], axis=2)
-    wall = np.zeros(image.shape[:2], dtype=bool)
-    wall[:, 1:] |= diff_h > opts.background_wall_distance
-    wall[1:] |= diff_v > opts.background_wall_distance
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    wall |= cv2.Canny(gray, opts.background_edge_low, opts.background_edge_high) > 0
-    size = opts.background_wall_dilate * 2 + 1
-    wall = cv2.dilate(wall.astype(np.uint8), np.ones((size, size), np.uint8)) > 0
+    wall = _select_background_wall(image, opts)
 
     background = _grow_from_edges(~wall)
     contour_area = int(np.count_nonzero(contour_mask))
@@ -880,7 +938,16 @@ def _background_mask(
         claimed = int(np.count_nonzero(background & (contour_mask > 0)))
         if claimed / contour_area > opts.background_guard_ratio:
             inside = (contour_mask > 0) & (distance >= threshold)
+            near = np.zeros_like(inside)
+            if opts.background_band_px > 0:
+                border = cv2.distanceTransform(contour_mask, cv2.DIST_L2, 5)
+                near = (contour_mask > 0) & (border <= opts.background_band_px)
+                inside &= ~(near & (distance < threshold * opts.background_band_factor))
             background = _grow_from_edges(~wall & ~inside)
+            if opts.background_band_px > 0 and opts.background_band_force > 0:
+                # 板边倒角/阴影与板面之间色差明确，墙会挡住生长，但它们的颜色
+                # 仍明显偏桌面；边界带内按颜色直接判背景，避免板边留一圈。
+                background |= near & (distance < threshold * opts.background_band_force)
     return background
 
 

@@ -20,7 +20,11 @@ from backend.vision.board import (
     CODE_INVALID_IMAGE,
     CODE_NOT_FOUND,
     BoardOptions,
+    _background_mask,
+    _background_wall,
+    _edge_ring,
     _protrusion_mask,
+    _select_background_wall,
     _tighten_rectified,
     extract_board,
 )
@@ -536,3 +540,53 @@ def test_protrusion_mask_filters_can_be_disabled() -> None:
     assert keep[23, 373]
 
 
+def test_select_background_wall_smooths_only_noise_filled_walls() -> None:
+    """桌面细噪声把墙打满时改用平滑墙；有真实结构的墙保持原样。"""
+
+    rng = np.random.default_rng(11)
+    base = np.full((400, 400, 3), 190, dtype=np.float64)
+    base += rng.normal(0.0, 8.0, base.shape[:2])[..., None]
+    noisy = np.clip(base, 0, 255).astype(np.uint8)
+    noisy[150:250, 150:250] = (40, 120, 50)
+    ok, buffer = cv2.imencode(".jpg", noisy, [cv2.IMWRITE_JPEG_QUALITY, 70])
+    assert ok
+    noisy = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+
+    clean = np.full((400, 400, 3), 190, dtype=np.uint8)
+    clean[150:250, 150:250] = (40, 120, 50)
+
+    options = BoardOptions()
+    ring = _edge_ring(noisy.shape[:2], options.background_edge_ring_ratio)
+    raw_noisy = _background_wall(noisy, options)
+    selected_noisy = _select_background_wall(noisy, options)
+    assert float(raw_noisy[ring].mean()) > options.background_noise_wall_ratio
+    assert float(selected_noisy[ring].mean()) < options.background_noise_smooth_ratio
+
+    raw_clean = _background_wall(clean, options)
+    selected_clean = _select_background_wall(clean, options)
+    assert np.array_equal(selected_clean, raw_clean)
+
+
+def test_background_band_presses_shadow_off_board_edge() -> None:
+    """guard 触发时，轮廓边界带里色近桌面的板边阴影判背景，板面保留。
+
+    阴影与桌面、阴影与板面之间都有明确边缘，生长被墙挡住；轮廓把桌面包
+    进来保证 guard 触发，边界带内按颜色直接压掉阴影。
+    """
+
+    image = np.full((300, 300, 3), 190, dtype=np.uint8)
+    image[100:200, 88:200] = (150, 158, 150)  # 板边 12px 阴影
+    image[100:200, 100:200] = (40, 120, 50)  # 板面
+
+    contour = np.zeros((300, 300), dtype=np.uint8)
+    contour[80:220, 80:220] = 255  # 轮廓把板边一圈桌面也算进来
+    distance = np.full((300, 300), 5.0, dtype=np.float32)
+    distance[100:200, 88:200] = 30.0
+    distance[100:200, 100:200] = 90.0
+
+    background = _background_mask(
+        image, contour, distance, 20.0, BoardOptions()
+    )
+
+    assert background[150, 92]  # 阴影判背景
+    assert not background[150, 150]  # 板面保留

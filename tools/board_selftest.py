@@ -396,6 +396,9 @@ def compare_baseline(
         "iou": 0.002,
         "angle_error": 0.05,
         "size_error": 0.002,
+        # 紧裁边界要经过旋转插值和 bbox 取整，±2px 是数值噪声；真实回归
+        # （板面被切或框被背景撑大）是几十像素起步。
+        "rectified": 2,
     }
     for group in ("sessions", "synthetic"):
         expected_group = baseline.get(group, {})
@@ -415,6 +418,14 @@ def compare_baseline(
                 tolerance = tolerances.get(key)
                 if tolerance is not None and isinstance(want, (int, float)) and isinstance(got, (int, float)):
                     if abs(want - got) > tolerance:
+                        problems.append(
+                            f"{group}/{name} {key}: 期望 {want!r}，实际 {got!r}"
+                        )
+                elif tolerance is not None and isinstance(want, (list, tuple)) and isinstance(got, (list, tuple)):
+                    if len(want) != len(got) or any(
+                        abs(float(a) - float(b)) > tolerance
+                        for a, b in zip(want, got)
+                    ):
                         problems.append(
                             f"{group}/{name} {key}: 期望 {want!r}，实际 {got!r}"
                         )

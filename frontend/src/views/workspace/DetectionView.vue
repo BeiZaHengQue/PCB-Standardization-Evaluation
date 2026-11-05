@@ -22,7 +22,6 @@ const {
   loading,
   error,
   submitting,
-  uploading,
   actionMessage,
   actionError,
   isSelected,
@@ -30,14 +29,12 @@ const {
   loadAll,
   loadPool,
   submitSelected,
-  uploadAndDetect,
   loadRecordDetail,
   resetJobs,
 } = useDetection()
 
 const detail = ref(null)
 const detailLoading = ref(false)
-const fileInput = ref(null)
 
 const feedback = computed(() => actionError.value || actionMessage.value)
 const feedbackTone = computed(() => (actionError.value ? 'error' : 'success'))
@@ -53,14 +50,9 @@ const evaluationText = computed(() => {
   return `元件结论：${evaluation.message || evaluation.reason || '未输出'}`
 })
 
-function openFilePicker() {
-  fileInput.value?.click()
-}
-
-async function onFilesPicked(event) {
-  const files = Array.from(event.target.files || [])
-  event.target.value = ''
-  await uploadAndDetect(files)
+async function onKitChange() {
+  resetJobs()
+  await loadPool()
 }
 
 async function showDetail(job) {
@@ -91,11 +83,10 @@ onMounted(loadAll)
         <p class="detection-view__eyebrow">Detection</p>
         <h2 class="detection-view__title">开始检测</h2>
         <p class="detection-view__sub">
-          选已发布套件 → 从待测池挑图（或现场上传）→ 一张图一条记录，按顺序串行检测
+          选已发布套件 → 从套件内待测图挑图 → 一张图一条记录，按顺序串行检测
         </p>
       </div>
       <div class="detection-view__head-actions">
-        <RouterLink class="detection-view__link" to="/workspace/inbox">未分配池</RouterLink>
         <RouterLink class="detection-view__link" to="/workspace/kits">套件库</RouterLink>
       </div>
     </header>
@@ -108,35 +99,19 @@ onMounted(loadAll)
 
     <template v-else>
       <div class="detection-toolbar">
-        <select v-model="kitId" class="detection-toolbar__select" @change="resetJobs">
+        <select v-model="kitId" class="detection-toolbar__select" @change="onKitChange">
           <option v-for="kit in kits" :key="kit.id" :value="kit.id">{{ kit.name }}</option>
         </select>
         <button
           type="button"
           class="detection-toolbar__primary"
-          :disabled="!selectedCount || submitting || uploading"
+          :disabled="!selectedCount || submitting"
           @click="submitSelected"
         >
           {{ submitting ? '提交中…' : `检测选中（${selectedCount}）` }}
         </button>
-        <button
-          type="button"
-          class="detection-toolbar__ghost"
-          :disabled="uploading || submitting"
-          @click="openFilePicker"
-        >
-          {{ uploading ? '上传中…' : '上传并检测' }}
-        </button>
-        <input
-          ref="fileInput"
-          class="detection-toolbar__file"
-          type="file"
-          accept="image/*"
-          multiple
-          @change="onFilesPicked"
-        />
         <button type="button" class="detection-toolbar__ghost" :disabled="loading" @click="loadPool">
-          刷新图片池
+          刷新套件图片
         </button>
         <span v-if="feedback" class="detection-toolbar__message" :class="`is-${feedbackTone}`">
           {{ feedback }}
@@ -147,11 +122,11 @@ onMounted(loadAll)
         :loading="loading"
         :error="error"
         :empty="!loading && !error && images.length === 0"
-        empty-text="待测池是空的：手机拍完会自动进来，也可以在右上角现场上传。"
+        empty-text="当前套件还没有待测图：回到套件创建向导扫码传待测图。"
         @retry="loadPool"
       >
         <p class="detection-view__pool-hint">
-          待测池共 {{ meta.total }} 张 · 检测成功后池里那张才会删除，失败会保留
+          套件内待测图共 {{ meta.total }} 张 · 检测记录会保留在套件里
         </p>
         <div class="detection-grid">
           <article

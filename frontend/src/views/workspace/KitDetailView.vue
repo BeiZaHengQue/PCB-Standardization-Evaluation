@@ -2,11 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { kitDetailViewApi } from '../../api/kitdetailview_api.js'
-import { uploadViewApi } from '../../api/uploadview_api.js'
+import { annotateViewApi } from '../../api/annotateview_api.js'
 import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
-import InboxPoolPanel from '../../components/InboxPoolPanel.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
+import { boxStyle } from '../../utils/annotation.js'
 import { formatDate, formatFileSize } from '../../utils/format.js'
 
 const route = useRoute()
@@ -15,22 +15,17 @@ const kitId = computed(() => route.params.kitId)
 
 const kit = ref(null)
 const images = ref([])
+const annotations = ref([])
 const loading = ref(false)
 const error = ref(null)
 
-const pendingItems = ref([])
-let pendingSeq = 0
-const fileInput = ref(null)
-// 上传目标池：与「上传图片」页一致，标准池建套件用、待测池检测用。
-const uploadRole = ref('detection')
-const uploading = ref(false)
-const uploadError = ref(null)
-const uploadNotice = ref('')
 const deletingId = ref('')
 const previewImage = ref(null)
-const inboxPool = ref(null)
 const publishing = ref(false)
 const publishError = ref(null)
+const annotationStage = ref(null)
+const annotationImage = ref(null)
+const annotationCanvasStyle = ref({})
 
 const pipeline = ref({
   active: false,
@@ -60,6 +55,37 @@ const standardImage = computed(() => kit.value?.standard_image || null)
 const testImages = computed(() =>
   images.value.filter((image) => image.id !== standardImage.value?.id),
 )
+const annotationPreview = computed(() => {
+  const items = annotations.value.filter((item) => item?.bbox_norm)
+  if (!items.length) return null
+
+  const template = kit.value?.standard_template
+  const standard = standardImage.value
+  const preferredId = template?.rectified_image_id || standard?.id || ''
+  const imageId = items.some((item) => item.image_id === preferredId)
+    ? preferredId
+    : items[0].image_id
+
+  let image = null
+  if (template?.rectified_image_id === imageId) {
+    image = {
+      id: imageId,
+      relative_url: template.rectified_image_url,
+      original_filename: `模板矫正图 v${template.version}`,
+    }
+  } else if (standard?.id === imageId) {
+    image = standard
+  } else {
+    image = images.value.find((item) => item.id === imageId) || null
+  }
+  if (!image?.relative_url) return null
+
+  return {
+    image,
+    annotations: items.filter((item) => item.image_id === imageId),
+    total: items.length,
+  }
+})
 const locked = computed(() => kit.value?.status === 'ready')
 const annotationSummary = computed(
   () => kit.value?.annotation_summary || { total: 0, confirmed: 0 },
@@ -69,83 +95,23 @@ async function load() {
   loading.value = true
   error.value = null
   try {
-    const [kitPayload, imagePayload] = await Promise.all([
+    const [kitPayload, imagePayload, annotationPayload] = await Promise.all([
       kitDetailViewApi.getKit(kitId.value),
       kitDetailViewApi.listImages(kitId.value, { limit: 100 }),
+      annotateViewApi
+        .listAnnotations(kitId.value, { limit: 500 })
+        .catch(() => ({ data: [] })),
     ])
     kit.value = kitPayload?.data || null
     images.value = imagePayload?.data || []
+    annotations.value = annotationPayload?.data || []
   } catch (err) {
     kit.value = null
     images.value = []
+    annotations.value = []
     error.value = err
   } finally {
     loading.value = false
-  }
-}
-
-function onFilesChange(event) {
-  const files = Array.from(event.target.files || [])
-  files.forEach((file) => {
-    if (!file.type.startsWith('image/') && !/\.(heic|heif)$/i.test(file.name)) return
-    pendingItems.value.push({
-      key: ++pendingSeq,
-      file,
-      previewUrl: URL.createObjectURL(file),
-      status: 'pending',
-      error: null,
-    })
-  })
-  event.target.value = ''
-  uploadError.value = null
-  uploadNotice.value = ''
-}
-
-function removePending(key) {
-  const item = pendingItems.value.find((entry) => entry.key === key)
-  if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl)
-  pendingItems.value = pendingItems.value.filter((entry) => entry.key !== key)
-}
-
-async function uploadPending() {
-  if (!pendingItems.value.length) {
-    uploadError.value = '请先选择图片'
-    return
-  }
-
-  uploading.value = true
-  uploadError.value = null
-  uploadNotice.value = ''
-  let success = 0
-  let failed = 0
-  try {
-    for (const item of [...pendingItems.value]) {
-      if (item.status === 'uploading') continue
-      item.status = 'uploading'
-      item.error = null
-      try {
-        await uploadViewApi.upload(item.file, uploadRole.value)
-        item.status = 'success'
-        success += 1
-      } catch (err) {
-        item.status = 'error'
-        item.error = err
-        uploadError.value = err
-        failed += 1
-      }
-    }
-
-    const completed = pendingItems.value.filter((item) => item.status === 'success')
-    completed.forEach((item) => {
-      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
-    })
-    pendingItems.value = pendingItems.value.filter((item) => item.status !== 'success')
-    uploadNotice.value = `已上传 ${success} 张到未分配池${
-      failed ? `，${failed} 张失败` : ''
-    }。请在上方未分配池中选择标准图 / 待测图并分配。`
-    await inboxPool.value?.reload()
-  } finally {
-    uploading.value = false
   }
 }
 
@@ -283,6 +249,45 @@ async function onPoolAssigned(payload) {
   }
 }
 
+async function runStandardSetup() {
+  if (!standardImage.value?.id || pipeline.value.active) return
+  resetPipeline()
+  pipeline.value.active = true
+  try {
+    setStep('processing', 'running')
+    const created = await kitDetailViewApi.createProcessingJob(kitId.value, {
+      image_id: standardImage.value.id,
+    })
+    const processing = await pollJob(
+      (jobId) => kitDetailViewApi.getProcessingJob(jobId),
+      created?.data?.job_id,
+    )
+    const preparationId = processing.result?.preparation_id
+    if (!preparationId) throw new Error('板面处理没有返回 preparation_id')
+    setStep(
+      'processing',
+      'success',
+      processing.result?.quality?.review_required ? '完成，建议复核板面' : '完成',
+    )
+
+    setStep('template', 'running')
+    const frozen = await kitDetailViewApi.freezeTemplate(kitId.value, preparationId)
+    const version = frozen?.data?.template?.version
+    setStep('template', 'success', version ? `v${version}` : '完成')
+    setStep('annotation', 'warning', '模板已生成，请到标注查看手动确认标注')
+    await load()
+  } catch (err) {
+    pipeline.value.error = err.message || '处理失败'
+    const running = pipeline.value.steps.find((step) => step.status === 'running')
+    if (running) {
+      running.status = 'error'
+      running.message = pipeline.value.error
+    }
+  } finally {
+    pipeline.value.active = false
+  }
+}
+
 async function publishKit() {
   if (!window.confirm('发布后套件详情进入只读，确定发布？')) return
   publishing.value = true
@@ -318,20 +323,18 @@ async function removeImage(image) {
   const extra = isStandard ? '这是标准图，删除后标准模板与标注基准会失效。' : ''
   if (
     !window.confirm(
-      `确定删除「${image.original_filename}」？${extra}图片会退回未分配池，不是物理删除。`,
+      `确定移除「${image.original_filename}」？${extra}图片会退回池子，界面上不再显示。`,
     )
   ) {
     return
   }
   deletingId.value = image.id
-  uploadError.value = null
   try {
     await kitDetailViewApi.deleteImage(kitId.value, image.id)
     if (isStandard) resetPipeline()
     await load()
-    await inboxPool.value?.reload()
   } catch (err) {
-    uploadError.value = err
+    window.alert(err.message || '移除失败')
   } finally {
     deletingId.value = ''
   }
@@ -341,25 +344,38 @@ function openImage(image) {
   if (image?.relative_url) previewImage.value = image
 }
 
+/** 让标注容器严格等于图片显示尺寸，百分比标注框才能和图片中点对齐。 */
+function syncAnnotationCanvas(event) {
+  const stage = annotationStage.value
+  const img = event?.target?.naturalWidth ? event.target : annotationImage.value
+  if (!stage || !img?.naturalWidth || !img?.naturalHeight) return
+  const maxWidth = stage.clientWidth
+  const maxHeight = 420
+  if (!maxWidth) return
+  const ratio = img.naturalWidth / img.naturalHeight
+  const width = Math.min(maxWidth, maxHeight * ratio)
+  const height = width / ratio
+  annotationCanvasStyle.value = {
+    width: `${width}px`,
+    height: `${height}px`,
+  }
+}
+
 function onKeydown(event) {
   if (event.key === 'Escape') previewImage.value = null
 }
 
-watch(kitId, async () => {
-  await load()
-  await inboxPool.value?.reload()
-})
+watch(kitId, load)
 
 onMounted(() => {
   load()
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('resize', syncAnnotationCanvas)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
-  pendingItems.value.forEach((item) => {
-    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
-  })
+  window.removeEventListener('resize', syncAnnotationCanvas)
 })
 </script>
 
@@ -387,6 +403,19 @@ onBeforeUnmount(() => {
         <span>更新 {{ formatDate(kit.updated_at) }}</span>
       </div>
       <div v-if="kit" class="kit-detail__actions">
+        <button
+          v-if="!locked"
+          type="button"
+          class="kit-detail__upload"
+          @click="
+            router.push({
+              name: 'workspace-kit-setup',
+              params: { kitId, step: 'upload' },
+            })
+          "
+        >
+          重新上传图片
+        </button>
         <button
           v-if="!locked"
           type="button"
@@ -423,13 +452,6 @@ onBeforeUnmount(() => {
 
     <AsyncState :loading="loading" :error="error" empty-text="套件不存在" @retry="load">
       <div v-if="kit" class="kit-detail__body">
-        <InboxPoolPanel
-          ref="inboxPool"
-          :kit-id="kitId"
-          :disabled="locked"
-          @assigned="onPoolAssigned"
-        />
-
         <section v-if="pipelineVisible && !locked" class="kit-pipeline">
           <div class="kit-pipeline__head">
             <div>
@@ -454,91 +476,6 @@ onBeforeUnmount(() => {
           </ol>
         </section>
 
-        <section v-if="!locked" class="kit-upload">
-          <div class="kit-upload__head">
-            <div>
-              <p class="kit-upload__label">上传图片到未分配池</p>
-              <p class="kit-upload__hint">先进入未分配池，再由你选择作为标准图 / 待测图。</p>
-            </div>
-          </div>
-
-          <div class="kit-upload__role">
-            <span class="kit-upload__role-label">上传到</span>
-            <label class="kit-upload__role-option">
-              <input
-                v-model="uploadRole"
-                type="radio"
-                value="standard"
-                :disabled="locked || uploading"
-              />
-              标准图池（建套件用）
-            </label>
-            <label class="kit-upload__role-option">
-              <input
-                v-model="uploadRole"
-                type="radio"
-                value="detection"
-                :disabled="locked || uploading"
-              />
-              待测图池（检测用）
-            </label>
-          </div>
-
-          <div class="kit-upload__row">
-            <label class="kit-upload__filebox">
-              <input
-                ref="fileInput"
-                type="file"
-                accept="image/*,.heic,.heif"
-                multiple
-                :disabled="locked || uploading"
-                @change="onFilesChange"
-              />
-              <span>选择图片（可多选）</span>
-            </label>
-
-            <button
-              type="button"
-              class="kit-upload__submit"
-              :disabled="!pendingItems.length || locked || uploading"
-              @click="uploadPending"
-            >
-              {{ uploading ? '上传中…' : `上传到未分配池（${pendingItems.length}）` }}
-            </button>
-          </div>
-
-          <p class="kit-upload__hint">
-            上传后图片会进入所选未分配池，在上方切到对应池勾选后再分配。
-          </p>
-
-          <div v-if="pendingItems.length" class="pending-grid">
-            <article v-for="item in pendingItems" :key="item.key" class="pending-card">
-              <img :src="item.previewUrl" :alt="item.file.name" />
-              <div class="pending-card__body">
-                <p class="pending-card__name">{{ item.file.name }}</p>
-                <p class="pending-card__meta">{{ formatFileSize(item.file.size) }}</p>
-                <p v-if="item.error" class="pending-card__error">
-                  {{ item.error.message || item.error }}
-                </p>
-              </div>
-              <button
-                type="button"
-                class="pending-card__remove"
-                :disabled="uploading"
-                @click="removePending(item.key)"
-              >
-                移除
-              </button>
-            </article>
-          </div>
-
-          <p v-if="uploadNotice" class="kit-upload__notice">{{ uploadNotice }}</p>
-          <p v-if="uploadError" class="kit-upload__error">
-            {{ uploadError.message || uploadError }}
-          </p>
-          <p v-if="locked" class="kit-upload__locked">套件已发布，先下线才能改图。</p>
-        </section>
-
         <section class="kit-images">
           <div class="kit-images__head">
             <div>
@@ -551,14 +488,28 @@ onBeforeUnmount(() => {
           <div v-if="standardImage" class="kit-standard">
             <div class="kit-standard__head">
               <p class="kit-standard__label">标准图</p>
-              <button
-                type="button"
-                class="kit-standard__delete"
-                :disabled="locked || deletingId === standardImage.id"
-                @click="removeImage(standardImage)"
-              >
-                {{ deletingId === standardImage.id ? '删除中…' : '删除' }}
-              </button>
+              <div class="kit-standard__actions">
+                <button
+                  v-if="!kit.standard_template"
+                  type="button"
+                  class="kit-standard__process"
+                  :disabled="locked || pipeline.active"
+                  @click="runStandardSetup"
+                >
+                  {{ pipeline.active ? '处理中…' : '开始处理' }}
+                </button>
+                <span v-else class="kit-standard__template">
+                  模板 v{{ kit.standard_template.version }}
+                </span>
+                <button
+                  type="button"
+                  class="kit-standard__delete"
+                  :disabled="locked || deletingId === standardImage.id"
+                  @click="removeImage(standardImage)"
+                >
+                  {{ deletingId === standardImage.id ? '删除中…' : '删除' }}
+                </button>
+              </div>
             </div>
             <img
               :src="fileUrl(standardImage.relative_url)"
@@ -568,6 +519,34 @@ onBeforeUnmount(() => {
             <p class="kit-standard__meta">
               {{ standardImage.original_filename }} · {{ standardImage.width }}×{{ standardImage.height }}
               · {{ formatFileSize(standardImage.size_bytes) }}
+            </p>
+          </div>
+
+          <div v-if="annotationPreview" class="kit-annotation-preview">
+            <div class="kit-annotation-preview__head">
+              <p class="kit-annotation-preview__label">已有标注</p>
+              <span class="kit-annotation-preview__count">
+                {{ annotationPreview.annotations.length }} 个框
+              </span>
+            </div>
+            <div ref="annotationStage" class="kit-annotation-stage">
+              <div class="kit-annotation-canvas" :style="annotationCanvasStyle">
+                <img
+                  ref="annotationImage"
+                  :src="fileUrl(annotationPreview.image.relative_url)"
+                  :alt="annotationPreview.image.original_filename"
+                  @load="syncAnnotationCanvas"
+                />
+                <span
+                  v-for="annotation in annotationPreview.annotations"
+                  :key="annotation.id"
+                  class="kit-annotation-box"
+                  :style="boxStyle(annotation.bbox_norm)"
+                ></span>
+              </div>
+            </div>
+            <p class="kit-annotation-preview__hint">
+              只显示标注框，不显示分类、位号等文字。
             </p>
           </div>
 
@@ -704,6 +683,21 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   margin-top: 4px;
+}
+
+.kit-detail__upload {
+  height: 34px;
+  padding: 0 16px;
+  border: 1px solid rgba(22, 121, 95, 0.25);
+  border-radius: 999px;
+  background: transparent;
+  color: #16795f;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.kit-detail__upload:hover {
+  background: rgba(22, 121, 95, 0.06);
 }
 
 .kit-detail__publish,
@@ -1130,6 +1124,33 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 
+.kit-standard__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kit-standard__process {
+  padding: 4px 12px;
+  border: 1px solid #16795f;
+  border-radius: 999px;
+  background: #16795f;
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.kit-standard__process:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.kit-standard__template {
+  color: #16795f;
+  font-size: 11px;
+}
+
 .kit-standard__delete {
   padding: 3px 10px;
   border: 1px solid rgba(180, 35, 24, 0.18);
@@ -1163,6 +1184,68 @@ onBeforeUnmount(() => {
   color: #8a8f8c;
   font-size: 11px;
   font-weight: 300;
+}
+
+.kit-annotation-preview {
+  display: grid;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.kit-annotation-preview__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.kit-annotation-preview__label {
+  color: #111413;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.kit-annotation-preview__count,
+.kit-annotation-preview__hint {
+  color: #8a8f8c;
+  font-size: 11px;
+  font-weight: 300;
+}
+
+.kit-annotation-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-height: 420px;
+  overflow: hidden;
+}
+
+.kit-annotation-canvas {
+  position: relative;
+  flex: none;
+  max-width: 100%;
+  max-height: 420px;
+  line-height: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.035);
+}
+
+.kit-annotation-canvas img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+}
+
+.kit-annotation-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid #d94b3d;
+  background: rgba(217, 75, 61, 0.06);
+  pointer-events: none;
 }
 
 .kit-images__grid {

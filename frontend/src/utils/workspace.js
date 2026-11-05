@@ -30,7 +30,6 @@ export const workspaceNavGroups = [
     items: [
       { key: 'overview', label: '概览', route: 'workspace-overview' },
       { key: 'kits', label: '套件库', route: 'workspace-kits' },
-      { key: 'inbox', label: '未分配池', route: 'workspace-inbox' },
       { key: 'detection', label: '开始检测', route: 'workspace-detection' },
       { key: 'annotate', label: '标注查看', route: 'workspace-annotate' },
     ],

@@ -1,24 +1,16 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { detectionViewApi } from '../api/detectionview_api.js'
 import { kitsViewApi } from '../api/kitsview_api.js'
-import { inboxViewApi } from '../api/inboxview_api.js'
-import { uploadViewApi } from '../api/uploadview_api.js'
 
 /** 轮询节奏：任务排队/运行期间每 800ms 拉一次，全部结束即停。 */
 const POLL_INTERVAL_MS = 800
 const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'cancelled'])
 
-function isImageFile(file) {
-  return file.type.startsWith('image/') || /\.(heic|heif)$/i.test(file.name)
-}
-
 /**
- * DetectionView 的数据流：选套件 → 从待测池挑图（或现场上传）→ 批量提交 →
+ * DetectionView 的数据流：选已发布套件 → 从套件内待测图挑图 → 逐张提交 →
  * 轮询任务 → 出结果。
  *
- * 检测入口只走待测池：每张图先复制进自己的记录目录，原图留在池里；
- * 检测成功后池图才删，失败保留可重新提交。后端按提交顺序串行执行，
- * 前端只负责提交与轮询，不假设并发。
+ * 检测图直接来自当前套件，不再经过全局待测池。
  */
 export function useDetection({ pageSize = 60 } = {}) {
   const kits = ref([])
@@ -30,7 +22,6 @@ export function useDetection({ pageSize = 60 } = {}) {
   const loading = ref(false)
   const error = ref(null)
   const submitting = ref(false)
-  const uploading = ref(false)
   const actionMessage = ref('')
   const actionError = ref(null)
 
@@ -86,16 +77,28 @@ export function useDetection({ pageSize = 60 } = {}) {
   }
 
   async function loadPool() {
+    if (!kitId.value) {
+      images.value = []
+      meta.value = { total: 0 }
+      return
+    }
     loading.value = true
     error.value = null
     try {
-      const payload = await inboxViewApi.list({
+      const payload = await detectionViewApi.listImages(kitId.value, {
         limit: pageSize,
         offset: 0,
-        role: 'detection',
       })
-      images.value = payload?.data || []
-      meta.value = payload?.meta || { total: 0, limit: pageSize, offset: 0 }
+      const items = (payload?.data || [])
+        .filter((image) => image.kind === 'detection_uploaded')
+        .map((image) => ({
+          ...image,
+          file_id: image.id,
+          thumbnail_url: image.relative_url,
+          uploaded_at: image.created_at,
+        }))
+      images.value = items
+      meta.value = { total: items.length }
       selectedIds.value = selectedIds.value.filter((fileId) =>
         images.value.some((image) => image.file_id === fileId),
       )
@@ -109,13 +112,18 @@ export function useDetection({ pageSize = 60 } = {}) {
 
   async function loadAll() {
     clearAction()
-    await Promise.all([loadKits(), loadPool()])
+    await loadKits()
+    if (kitId.value) await loadPool()
+    else {
+      images.value = []
+      meta.value = { total: 0 }
+    }
   }
 
   /** 把新提交的任务挂到任务面板；同一 job_id 只留一条。 */
   function trackJobs(created, lookup = {}) {
     ;(created || []).forEach((item) => {
-      const image = lookup[item.inbox_file_id]
+      const image = lookup[item.image_id || item.inbox_file_id]
       const existing = jobs.value.find((job) => job.job_id === item.job_id)
       if (existing) {
         existing.deduplicated = Boolean(item.deduplicated)
@@ -123,9 +131,9 @@ export function useDetection({ pageSize = 60 } = {}) {
       }
       jobs.value.push({
         job_id: item.job_id,
-        inbox_file_id: item.inbox_file_id,
+        image_id: item.image_id || item.inbox_file_id,
         filename: image?.original_filename || '待测图',
-        thumbnailUrl: image?.thumbnail_url || null,
+        thumbnailUrl: image?.relative_url || image?.thumbnail_url || null,
         status: item.status || 'queued',
         progress: 0,
         stage: '',
@@ -154,11 +162,18 @@ export function useDetection({ pageSize = 60 } = {}) {
       images.value.map((image) => [image.file_id, image]),
     )
     try {
-      const payload = await detectionViewApi.createFromInbox(
-        kitId.value,
-        [...selectedIds.value],
-      )
-      trackJobs(payload?.data?.jobs, lookup)
+      const created = []
+      for (const imageId of [...selectedIds.value]) {
+        const payload = await detectionViewApi.createJob(kitId.value, {
+          image_id: imageId,
+        })
+        created.push({
+          ...payload?.data,
+          image_id: imageId,
+          inbox_file_id: imageId,
+        })
+      }
+      trackJobs(created, lookup)
       actionMessage.value = `已提交 ${selectedIds.value.length} 张，按顺序串行检测`
       selectedIds.value = []
       await loadPool()
@@ -168,42 +183,6 @@ export function useDetection({ pageSize = 60 } = {}) {
       return false
     } finally {
       submitting.value = false
-    }
-  }
-
-  /** 检测页现场上传：先进待测池，再立刻提交检测；拍完可以继续传。 */
-  async function uploadAndDetect(files = []) {
-    clearAction()
-    if (!kitId.value) {
-      actionError.value = '请先选择已发布的套件'
-      return false
-    }
-    const targets = files.filter(isImageFile)
-    if (!targets.length) {
-      actionError.value = '请选择图片文件'
-      return false
-    }
-    uploading.value = true
-    let submitted = 0
-    try {
-      for (const file of targets) {
-        const uploaded = await uploadViewApi.upload(file, 'detection')
-        const image = uploaded?.data?.image
-        if (!image) continue
-        const payload = await detectionViewApi.createFromInbox(kitId.value, [
-          image.file_id,
-        ])
-        trackJobs(payload?.data?.jobs, { [image.file_id]: image })
-        submitted += 1
-      }
-      actionMessage.value = `已上传并提交 ${submitted} 张`
-      await loadPool()
-      return submitted > 0
-    } catch (err) {
-      actionError.value = err.message || '上传检测失败'
-      return false
-    } finally {
-      uploading.value = false
     }
   }
 
@@ -229,7 +208,6 @@ export function useDetection({ pageSize = 60 } = {}) {
     await Promise.all(pending.map(refreshJob))
     if (!activeJobs.value.length) {
       stopPolling()
-      // 池图在成功后才删，结束后刷新一次池子与记录。
       await Promise.all([loadPool(), loadRecords()])
     }
   }
@@ -302,7 +280,6 @@ export function useDetection({ pageSize = 60 } = {}) {
     loading,
     error,
     submitting,
-    uploading,
     actionMessage,
     actionError,
     clearAction,
@@ -312,7 +289,6 @@ export function useDetection({ pageSize = 60 } = {}) {
     loadPool,
     loadKits,
     submitSelected,
-    uploadAndDetect,
     loadRecordDetail,
     resetJobs,
   }

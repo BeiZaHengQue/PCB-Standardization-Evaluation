@@ -12,14 +12,6 @@ export const kitDetailViewApi = {
     return request(`/kits/${id(kitId)}`)
   },
 
-  updateKit(kitId, payload) {
-    return request(`/kits/${id(kitId)}`, { method: 'PATCH', body: payload })
-  },
-
-  deleteKit(kitId) {
-    return request(`/kits/${id(kitId)}`, { method: 'DELETE' })
-  },
-
   publish(kitId) {
     return request(`/kits/${id(kitId)}/publish`, { method: 'POST' })
   },
@@ -86,10 +78,5 @@ export const kitDetailViewApi = {
   /** 通用任务查询；板面处理/自动标注也可用它。 */
   getJob(jobId) {
     return request(`/jobs/${id(jobId)}`)
-  },
-
-  /** 取消即删除；前端需二次确认后再调用。 */
-  cancelJob(jobId) {
-    return request(`/jobs/${id(jobId)}/cancel`, { method: 'POST' })
   },
 }

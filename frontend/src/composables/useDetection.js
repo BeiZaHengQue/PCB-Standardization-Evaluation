@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { detectionViewApi } from '../api/detectionview_api.js'
+import { kitDetailViewApi } from '../api/kitdetailview_api.js'
 import { kitsViewApi } from '../api/kitsview_api.js'
 
 /** 轮询节奏：任务排队/运行期间每 800ms 拉一次，全部结束即停。 */
@@ -22,6 +23,7 @@ export function useDetection({ pageSize = 60 } = {}) {
   const loading = ref(false)
   const error = ref(null)
   const submitting = ref(false)
+  const uploading = ref(false)
   const actionMessage = ref('')
   const actionError = ref(null)
 
@@ -138,7 +140,7 @@ export function useDetection({ pageSize = 60 } = {}) {
   /** 把新提交的任务挂到任务面板；同一 job_id 只留一条。 */
   function trackJobs(created, lookup = {}) {
     ;(created || []).forEach((item) => {
-      const image = lookup[item.image_id || item.inbox_file_id]
+      const image = lookup[item.image_id]
       const existing = jobs.value.find((job) => job.job_id === item.job_id)
       if (existing) {
         existing.deduplicated = Boolean(item.deduplicated)
@@ -146,7 +148,7 @@ export function useDetection({ pageSize = 60 } = {}) {
       }
       jobs.value.push({
         job_id: item.job_id,
-        image_id: item.image_id || item.inbox_file_id,
+        image_id: item.image_id,
         filename: image?.original_filename || '待测图',
         thumbnailUrl: image?.relative_url || image?.thumbnail_url || null,
         status: item.status || 'queued',
@@ -201,6 +203,38 @@ export function useDetection({ pageSize = 60 } = {}) {
     }
   }
 
+  async function uploadFiles(files = []) {
+    clearAction()
+    if (!kitId.value || !files.length) return false
+    uploading.value = true
+    let success = 0
+    try {
+      for (const file of files) {
+        await kitDetailViewApi.uploadTestImage(kitId.value, file)
+        success += 1
+      }
+      actionMessage.value = `已上传 ${success} 张待测图`
+      await loadPool()
+      return true
+    } catch (err) {
+      actionError.value = err
+      return false
+    } finally {
+      uploading.value = false
+    }
+  }
+
+  async function unpublishKit() {
+    if (!kitId.value) return false
+    clearAction()
+    try {
+      await kitDetailViewApi.unpublish(kitId.value)
+      return true
+    } catch (err) {
+      actionError.value = err
+      return false
+    }
+  }
   function ensurePolling() {
     if (timer !== null) return
     timer = window.setInterval(poll, POLL_INTERVAL_MS)
@@ -295,6 +329,7 @@ export function useDetection({ pageSize = 60 } = {}) {
     loading,
     error,
     submitting,
+    uploading,
     actionMessage,
     actionError,
     clearAction,
@@ -302,9 +337,10 @@ export function useDetection({ pageSize = 60 } = {}) {
     toggleSelect,
     loadAll,
     loadPool,
-    loadKits,
     selectKit,
     clearKit,
+    uploadFiles,
+    unpublishKit,
     submitSelected,
     loadRecordDetail,
     resetJobs,

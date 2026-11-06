@@ -2,9 +2,9 @@
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useDetection } from '../../composables/useDetection.js'
-import { kitDetailViewApi } from '../../api/kitdetailview_api.js'
 import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
+import CaptureDialog from '../../components/CaptureDialog.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
 import { annotationSummaryText } from '../../utils/display.js'
 import { formatDate, formatFileSize } from '../../utils/format.js'
@@ -25,6 +25,7 @@ const {
   loading,
   error,
   submitting,
+  uploading,
   actionMessage,
   actionError,
   isSelected,
@@ -33,14 +34,17 @@ const {
   loadPool,
   selectKit,
   clearKit,
+  uploadFiles,
+  unpublishKit,
   submitSelected,
   loadRecordDetail,
-  resetJobs,
 } = useDetection()
 
 const detail = ref(null)
 const detailLoading = ref(false)
 const takingOffline = ref(false)
+const captureOpen = ref(false)
+const fileInput = ref(null)
 const router = useRouter()
 
 const feedback = computed(() => actionError.value || actionMessage.value)
@@ -73,14 +77,21 @@ async function takeOffline() {
     return
   }
   takingOffline.value = true
-  try {
-    await kitDetailViewApi.unpublish(kitId.value)
-    router.push({ name: 'workspace-kits' })
-  } catch (err) {
-    actionError.value = err
-  } finally {
-    takingOffline.value = false
-  }
+  const ok = await unpublishKit()
+  takingOffline.value = false
+  if (ok) router.push({ name: 'workspace-kits' })
+}
+
+async function onFilesPicked(event) {
+  const files = Array.from(event.target.files || [])
+  event.target.value = ''
+  if (!files.length) return
+  await uploadFiles(files)
+}
+
+async function onCaptureUploaded() {
+  actionMessage.value = '已扫码上传待测图'
+  await loadPool()
 }
 
 async function showDetail(job) {
@@ -95,10 +106,9 @@ async function showDetail(job) {
   }
 }
 
-function backToPool() {
+function backToDetection() {
   detail.value = null
-  resetJobs()
-  loadPool()
+  backToKits()
 }
 
 onMounted(loadAll)
@@ -207,6 +217,30 @@ onMounted(loadAll)
           <button
             type="button"
             class="detection-toolbar__ghost"
+            :disabled="uploading"
+            @click="captureOpen = true"
+          >
+            扫码传待测图
+          </button>
+          <button
+            type="button"
+            class="detection-toolbar__ghost"
+            :disabled="uploading"
+            @click="fileInput?.click()"
+          >
+            {{ uploading ? '上传中…' : '电脑传待测图' }}
+          </button>
+          <input
+            ref="fileInput"
+            type="file"
+            accept="image/*,.heic,.heif"
+            multiple
+            hidden
+            @change="onFilesPicked"
+          />
+          <button
+            type="button"
+            class="detection-toolbar__ghost"
             :disabled="loading"
             @click="loadPool"
           >
@@ -221,7 +255,7 @@ onMounted(loadAll)
           :loading="loading"
           :error="error"
           :empty="!loading && !error && images.length === 0"
-          empty-text="当前套件还没有待测图：回到套件创建向导扫码传待测图。"
+          empty-text="当前套件还没有待测图：在检测页扫码或从电脑上传。"
           @retry="loadPool"
         >
           <p class="detection-view__pool-hint">
@@ -261,8 +295,8 @@ onMounted(loadAll)
               进行中 {{ activeJobs.length }} 张 · 已完成 {{ finishedJobs.length }} 张
             </template>
           </p>
-          <button v-if="allFinished" type="button" class="detection-jobs__back" @click="backToPool">
-            继续检测（返回挑图）
+          <button v-if="allFinished" type="button" class="detection-jobs__back" @click="backToDetection">
+            继续选套件检测
           </button>
         </header>
 
@@ -307,7 +341,14 @@ onMounted(loadAll)
         <section v-if="detail" class="detection-detail">
           <header class="detection-detail__head">
             <h4 class="detection-detail__title">检测报告</h4>
-            <button type="button" class="detection-detail__close" @click="detail = null">关闭</button>
+            <div class="detection-detail__actions">
+              <button type="button" class="detection-detail__close" @click="backToDetection">
+                返回检测页
+              </button>
+              <button type="button" class="detection-detail__close" @click="detail = null">
+                关闭
+              </button>
+            </div>
           </header>
           <p class="detection-detail__line">
             {{ detail.record.finished_at || '' }} · {{ evaluationText }}
@@ -346,6 +387,16 @@ onMounted(loadAll)
       </section>
       </template>
     </template>
+
+    <CaptureDialog
+      v-if="kitId"
+      :open="captureOpen"
+      :kit-id="kitId"
+      :kit-name="selectedKit?.name || ''"
+      role="detection"
+      @close="captureOpen = false"
+      @uploaded="onCaptureUploaded"
+    />
   </section>
 </template>
 
@@ -822,6 +873,12 @@ onMounted(loadAll)
   font-size: 13px;
   font-weight: 300;
   letter-spacing: 0.08em;
+}
+
+.detection-detail__actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 
 .detection-detail__close {

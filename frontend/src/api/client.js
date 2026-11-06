@@ -100,8 +100,3 @@ export function fileUrl(url) {
   if (/^(https?:|data:|blob:)/i.test(url)) return url
   return `${API_BASE}${url}`
 }
-
-/** 未分配池缩略图：列表页必须用这个，不要直接加载原图。 */
-export function inboxThumbnailUrl(fileId) {
-  return `${API_BASE}${API_PREFIX}/inbox/images/${encodeURIComponent(fileId)}/thumbnail`
-}

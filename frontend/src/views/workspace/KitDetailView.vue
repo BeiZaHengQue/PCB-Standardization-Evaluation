@@ -2,10 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { kitDetailViewApi } from '../../api/kitdetailview_api.js'
-import { annotateViewApi } from '../../api/annotateview_api.js'
 import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
+import { useKitDetail } from '../../composables/useKitDetail.js'
+import { pollJob } from '../../composables/useJobPolling.js'
 import { boxStyle } from '../../utils/annotation.js'
 import { formatDate, formatFileSize } from '../../utils/format.js'
 
@@ -13,11 +14,29 @@ const route = useRoute()
 const router = useRouter()
 const kitId = computed(() => route.params.kitId)
 
-const kit = ref(null)
-const images = ref([])
-const annotations = ref([])
-const loading = ref(false)
-const error = ref(null)
+const {
+  kit,
+  images,
+  annotations,
+  loading,
+  error,
+  standardImage,
+  testImages,
+  noTestImages,
+  locked,
+  annotationSummary,
+  completionIssues,
+  trashEntries,
+  trashOpen,
+  trashLoading,
+  trashError,
+  trashBusy,
+  load,
+  loadTrash,
+  toggleTrash,
+  restoreTrash,
+  purgeTrash,
+} = useKitDetail(kitId)
 
 const deletingId = ref('')
 const previewImage = ref(null)
@@ -26,11 +45,6 @@ const publishError = ref(null)
 const annotationStage = ref(null)
 const annotationImage = ref(null)
 const annotationCanvasStyle = ref({})
-const trashEntries = ref([])
-const trashOpen = ref(false)
-const trashLoading = ref(false)
-const trashError = ref(null)
-const trashBusy = ref('')
 
 const pipeline = ref({
   active: false,
@@ -50,16 +64,21 @@ const pipelineVisible = computed(
 )
 
 const publishIssues = computed(() => {
-  if (publishError.value?.details?.blocking_issues) {
-    return publishError.value.details.blocking_issues
+  const issues = publishError.value?.details?.blocking_issues
+    || kit.value?.publish_check?.blocking_issues
+    || []
+  if (kit.value && !kit.value.standard_template) {
+    return [
+      ...issues,
+      {
+        code: 'standard_template_missing',
+        message: '请先点「开始处理」并冻结标准模板',
+      },
+    ]
   }
-  return kit.value?.publish_check?.blocking_issues || []
+  return issues
 })
 
-const standardImage = computed(() => kit.value?.standard_image || null)
-const testImages = computed(() =>
-  images.value.filter((image) => image.id !== standardImage.value?.id),
-)
 const annotationPreview = computed(() => {
   const items = annotations.value.filter((item) => item?.bbox_norm)
   if (!items.length) return null
@@ -91,23 +110,6 @@ const annotationPreview = computed(() => {
     total: items.length,
   }
 })
-const locked = computed(() => kit.value?.status === 'ready')
-const annotationSummary = computed(
-  () => kit.value?.annotation_summary || { total: 0, confirmed: 0 },
-)
-const completionIssues = computed(() => {
-  if (!kit.value || kit.value.status === 'ready') return []
-  const issues = []
-  if (!standardImage.value) {
-    issues.push({ key: 'standard', label: '标准图' })
-  } else if (!kit.value.standard_template) {
-    issues.push({ key: 'template', label: '标准模板' })
-  }
-  if (!annotationSummary.value.confirmed) {
-    issues.push({ key: 'annotation', label: '已确认标注' })
-  }
-  return issues
-})
 
 function continueKit() {
   if (!standardImage.value) {
@@ -122,83 +124,6 @@ function continueKit() {
     return
   }
   router.push({ name: 'workspace-annotate', query: { kit: kitId.value } })
-}
-
-async function load() {
-  loading.value = true
-  error.value = null
-  try {
-    const [kitPayload, imagePayload, annotationPayload, trashPayload] = await Promise.all([
-      kitDetailViewApi.getKit(kitId.value),
-      kitDetailViewApi.listImages(kitId.value, { limit: 100 }),
-      annotateViewApi
-        .listAnnotations(kitId.value, { limit: 500 })
-        .catch(() => ({ data: [] })),
-      kitDetailViewApi
-        .listImageTrash(kitId.value, { limit: 100 })
-        .catch(() => ({ data: [] })),
-    ])
-    kit.value = kitPayload?.data || null
-    images.value = imagePayload?.data || []
-    annotations.value = annotationPayload?.data || []
-    trashEntries.value = trashPayload?.data || []
-  } catch (err) {
-    kit.value = null
-    images.value = []
-    annotations.value = []
-    trashEntries.value = []
-    error.value = err
-  } finally {
-    loading.value = false
-  }
-}
-
-async function loadTrash() {
-  trashLoading.value = true
-  trashError.value = null
-  try {
-    const payload = await kitDetailViewApi.listImageTrash(kitId.value, { limit: 100 })
-    trashEntries.value = payload?.data || []
-  } catch (err) {
-    trashError.value = err
-  } finally {
-    trashLoading.value = false
-  }
-}
-
-function toggleTrash() {
-  trashOpen.value = !trashOpen.value
-  if (trashOpen.value) loadTrash()
-}
-
-async function restoreTrash(entry) {
-  if (!window.confirm(`还原「${entry.original_filename}」到套件？`)) return
-  trashBusy.value = entry.entry_id
-  try {
-    await kitDetailViewApi.restoreImageTrash(kitId.value, entry.entry_id)
-    await Promise.all([load(), loadTrash()])
-  } catch (err) {
-    window.alert(err.message || '还原失败')
-  } finally {
-    trashBusy.value = ''
-  }
-}
-
-async function purgeTrash(entry) {
-  if (!window.confirm(`彻底删除「${entry.original_filename}」？此操作不可恢复。`)) return
-  trashBusy.value = entry.entry_id
-  try {
-    await kitDetailViewApi.purgeImageTrash(kitId.value, entry.entry_id)
-    await loadTrash()
-  } catch (err) {
-    window.alert(err.message || '彻底删除失败')
-  } finally {
-    trashBusy.value = ''
-  }
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 function setStep(key, status, message = '') {
@@ -232,107 +157,16 @@ function resetPipeline() {
   }
 }
 
-async function pollJob(fetcher, jobId, timeoutMs = 120000) {
-  const started = Date.now()
-  while (Date.now() - started < timeoutMs) {
-    const payload = await fetcher(jobId)
-    const job = payload?.data || payload
-    if (['succeeded', 'completed'].includes(job.status)) return job
-    if (['failed', 'cancelled', 'canceled'].includes(job.status)) {
-      throw new Error(job.error?.message || '任务执行失败')
-    }
-    await sleep(1000)
-  }
-  throw new Error('任务超时，请稍后重试')
-}
-
-/**
- * 标准图分配后，后端已经启动「板面处理 → 冻结模板 → 自动标注」。
- * 前端只轮询 auto_setup.processing_job_id，不再手动调三个接口。
- */
-async function runAutoSetup(autoSetup) {
-  if (!autoSetup || pipeline.value.active) return
-  resetPipeline()
-  pipeline.value.active = true
-  try {
-    if (!autoSetup.processing_job_id) {
-      const message = autoSetup.error?.message || '自动处理没有启动，请重新分配标准图'
-      pipeline.value.error = message
-      setStep('processing', 'error', message)
-      return
-    }
-
-    setStep('processing', 'running')
-    const processing = await pollJob(
-      (jobId) => kitDetailViewApi.getJob(jobId),
-      autoSetup.processing_job_id,
-    )
-    const result = processing.result || {}
-    setStep(
-      'processing',
-      'success',
-      result.quality?.review_required ? '完成，建议复核板面' : '完成',
-    )
-
-    const auto = result.auto_setup || {}
-    if (auto.template_id) {
-      setStep('template', 'success', auto.template_version ? `v${auto.template_version}` : '完成')
-    } else {
-      setStep('template', 'error', auto.error?.message || '冻结模板失败')
-    }
-
-    if (auto.annotation_job_id) {
-      setStep('annotation', 'running')
-      try {
-        const annotationJob = await pollJob(
-          (jobId) => kitDetailViewApi.getJob(jobId),
-          auto.annotation_job_id,
-        )
-        const createdCount =
-          annotationJob.result?.created ?? annotationJob.result?.kept ?? 0
-        setStep('annotation', 'success', `生成 ${createdCount} 个候选框`)
-      } catch (err) {
-        setStep(
-          'annotation',
-          'warning',
-          err.code === 'model_not_ready'
-            ? '模型未就绪，可稍后在标注页重跑自动标注'
-            : err.message || '自动标注失败',
-        )
-      }
-    } else if (auto.error) {
-      setStep(
-        'annotation',
-        auto.error.code === 'model_not_ready' ? 'warning' : 'error',
-        auto.error.message,
-      )
-    }
-    await load()
-  } catch (err) {
-    pipeline.value.error = err.message || '自动处理失败'
-    const running = pipeline.value.steps.find((step) => step.status === 'running')
-    if (running) {
-      running.status = 'error'
-      running.message = pipeline.value.error
-    }
-  } finally {
-    pipeline.value.active = false
-  }
-}
-
-async function onPoolAssigned(payload) {
-  await load()
-  if (payload?.role !== 'standard') return
-  if (payload.auto_setup) {
-    await runAutoSetup(payload.auto_setup)
-  } else {
-    pipeline.value.error = '后端没有返回自动处理任务，请重新分配标准图'
-    setStep('processing', 'error', pipeline.value.error)
-  }
-}
-
 async function runStandardSetup() {
   if (!standardImage.value?.id || pipeline.value.active) return
+  if (
+    noTestImages.value &&
+    !window.confirm(
+      '当前套件还没有待测图。自动处理只生成标准模板；发布后可在检测页上传待测图。是否继续？',
+    )
+  ) {
+    return
+  }
   resetPipeline()
   pipeline.value.active = true
   try {
@@ -371,6 +205,10 @@ async function runStandardSetup() {
 }
 
 async function publishKit() {
+  if (!kit.value?.standard_template) {
+    publishError.value = { message: '请先点「开始处理」并冻结标准模板' }
+    return
+  }
   if (!window.confirm('发布后套件会进入检测页，套件库只保留未上线套件，确定发布？')) return
   publishing.value = true
   publishError.value = null
@@ -503,7 +341,7 @@ onBeforeUnmount(() => {
             })
           "
         >
-          重新上传图片
+          {{ standardImage ? '更换标准图' : '上传标准图' }}
         </button>
         <button
           v-if="!locked"
@@ -553,6 +391,15 @@ onBeforeUnmount(() => {
 
     <AsyncState :loading="loading" :error="error" empty-text="套件不存在" @retry="load">
       <div v-if="kit" class="kit-detail__body">
+        <div v-if="!locked && noTestImages" class="kit-test-warning">
+          <div>
+            <p class="kit-test-warning__title">还没有待测图</p>
+            <p class="kit-test-warning__hint">
+              自动处理只生成标准模板；发布后到检测页上传待测图即可。
+            </p>
+          </div>
+        </div>
+
         <section v-if="pipelineVisible && !locked" class="kit-pipeline">
           <div class="kit-pipeline__head">
             <div>
@@ -974,6 +821,32 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(22, 121, 95, 0.14);
   border-radius: 16px;
   background: rgba(22, 121, 95, 0.035);
+}
+
+.kit-test-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 13px 16px;
+  border: 1px solid rgba(180, 83, 9, 0.22);
+  border-radius: 12px;
+  background: rgba(180, 83, 9, 0.06);
+}
+
+.kit-test-warning__title {
+  color: #8a5a17;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.kit-test-warning__hint {
+  margin-top: 3px;
+  color: #8a5a17;
+  font-size: 11px;
+  font-weight: 300;
+  line-height: 1.6;
 }
 
 .kit-pipeline__head {

@@ -1,11 +1,11 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { kitDetailViewApi } from '../../api/kitdetailview_api.js'
 import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
 import CaptureDialog from '../../components/CaptureDialog.vue'
 import KitFlowSteps from '../../components/KitFlowSteps.vue'
+import { useKitSetup } from '../../composables/useKitSetup.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -20,80 +20,21 @@ const currentStep = computed(() =>
   steps.some((step) => step.key === route.params.step) ? route.params.step : 'upload',
 )
 
-const kit = ref(null)
-const images = ref([])
-const loading = ref(false)
-const error = ref(null)
-const captureOpen = ref(false)
-const captureRole = ref('detection')
-const uploading = ref(false)
-const uploadError = ref(null)
-const uploadNotice = ref('')
-
-const standardImage = computed(() => kit.value?.standard_image || null)
-const testImages = computed(() =>
-  images.value.filter((image) => image.id !== standardImage.value?.id),
-)
-const canFinish = computed(() => Boolean(standardImage.value))
-
-async function load() {
-  loading.value = true
-  error.value = null
-  try {
-    const [kitPayload, imagePayload] = await Promise.all([
-      kitDetailViewApi.getKit(kitId.value),
-      kitDetailViewApi.listImages(kitId.value, { limit: 100 }),
-    ])
-    kit.value = kitPayload?.data || null
-    images.value = imagePayload?.data || []
-  } catch (err) {
-    kit.value = null
-    images.value = []
-    error.value = err
-  } finally {
-    loading.value = false
-  }
-}
-
-function openCapture(role) {
-  captureRole.value = role
-  captureOpen.value = true
-}
-
-async function onCaptureUploaded() {
-  await load()
-}
-
-/** 电脑端文件直传套件，不再经过未分配池。 */
-async function uploadPc(event, role) {
-  const files = Array.from(event.target.files || [])
-  event.target.value = ''
-  if (!files.length) return
-
-  uploading.value = true
-  uploadError.value = null
-  uploadNotice.value = ''
-  let success = 0
-  try {
-    const targets = role === 'standard' ? files.slice(0, 1) : files
-    for (const file of targets) {
-      if (role === 'standard') {
-        await kitDetailViewApi.uploadStandardImage(kitId.value, file, {
-          autoAnnotate: false,
-        })
-      } else {
-        await kitDetailViewApi.uploadTestImage(kitId.value, file)
-      }
-      success += 1
-    }
-    uploadNotice.value = `已上传 ${success} 张到当前套件。`
-    await load()
-  } catch (err) {
-    uploadError.value = err
-  } finally {
-    uploading.value = false
-  }
-}
+const {
+  kit,
+  loading,
+  error,
+  captureOpen,
+  uploading,
+  uploadError,
+  uploadNotice,
+  standardImage,
+  canFinish,
+  load,
+  openCapture,
+  onCaptureUploaded,
+  uploadPc,
+} = useKitSetup(kitId)
 
 function goStep(step) {
   if (step === 'confirm' && !canFinish.value) return
@@ -132,7 +73,7 @@ watch(currentStep, load)
       <p class="kit-setup__eyebrow">New Kit</p>
       <h2 class="kit-setup__title">{{ kit?.name || '创建套件' }}</h2>
       <p v-if="kit?.description" class="kit-setup__desc">{{ kit.description }}</p>
-      <p class="kit-setup__hint">手机扫码直接进套件；电脑上传保留在右上角。</p>
+      <p class="kit-setup__hint">套件库负责创建套件并上传标准图；待测图在发布后的检测页上传。</p>
     </header>
 
     <KitFlowSteps :steps="steps" :current="currentStep" />
@@ -142,9 +83,9 @@ watch(currentStep, load)
         <section v-if="currentStep === 'upload'" class="setup-card">
           <div class="setup-step-head">
             <div>
-              <p class="setup-card__label">第一步 · 上传图片</p>
+              <p class="setup-card__label">第一步 · 上传标准图</p>
               <p class="setup-card__hint">
-                扫码后照片直接进当前套件，不需要经过未分配池。
+                套件创建只上传标准图；待测图等发布后到检测页上传。
               </p>
             </div>
 
@@ -158,40 +99,23 @@ watch(currentStep, load)
                 />
                 <span>电脑传标准图</span>
               </label>
-              <label class="setup-filebox setup-filebox--compact">
-                <input
-                  type="file"
-                  accept="image/*,.heic,.heif"
-                  multiple
-                  :disabled="uploading"
-                  @change="uploadPc($event, 'detection')"
-                />
-                <span>电脑传待测图</span>
-              </label>
             </div>
           </div>
 
           <div class="setup-capture">
             <div>
-              <p class="setup-capture__title">手机扫码上传</p>
+              <p class="setup-capture__title">手机扫码传标准图</p>
               <p class="setup-capture__hint">
-                标准图一码一张；待测图有效期内可连续扫码上传。
+                标准图一码一张；待测图在发布后的检测页扫码上传。
               </p>
             </div>
             <div class="setup-capture__actions">
               <button
                 type="button"
                 class="setup-btn is-primary"
-                @click="openCapture('standard')"
+                @click="openCapture"
               >
                 扫码传标准图
-              </button>
-              <button
-                type="button"
-                class="setup-btn"
-                @click="openCapture('detection')"
-              >
-                扫码传待测图
               </button>
             </div>
           </div>
@@ -203,11 +127,10 @@ watch(currentStep, load)
 
           <div class="setup-pool">
             <p class="setup-pool__head">
-              当前套件图片：标准图 {{ standardImage ? 1 : 0 }} · 待测图
-              {{ testImages.length }}
+              标准图：{{ standardImage ? standardImage.original_filename : '尚未上传' }}
             </p>
-            <div v-if="standardImage || testImages.length" class="setup-gallery">
-              <figure v-if="standardImage" class="setup-gallery__item">
+            <div v-if="standardImage" class="setup-gallery">
+              <figure class="setup-gallery__item">
                 <img
                   :src="fileUrl(standardImage.relative_url)"
                   :alt="standardImage.original_filename"
@@ -219,24 +142,8 @@ watch(currentStep, load)
                   <span class="setup-gallery__role">标准图</span>
                 </figcaption>
               </figure>
-              <figure
-                v-for="image in testImages"
-                :key="image.id"
-                class="setup-gallery__item"
-              >
-                <img
-                  :src="fileUrl(image.relative_url)"
-                  :alt="image.original_filename"
-                  loading="lazy"
-                  @click="openImage(image)"
-                />
-                <figcaption>
-                  <span class="setup-gallery__name">{{ image.original_filename }}</span>
-                  <span class="setup-gallery__role">待测图</span>
-                </figcaption>
-              </figure>
             </div>
-            <p v-else class="setup-card__hint">还没有图片，扫码或从右上角上传。</p>
+            <p v-else class="setup-card__hint">还没有标准图，扫码或从右上角上传。</p>
           </div>
 
           <div class="setup-actions setup-actions--right">
@@ -254,7 +161,7 @@ watch(currentStep, load)
         <section v-else class="setup-card">
           <p class="setup-card__label">第二步 · 展示并确认</p>
           <p class="setup-card__hint">
-            确认标准图和待测图无误后，点右下角「完成创建」。
+            确认标准图无误后，点右下角「完成创建」；待测图稍后在检测页上传。
           </p>
 
           <div v-if="standardImage" class="setup-standard">
@@ -271,31 +178,6 @@ watch(currentStep, load)
             </p>
           </div>
           <p v-else class="setup-feedback is-error">还没有标准图，请返回上一步上传。</p>
-
-          <div class="setup-pool">
-            <p class="setup-pool__head">
-              待测图 <strong>{{ testImages.length }}</strong> 张
-            </p>
-            <div v-if="testImages.length" class="setup-gallery">
-              <figure
-                v-for="image in testImages"
-                :key="image.id"
-                class="setup-gallery__item"
-              >
-                <img
-                  :src="fileUrl(image.relative_url)"
-                  :alt="image.original_filename"
-                  loading="lazy"
-                  @click="openImage(image)"
-                />
-                <figcaption>
-                  <span class="setup-gallery__name">{{ image.original_filename }}</span>
-                  <span class="setup-gallery__role">待测图</span>
-                </figcaption>
-              </figure>
-            </div>
-            <p v-else class="setup-card__hint">没有待测图也可以先完成创建。</p>
-          </div>
 
           <div class="setup-actions">
             <button type="button" class="setup-btn" @click="goStep('upload')">上一步</button>
@@ -316,7 +198,7 @@ watch(currentStep, load)
       :open="captureOpen"
       :kit-id="kitId"
       :kit-name="kit?.name || ''"
-      :role="captureRole"
+      role="standard"
       @close="captureOpen = false"
       @uploaded="onCaptureUploaded"
     />

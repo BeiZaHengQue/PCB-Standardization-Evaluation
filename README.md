@@ -4,7 +4,7 @@
 
 > 本文件描述**真实已实现状态**。计划中的能力会明确标注为未实现，不会把接口占位当作功能完成。
 
-## 当前状态（2026-11-06）
+## 当前状态（2026-11-07）
 
 已实现：
 
@@ -13,7 +13,7 @@
 - 套件创建、列表、详情、修改、删除
 - 图片上传（JPEG/PNG/HEIC；HEIC 服务端转 JPEG，本地运行不限制大小与像素）
 - 图片直传套件：手机扫码直传（`/c/{token}`）或电脑端本地选图，直接进目标套件；
-  未分配池保留但已进入三期退场，新流程不经过它
+  未分配池已于 2026-11-07 三期退场删除，不再有池接口
 - 套件图片列表、已登记文件访问
 - 本地 JSON + 目录持久化，重启后数据仍在
 - 相机设备枚举、采集会话、JPEG 快照预览、逐帧保存、单帧删除与关闭释放
@@ -36,7 +36,7 @@
 - 模型结果图：自动标注成功后保存模型原始输出的整图快照，供标注查看页对照，
   重跑覆盖、删图连带清理
 - 标注 CRUD 与按图片/状态/来源过滤
-- pytest 自动化测试（366 个用例，2026-11-06 全量通过）
+- pytest 自动化测试（335 个用例，2026-11-07 全量通过）
 
 **未实现**：BOM 解析、元件类型识别、`archived` 入口。
 面向前端的完整接口说明见
@@ -59,7 +59,7 @@
 ```
 
 套件库点进的草稿页只装标准侧；检测页点进的套件只装待测侧，是两个独立页面。
-未分配池（`/inbox`）仍在运行，但已进入三期退场。
+未分配池（`/inbox`）已于 2026-11-07 三期删除，图片只能进套件。
 
 标准模板冻结后，检测任务内部实际执行：
 
@@ -173,11 +173,6 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | GET | `/api/v1/kits/{kit_id}/images` |
 | DELETE | `/api/v1/kits/{kit_id}/images/{image_id}` |
 | GET | `/api/v1/files/{file_id}` |
-| POST | `/api/v1/inbox/images` |
-| GET | `/api/v1/inbox/images` |
-| GET | `/api/v1/inbox/images/{file_id}/thumbnail` |
-| DELETE | `/api/v1/inbox/images/{file_id}` |
-| POST | `/api/v1/kits/{kit_id}/inbox-images` |
 | POST | `/api/v1/kits/{kit_id}/capture-sessions` |
 | DELETE | `/api/v1/capture-sessions/{token}` |
 | GET | `/api/v1/capture/{token}` |
@@ -225,7 +220,7 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 
 - `POST /api/v1/kits/{kit_id}/standard-image` 上传/更换标准图，
   `POST /api/v1/kits/{kit_id}/images` 上传待测图（可多张）；电脑端在套件页直接选
-  本地文件，不经过未分配池。
+  本地文件。
 - 接收手机常见图片：JPG/PNG 原样保存不缩放；HEIC/HEIF、MPO（Android/iPhone 多图
   JPEG）、WebP、AVIF、GIF、BMP、TIFF 转 JPEG（质量 95，分辨率不变）。服务端按 EXIF
   方向校正宽高；带透明通道的图合成到白底。
@@ -236,25 +231,20 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
   （新建仍 201）；去重只在套件内、同 `kind` 之间比对。
 - 已发布（`ready`）套件的待测图可以继续上传和删除；标准侧仍锁定。
 
-### 未分配池（旧流程，退场中）
+### 未分配池（2026-11-07 已删除）
 
-- `POST /api/v1/inbox/images`（multipart，可选 `intended_role=standard|detection`）
-  上传到池，格式规则同上。
-- 上传按落盘内容的 sha256 去重：同一份内容重复上传返回 `duplicate=true` 并复用既有
-  记录，不重复落盘。只在未分配池内比对，已分配进套件的图不受影响。
-- 未分配图记录在 `data/inbox/index.json`，与套件无关；`file_registry.json` 里 `kit_id=None`。
-- `GET /api/v1/inbox/images` 列缩略图，`GET .../thumbnail` 返回长边 480 的 JPEG。
-- 超过 `PCB_INBOX_RETENTION_DAYS`（默认 7 天）的图在列表/上传等入口惰性清理，
-  **后端启动时也清理一次**。
-- `DELETE /api/v1/inbox/images/{file_id}` 是物理删除。套件里「删除图片」不再退回
-  未分配池：待测图连同标注与派生文件移入**图片回收站**
-  `data/trash/images/{kit_id}/{entry_id}/`（7 天，按 `standard`/`detection` 分类，
-  可还原/彻底删除）；换标准图时旧图也进这里；标准图只能换不能删。
-  接口：`GET /kits/{id}/images/trash`、`POST .../{entry_id}/restore`、
-  `DELETE .../{entry_id}`、`GET .../{entry_id}/thumbnail`。
-- `POST /api/v1/kits/{kit_id}/inbox-images` 把选中的图移入套件；`role=standard`
-  必须恰好 1 张，会切换标准图并清空模板，需要重新走板面处理 → 冻结 → 自动标注。
-  任一张失败整体回滚。
+三期退场完成：`backend/api/v1/inbox.py`、`inbox_service.py`、`inbox_store.py`、
+`schemas/inbox.py` 与 5 个池接口（`POST/GET /inbox/images`、缩略图、
+`DELETE /inbox/images/{file_id}`、`POST /kits/{id}/inbox-images`）以及旧批量检测
+`detection-jobs/from-inbox` 全部删除，`data/inbox` 存量图（21 个文件 3.43 MB）已清理。
+「分配标准图后自动跑板面处理 → 冻结 → 自动标注」的 `auto_setup` 链一并删除，
+标准图改为直传后由前端显式串三步。前端需同步删除的文件清单见
+[`docs/前端接口文档.md`](docs/前端接口文档.md) 第 5 节。
+
+删除图片不再进池，而进**图片回收站** `data/trash/images/{kit_id}/{entry_id}/`
+（7 天，按 `standard`/`detection` 分类，可还原/彻底删除）；换标准图时旧图也进这里；
+标准图只能换不能删。接口：`GET /kits/{id}/images/trash`、
+`POST .../{entry_id}/restore`、`DELETE .../{entry_id}`、`GET .../{entry_id}/thumbnail`。
 
 ### 扫码直传（2026-11-03，真机验证通过）
 
@@ -262,7 +252,7 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 选图，本地预览确认后直接传进目标套件。真机（iPhone 15 Pro Max，微信内置浏览器）
 已验证拍照、相册多选、逐张上传；完整方案见
 [`docs/扫码直传方案.md`](docs/扫码直传方案.md)。
-未分配池已进入三期退场（2026-11-06 拍板定稿），见 `docs/TODO.md`。
+未分配池已于 2026-11-07 三期删除，扫码直传与电脑端直传是仅有的两个上传入口。
 
 - `POST /api/v1/kits/{kit_id}/capture-sessions`（JSON `{"role": "standard"|"detection"}`）
   创建会话，返回 `token`、手机地址 `url`、二维码图片地址 `qr_png_url`。
@@ -654,10 +644,6 @@ data/
 │           ├── preparations.json
 │           ├── meta.json             # 删除时间与原记录摘要
 │           └── run/                  # 从套件目录移入的 run 产物
-├── inbox/
-│   ├── index.json                    # 未分配图元数据（含 uploaded_at、intended_role）
-│   ├── images/                       # 手机上传原图（HEIC 已转 JPEG）
-│   └── thumbnails/                   # 列表用的长边 480 缩略图
 └── file_registry.json
 logs/
 └── backend.log

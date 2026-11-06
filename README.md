@@ -36,7 +36,7 @@
 - 模型结果图：自动标注成功后保存模型原始输出的整图快照，供标注查看页对照，
   重跑覆盖、删图连带清理
 - 标注 CRUD 与按图片/状态/来源过滤
-- pytest 自动化测试（361 个用例，2026-11-06 全量通过）
+- pytest 自动化测试（366 个用例，2026-11-06 全量通过）
 
 **未实现**：BOM 解析、元件类型识别、`archived` 入口。
 面向前端的完整接口说明见
@@ -232,8 +232,9 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 - 标准图直传**不自动**跑板面处理/冻结模板/自动标注，由前端显式串
   `processing-jobs` → `standard-template` → `annotations/auto`；待测图不修改标准图
   或标准模板。
-- 同套件重复上传按 sha256 去重（`200` + `duplicate`）是 2026-11-06 拍板的一期
-  后端待实现项。
+- 同套件同用途重复上传按内容 SHA-256 去重：返回已有图片、`duplicate=true`、HTTP 200
+  （新建仍 201）；去重只在套件内、同 `kind` 之间比对。
+- 已发布（`ready`）套件的待测图可以继续上传和删除；标准侧仍锁定。
 
 ### 未分配池（旧流程，退场中）
 
@@ -245,10 +246,12 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 - `GET /api/v1/inbox/images` 列缩略图，`GET .../thumbnail` 返回长边 480 的 JPEG。
 - 超过 `PCB_INBOX_RETENTION_DAYS`（默认 7 天）的图在列表/上传等入口惰性清理，
   **后端启动时也清理一次**。
-- `DELETE /api/v1/inbox/images/{file_id}` 是物理删除。套件里「删除图片」当前仍是
-  退回未分配池：原图移回 `data/inbox/images/`，`file_id` 不变，`uploaded_at` 重置为
-  退回时刻，7 天保留从退回时重新计时。**2026-11-06 拍板一期改为进图片回收站**
-  （7 天，按 `standard`/`detection` 分类），标准图只能换不能删。
+- `DELETE /api/v1/inbox/images/{file_id}` 是物理删除。套件里「删除图片」不再退回
+  未分配池：待测图连同标注与派生文件移入**图片回收站**
+  `data/trash/images/{kit_id}/{entry_id}/`（7 天，按 `standard`/`detection` 分类，
+  可还原/彻底删除）；换标准图时旧图也进这里；标准图只能换不能删。
+  接口：`GET /kits/{id}/images/trash`、`POST .../{entry_id}/restore`、
+  `DELETE .../{entry_id}`、`GET .../{entry_id}/thumbnail`。
 - `POST /api/v1/kits/{kit_id}/inbox-images` 把选中的图移入套件；`role=standard`
   必须恰好 1 张，会切换标准图并清空模板，需要重新走板面处理 → 冻结 → 自动标注。
   任一张失败整体回滚。

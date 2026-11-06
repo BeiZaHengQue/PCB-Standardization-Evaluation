@@ -124,12 +124,13 @@ data/inbox/thumbnails/               列表用长边 480 缩略图
 - JSON 写入使用同目录临时文件 + `os.replace`，避免读到半截文件。
 - 写入失败不静默返回空数据：损坏 JSON 会抛 `StorageError`，最终表现为 500 并记录日志。
 - 图片上传失败时回滚：登记表、`images.json`、物理文件按顺序清理。
-- 套件删图当前是「退回未分配池」：原图移回 `data/inbox/images/`，重建缩略图与索引，
-  `uploaded_at` 重置为退回时刻，`file_id` 不变；套件侧标注、处理记录、派生矫正图与
-  该图的模型结果快照一并清掉。真删只发生在未分配池删图，且图片 7 天后由惰性清理。
-- **2026-11-06 拍板（一期未实现）**：未分配池退场后，删图与换标准图的旧图改挂
-  图片回收站 `data/trash/images/{kit_id}/{entry_id}/`，按 `standard` / `detection`
-  分类，保留 7 天（复用 `trash_retention_days`）；标准图只能换不能删。
+- 套件删图（2026-11-06 一期起）走「图片回收站」：待测图连同标注、处理记录、派生矫正图
+  与模型结果快照移入 `data/trash/images/{kit_id}/{entry_id}/`（含 `meta.json`、
+  `image.<ext>`、`thumbnail.jpg`），按 `standard` / `detection` 分类，保留 7 天
+  （复用 `trash_retention_days`），可还原、可提前彻底删除；标准图只能换不能删，
+  换标准图时旧图以 `source=replace_standard` 进同一个回收站。
+- 图片回收站与检测记录回收站同在 `data/trash/` 下：记录回收站清理时跳过
+  `images` 子目录，删套件时两者各自按 `kit_id` 清空并回报条数。
 - 模型结果快照是旁路产物：生成失败只记日志，不影响自动标注写入的标注数据；
   查询接口只读，不会触发生成。
 

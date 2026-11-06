@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -47,8 +48,8 @@ class ImageService:
         self.store = store
         self.kit_service = kit_service
         self.registry = registry
-        # 换标准图时把旧图退回未分配池；由容器在 InboxService 就绪后绑定，
-        # 避免 ImageService 反向依赖未分配池服务。
+        # 换标准图时把旧图移入图片回收站；由容器在 ImageTrashService 就绪后绑定，
+        # 避免 ImageService 反向依赖回收站服务。
         self.retire_standard_image: Callable[[str, str], Any] | None = None
 
     def upload_standard_image(
@@ -63,7 +64,7 @@ class ImageService:
         自动标注任务由 API 层在成功后创建，``ImageService`` 不依赖任务服务。
         """
         kit = self.kit_service.get(kit_id)
-        asset, absolute_path = self._store_uploaded_image(
+        asset, absolute_path, duplicate = self._store_uploaded_image(
             kit["id"],
             filename=filename,
             data=data,
@@ -71,14 +72,26 @@ class ImageService:
             subdir=STANDARD_UPLOAD_SUBDIR,
         )
 
+        # 自动标注任务由 API 层在保存成功后创建；这里只负责图片本身。
+        warnings: list[dict[str, str]] = []
+        if duplicate:
+            logger.info(
+                "标准图重复上传，复用已有图片 kit_id=%s file_id=%s",
+                kit["id"],
+                asset["id"],
+            )
+            return {
+                "image": asset,
+                "annotation_job": None,
+                "warnings": warnings,
+                "duplicate": True,
+            }
+
         try:
             self.replace_standard_image(kit, asset)
         except Exception:
             self._rollback_upload(kit["id"], asset["id"], absolute_path)
             raise
-
-        # 自动标注任务由 API 层在保存成功后创建；这里只负责图片本身。
-        warnings: list[dict[str, str]] = []
 
         logger.info(
             "上传标准图 kit_id=%s file_id=%s size=%sx%s",
@@ -87,7 +100,12 @@ class ImageService:
             asset["width"],
             asset["height"],
         )
-        return {"image": asset, "annotation_job": None, "warnings": warnings}
+        return {
+            "image": asset,
+            "annotation_job": None,
+            "warnings": warnings,
+            "duplicate": False,
+        }
 
     def upload_detection_image(
         self,
@@ -99,7 +117,7 @@ class ImageService:
         """待测板上传：只登记套件图片，不触碰 ``standard_image`` / ``standard_template``。"""
 
         kit = self.kit_service.get(kit_id)
-        asset, _ = self._store_uploaded_image(
+        asset, _, duplicate = self._store_uploaded_image(
             kit["id"],
             filename=filename,
             data=data,
@@ -107,21 +125,22 @@ class ImageService:
             subdir=DETECTION_UPLOAD_SUBDIR,
         )
         logger.info(
-            "上传待测图 kit_id=%s file_id=%s size=%sx%s",
+            "上传待测图 kit_id=%s file_id=%s size=%sx%s duplicate=%s",
             kit["id"],
             asset["id"],
             asset["width"],
             asset["height"],
+            duplicate,
         )
-        return {"image": asset}
+        return {"image": asset, "duplicate": duplicate}
 
     def replace_standard_image(
         self, kit: dict[str, Any], asset: dict[str, Any]
     ) -> dict[str, int]:
-        """换标准图：清掉上一张的派生数据、设新图，再把旧图退回未分配池。
+        """换标准图：清掉上一张的派生数据、设新图，再把旧图移入图片回收站。
 
-        池分配、直传、拼接设标准图都走这里，避免有一处漏清或漏退。
-        旧图退回失败只记日志，不回滚已经完成的新图切换。
+        池分配、直传、拼接设标准图都走这里，避免有一处漏清或漏移。
+        旧图移入回收站失败只记日志，不回滚已经完成的新图切换。
         """
 
         previous_id = (kit.get("standard_image") or {}).get("id")
@@ -146,7 +165,7 @@ class ImageService:
                 self.retire_standard_image(kit["id"], previous_id)
             except Exception:
                 logger.exception(
-                    "旧标准图退回未分配池失败 kit_id=%s file_id=%s",
+                    "旧标准图移入图片回收站失败 kit_id=%s file_id=%s",
                     kit["id"],
                     previous_id,
                 )
@@ -156,7 +175,7 @@ class ImageService:
         """清掉当前标准图派生出来的板面处理、矫正图、标注与模型结果。
 
         标准模板由调用方随后置空（``set_standard_image`` 负责）。旧标准图
-        本身是输入不是派生数据，不在这里删，由调用方退回未分配池；检测
+        本身是输入不是派生数据，不在这里删，由调用方移入图片回收站；检测
         记录属于历史，也不在这里删。
         """
 
@@ -238,12 +257,29 @@ class ImageService:
         data: bytes,
         kind: str,
         subdir: str,
-    ) -> tuple[dict[str, Any], Path]:
-        """校验、落盘并登记一张上传图，失败时回滚已写入的部分。"""
+    ) -> tuple[dict[str, Any], Path, bool]:
+        """校验、落盘并登记一张上传图，失败时回滚已写入的部分。
+
+        同套件同用途的图按落盘内容 SHA-256 去重：命中时直接返回已有图片，
+        不写新文件，第三个返回值为 ``True``。
+        """
 
         decoded = inspect_image(data, self.settings.max_image_pixels)
         # HEIC 手机原图 OpenCV 读不了，落盘前统一转 JPEG，分辨率不变。
         payload = to_jpeg_bytes(data) if decoded.transcode_to_jpeg else data
+
+        content_sha256 = hashlib.sha256(payload).hexdigest()
+        existing = self._find_duplicate(
+            kit_id, kind=kind, content_sha256=content_sha256
+        )
+        if existing is not None:
+            logger.info(
+                "套件内重复上传，复用已有图片 kit_id=%s file_id=%s kind=%s",
+                kit_id,
+                existing.get("id"),
+                kind,
+            )
+            return existing, Path(), True
 
         file_id = str(uuid4())
         timestamp = now_iso()
@@ -266,6 +302,8 @@ class ImageService:
             "created_at": timestamp,
             "size_bytes": len(payload),
             "source_format": decoded.image_format,
+            # 套件内去重用；旧记录没有该字段，视为不参与去重。
+            "content_sha256": content_sha256,
         }
         record = {
             "file_id": file_id,
@@ -283,7 +321,20 @@ class ImageService:
             self._rollback_upload(kit_id, file_id, absolute_path)
             raise
 
-        return asset, absolute_path
+        return asset, absolute_path, False
+
+    def _find_duplicate(
+        self, kit_id: str, *, kind: str, content_sha256: str
+    ) -> dict[str, Any] | None:
+        """同套件、同用途、同内容的图片；跨用途（标准/待测）不算重复。"""
+
+        for image in self.store.list_images(kit_id):
+            if (
+                image.get("kind") == kind
+                and image.get("content_sha256") == content_sha256
+            ):
+                return image
+        return None
 
     def list_images(
         self, kit_id: str, *, limit: int, offset: int
@@ -295,13 +346,12 @@ class ImageService:
     def detach_image(self, kit_id: str, image_id: str) -> dict[str, Any]:
         """把一张图片从套件摘除，返回移动文件所需信息；不删除原图。
 
-        用于"删除图片"的退回未分配池语义：清理该图的标注、板面处理记录、
-        派生矫正图与套件引用，原图由调用方移回未分配池。
-        已发布套件必须先下线；调用方还要确保套件没有排队/运行中的任务。
+        用于"删除图片"的回收站语义：清理该图的标注、板面处理记录、
+        派生矫正图与套件引用，原图由调用方移入图片回收站。
+        调用方负责已发布套件的编辑锁（标准图）与任务空闲检查。
         """
 
         kit = self.kit_service.get(kit_id)
-        self.kit_service.assert_editable(kit, action="删除图片")
         asset = self.get_image_asset(kit["id"], image_id)
         if asset is None:
             raise AppError(404, FILE_NOT_FOUND, "未找到该套件的图片")

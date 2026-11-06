@@ -35,7 +35,6 @@ router = APIRouter(tags=["detection"])
     response_model=SingleResponse[JobCreatedData],
     status_code=202,
     responses=DETECTION_ERROR_RESPONSES,
-    deprecated=True,
 )
 def create_detection_job(
     kit_id: UUID,
@@ -45,8 +44,8 @@ def create_detection_job(
 ) -> SingleResponse[JobCreatedData]:
     """按套件内图片 / 已准备板 / 采集帧建单个检测任务。
 
-    **已弃用**：检测统一走 ``detection-jobs/from-inbox``（待测池批量提交）。
-    保留此接口只为兼容已有调用方，前端不接。
+    检测页的主入口：前端按 ``image_id`` 逐张提交，全部结束后再汇总。
+    ``detection-jobs/from-inbox`` 是旧流程的兼容入口。
     """
 
     created = container.job_service.create_detection_job(

@@ -185,15 +185,16 @@ def test_replacing_standard_image_purges_old_derivatives(
     assert annotations
     assert {record["image_id"] for record in annotations} == {new_rectified_id}
 
-    # 旧标准图不算派生数据，但也不在套件里堆着：直接退回标准池等下次用。
+    # 旧标准图不算派生数据，也不在套件里堆着：进图片回收站等保留期。
     image_ids = {
         image["id"] for image in container.kit_store.list_images(kit["id"])
     }
     assert old_source_id not in image_ids
-    pooled = client.get(
-        "/api/v1/inbox/images", params={"role": "standard"}
+    trash = client.get(
+        f"/api/v1/kits/{kit['id']}/images/trash",
+        params={"kind": "standard"},
     ).json()["data"]
-    assert old_source_id in {image["file_id"] for image in pooled}
+    assert old_source_id in {entry["image_id"] for entry in trash}
 
 
 def test_auto_chain_keeps_template_when_model_unavailable(

@@ -206,7 +206,9 @@ class TrashStore:
             if not self._root.is_dir():
                 return 0
             for kit_dir in self._root.iterdir():
-                if not kit_dir.is_dir():
+                # ``data/trash/images/`` 是图片回收站，条目结构与本回收站不同，
+                # 由 ImageTrashStore 按自己的保留期清理，这里跳过。
+                if not kit_dir.is_dir() or kit_dir.name == "images":
                     continue
                 for entry in kit_dir.iterdir():
                     if not entry.is_dir():

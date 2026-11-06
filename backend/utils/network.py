@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import locale
+import logging
 import socket
 import subprocess
 import sys
@@ -9,6 +10,9 @@ try:
     import psutil
 except ImportError:  # pragma: no cover - 依赖清单已固定版本
     psutil = None  # type: ignore[assignment]
+
+logger = logging.getLogger(__name__)
+_missing_psutil_warned = False
 
 
 # 虚拟/隧道网卡的名字特征。它们同样有 IPv4，但手机连不到：选进二维码就是
@@ -111,6 +115,15 @@ def _interface_ipv4_addresses() -> list[str] | None:
     """返回物理网卡上处于启用状态的 IPv4；psutil 不可用时返回 None。"""
 
     if psutil is None:
+        # 只提醒不阻断：缺 psutil 时仍列出全部地址，但可能把 VMware/Hyper-V
+        # 网卡排到前面，二维码会指向手机连不上的死地址。
+        global _missing_psutil_warned
+        if not _missing_psutil_warned:
+            _missing_psutil_warned = True
+            logger.warning(
+                "未安装 psutil，无法排除虚拟网卡，二维码地址可能选到 "
+                "VMware/Hyper-V 网卡；请用项目 .venv 启动（requirements.txt 已含 psutil）"
+            )
         return None
     try:
         stats = psutil.net_if_stats()

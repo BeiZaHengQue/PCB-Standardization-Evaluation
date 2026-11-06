@@ -56,3 +56,5 @@ class CaptureSessionStartedData(CaptureSessionData):
 class CaptureUploadData(BaseModel):
     image: ImageAsset
     session: CaptureSessionData
+    # 同一张图已在套件里时复用，不重复落盘。
+    duplicate: bool = False

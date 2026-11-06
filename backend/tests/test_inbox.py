@@ -154,20 +154,31 @@ def test_duplicate_after_assign_creates_new_record(client: TestClient) -> None:
     assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 1
 
 
-def test_returned_image_participates_in_dedup(client: TestClient) -> None:
-    """退回池子的图带上内容哈希，同内容再上传会复用而不是新增。"""
+def test_trashed_image_can_be_restored_and_dedups(client: TestClient) -> None:
+    """删图进回收站；还原后同内容再上传会复用，而不是新增一条。"""
 
     kit = create_kit(client)
     payload = make_image(image_format="JPEG", color=(21, 21, 21))
     image = upload_detection_image(
         client, kit["id"], data=payload, filename="board.jpg", content_type="image/jpeg"
     )["image"]
-    assert client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}").status_code == 200
+    deleted = client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}")
+    assert deleted.status_code == 200, deleted.text
+    entry_id = deleted.json()["data"]["entry_id"]
 
-    again = upload_inbox(client, data=payload).json()["data"]
+    restored = client.post(
+        f"/api/v1/kits/{kit['id']}/images/trash/{entry_id}/restore"
+    )
+    assert restored.status_code == 200, restored.text
 
-    assert again["duplicate"] is True
-    assert again["image"]["file_id"] == image["id"]
+    again = client.post(
+        f"/api/v1/kits/{kit['id']}/images",
+        files={"file": ("board.jpg", payload, "image/jpeg")},
+    )
+    assert again.status_code == 200, again.text
+    data = again.json()["data"]
+    assert data["duplicate"] is True
+    assert data["image"]["id"] == image["id"]
 
 
 def test_startup_purges_expired_inbox_images(
@@ -442,32 +453,35 @@ def test_expired_images_are_purged_on_list(
     assert list((settings.data_dir / "inbox" / "detection" / "thumbnails").iterdir()) == []
 
 
-def test_returned_image_can_be_reassigned(client: TestClient) -> None:
-    """删图退回未分配池后能原样分配给套件，file_id 与 URL 不变。"""
+def test_trashed_image_keeps_id_after_restore(client: TestClient) -> None:
+    """删图进回收站，从回收站还原回来时 file_id 与 URL 不变。"""
 
     kit = create_kit(client)
     image = upload_detection_image(client, kit["id"])["image"]
 
     deleted = client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}")
     assert deleted.status_code == 200, deleted.text
+    entry_id = deleted.json()["data"]["entry_id"]
 
-    assigned = client.post(
-        f"/api/v1/kits/{kit['id']}/inbox-images",
-        json={"image_ids": [image["id"]], "role": "detection"},
+    listed = client.get(f"/api/v1/kits/{kit['id']}/images/trash").json()["data"]
+    assert [entry["entry_id"] for entry in listed] == [entry_id]
+
+    restored = client.post(
+        f"/api/v1/kits/{kit['id']}/images/trash/{entry_id}/restore"
     )
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["data"]["image_id"] == image["id"]
 
-    assert assigned.status_code == 201, assigned.text
-    assert assigned.json()["data"]["images"][0]["id"] == image["id"]
-    listed = client.get(f"/api/v1/kits/{kit['id']}/images").json()
-    assert [item["id"] for item in listed["data"]] == [image["id"]]
+    images = client.get(f"/api/v1/kits/{kit['id']}/images").json()
+    assert [item["id"] for item in images["data"]] == [image["id"]]
     assert client.get(image["relative_url"]).status_code == 200
-    assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 0
+    assert client.get(f"/api/v1/kits/{kit['id']}/images/trash").json()["data"] == []
 
 
-def test_returned_image_restarts_inbox_retention(
+def test_trash_retention_starts_at_delete_time(
     client: TestClient, settings: Settings
 ) -> None:
-    """退回池子的图从退回时刻重新计 7 天，不按原上传时间过期。"""
+    """回收站保留期从删除时刻起算，不按图片原上传时间过期。"""
 
     kit = create_kit(client)
     image = upload_detection_image(client, kit["id"])["image"]
@@ -486,11 +500,14 @@ def test_returned_image_restarts_inbox_retention(
         == 200
     )
 
-    # 列表入口会顺带清理过期图；退回时刻是刚刚，所以必须还在。
-    listed = client.get("/api/v1/inbox/images").json()
-    assert [item["file_id"] for item in listed["data"]] == [image["id"]]
-    uploaded_at = datetime.fromisoformat(listed["data"][0]["uploaded_at"])
-    assert datetime.now().astimezone() - uploaded_at < timedelta(minutes=1)
+    entries = client.get(f"/api/v1/kits/{kit['id']}/images/trash").json()["data"]
+    assert [entry["image_id"] for entry in entries] == [image["id"]]
+    deleted_at = datetime.fromisoformat(entries[0]["deleted_at"])
+    expires_at = datetime.fromisoformat(entries[0]["expires_at"])
+    assert datetime.now().astimezone() - deleted_at < timedelta(minutes=1)
+    assert expires_at - deleted_at == timedelta(
+        days=settings.trash_retention_days
+    )
 
 
 def test_assign_standard_rejected_for_published_kit(client: TestClient) -> None:
@@ -583,10 +600,10 @@ def test_standard_pool_image_cannot_be_assigned_as_detection(
     assert client.get("/api/v1/inbox/images").json()["meta"]["total"] == 1
 
 
-def test_return_goes_back_to_source_pool(
-    client: TestClient, settings: Settings
+def test_replacing_standard_image_does_not_return_to_pool(
+    client: TestClient,
 ) -> None:
-    """标准图退回标准池，不会被丢进待测池。"""
+    """标准图不能直接删；换标准图后旧图进回收站，不进未分配池。"""
 
     kit = create_kit(client)
     standard = upload_standard_image(
@@ -594,20 +611,34 @@ def test_return_goes_back_to_source_pool(
     )["image"]
 
     deleted = client.delete(f"/api/v1/kits/{kit['id']}/images/{standard['id']}")
-    assert deleted.status_code == 200, deleted.text
+    assert deleted.status_code == 409, deleted.text
+    assert deleted.json()["error"]["code"] == "standard_image_not_deletable"
 
-    standard_pool = client.get(
-        "/api/v1/inbox/images", params={"role": "standard"}
-    ).json()
-    assert [item["file_id"] for item in standard_pool["data"]] == [standard["id"]]
-    assert standard_pool["data"][0]["intended_role"] == "standard"
+    replacement = upload_standard_image(
+        client,
+        kit["id"],
+        data=make_image(color=(5, 90, 200)),
+        auto_annotate=False,
+    )["image"]
+    assert replacement["id"] != standard["id"]
+
+    trash = client.get(
+        f"/api/v1/kits/{kit['id']}/images/trash", params={"kind": "standard"}
+    ).json()["data"]
+    assert [entry["image_id"] for entry in trash] == [standard["id"]]
+
+    assert (
+        client.get(
+            "/api/v1/inbox/images", params={"role": "standard"}
+        ).json()["meta"]["total"]
+        == 0
+    )
     assert (
         client.get(
             "/api/v1/inbox/images", params={"role": "detection"}
         ).json()["meta"]["total"]
         == 0
     )
-    assert list((settings.data_dir / "inbox" / "detection" / "images").iterdir()) == []
 
 
 def test_legacy_single_pool_is_migrated(tmp_path) -> None:

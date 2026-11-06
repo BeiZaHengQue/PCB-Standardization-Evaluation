@@ -187,10 +187,10 @@ def test_original_filename_is_sanitized(client: TestClient, settings: Settings) 
     assert names[0].endswith(f"_{data['image']['id'][:8]}.png")
 
 
-def test_reupload_retires_old_standard_image_to_pool(
+def test_reupload_moves_old_standard_image_to_trash(
     client: TestClient,
 ) -> None:
-    """换标准图：套件里只留新图，旧图退回标准池等下次分配。"""
+    """换标准图：套件里只留新图，旧图进图片回收站（标准类）。"""
 
     kit = create_kit(client)
 
@@ -209,12 +209,23 @@ def test_reupload_retires_old_standard_image_to_pool(
     assert listed["meta"]["total"] == 1
     assert {image["id"] for image in listed["data"]} == {second["id"]}
 
-    # 旧图没被删，只是搬回标准池；文件登记跟着更新，取图仍然 200。
+    # 旧图不再退回未分配池，而是进图片回收站；原 URL 随之失效。
     pooled = client.get(
         "/api/v1/inbox/images", params={"role": "standard"}
     ).json()["data"]
-    assert first["id"] in {image["file_id"] for image in pooled}
-    assert client.get(first["relative_url"]).status_code == 200
+    assert first["id"] not in {image["file_id"] for image in pooled}
+    assert client.get(first["relative_url"]).status_code == 404
+
+    trash = client.get(
+        f"/api/v1/kits/{kit['id']}/images/trash",
+        params={"kind": "standard"},
+    ).json()
+    assert trash["meta"]["total"] == 1
+    entry = trash["data"][0]
+    assert entry["kind"] == "standard"
+    assert entry["source"] == "replace_standard"
+    assert entry["image_id"] == first["id"]
+    assert client.get(entry["thumbnail_url"]).status_code == 200
     assert client.get(second["relative_url"]).content == make_image(color=(0, 0, 255))
 
 
@@ -354,10 +365,10 @@ def test_declared_png_with_truncated_data_is_rejected(client: TestClient) -> Non
     assert response.json()["error"]["code"] == "image_decode_failed"
 
 
-def test_delete_detection_image_returns_to_inbox(
+def test_delete_detection_image_moves_to_trash(
     client: TestClient, settings: Settings
 ) -> None:
-    """删除套件图片 = 退回未分配池：文件移走、登记改指向 inbox、URL 仍可访问。"""
+    """删除待测图 = 进图片回收站：文件移走、URL 失效、保留期内可还原。"""
 
     kit = create_kit(client)
     image = upload_detection_image(client, kit["id"])["image"]
@@ -369,57 +380,195 @@ def test_delete_detection_image_returns_to_inbox(
     assert response.status_code == 200, response.text
     data = response.json()["data"]
     assert data["deleted"] is True
-    assert data["returned_to_inbox"] is True
+    assert data["trashed"] is True
     assert data["kit_id"] == kit["id"]
     assert data["image_id"] == image["id"]
-    assert data["was_standard"] is False
+    assert data["kind"] == "detection"
+    assert data["entry_id"]
     assert data["removed_annotations"] == 0
     assert data["removed_preparations"] == 0
-    assert data["inbox_image"]["file_id"] == image["id"]
-    assert data["inbox_image"]["intended_role"] == "detection"
-    # 原文件已离开套件目录，搬进未分配池，但 file_id 不变，原 URL 仍可用。
+    # 原文件已离开套件目录，登记注销，原 URL 不再可用。
     assert not stored.exists()
-    assert client.get(image["relative_url"]).status_code == 200
+    assert client.get(image["relative_url"]).status_code == 404
     listed = client.get(f"/api/v1/kits/{kit['id']}/images").json()
     assert listed["meta"]["total"] == 0
-    inbox = client.get("/api/v1/inbox/images").json()
-    assert [item["file_id"] for item in inbox["data"]] == [image["id"]]
+    # 不进未分配池。
+    assert client.get("/api/v1/inbox/images").json()["data"] == []
+
+    trash = client.get(f"/api/v1/kits/{kit['id']}/images/trash").json()
+    assert trash["meta"]["total"] == 1
+    entry = trash["data"][0]
+    assert entry["entry_id"] == data["entry_id"]
+    assert entry["image_id"] == image["id"]
+    assert entry["source"] == "delete"
+    assert entry["deleted_at"]
+    assert entry["expires_at"]
+    assert client.get(entry["thumbnail_url"]).status_code == 200
+
+
+def test_restore_detection_image_from_trash(
+    client: TestClient, settings: Settings
+) -> None:
+    """还原待测图：image_id 与文件路径不变，重新出现在套件列表。"""
+
+    kit = create_kit(client)
+    image = upload_detection_image(client, kit["id"])["image"]
+    deleted = client.delete(
+        f"/api/v1/kits/{kit['id']}/images/{image['id']}"
+    ).json()["data"]
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/images/trash/{deleted['entry_id']}/restore"
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == {
+        "restored": True,
+        "entry_id": deleted["entry_id"],
+        "image_id": image["id"],
+        "kind": "detection",
+    }
+    listed = client.get(f"/api/v1/kits/{kit['id']}/images").json()["data"]
+    assert [item["id"] for item in listed] == [image["id"]]
+    assert client.get(image["relative_url"]).status_code == 200
     assert (
-        client.get(f"/api/v1/inbox/images/{image['id']}/thumbnail").status_code
-        == 200
+        client.get(f"/api/v1/kits/{kit['id']}/images/trash").json()["meta"][
+            "total"
+        ]
+        == 0
     )
 
 
-def test_delete_standard_image_clears_template_and_annotations(
+def test_restore_standard_image_swaps_out_current(
     client: TestClient,
 ) -> None:
+    """还原旧标准图：当前标准图进回收站，旧图重新成为标准图。"""
+
+    kit = create_kit(client)
+    first = upload_standard_image(
+        client, kit["id"], data=make_image(color=(255, 0, 0)), auto_annotate=False
+    )["image"]
+    upload_standard_image(
+        client, kit["id"], data=make_image(color=(0, 0, 255)), auto_annotate=False
+    )
+    trash = client.get(
+        f"/api/v1/kits/{kit['id']}/images/trash",
+        params={"kind": "standard"},
+    ).json()["data"]
+    assert len(trash) == 1
+    old_entry = trash[0]
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/images/trash/{old_entry['entry_id']}/restore"
+    )
+
+    assert response.status_code == 200, response.text
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["standard_image"]["id"] == first["id"]
+    assert detail["standard_template"] is None
+    # 当前标准图被换下，回收站里仍有 1 条（标准类）。
+    remaining = client.get(
+        f"/api/v1/kits/{kit['id']}/images/trash",
+        params={"kind": "standard"},
+    ).json()["data"]
+    assert len(remaining) == 1
+    assert remaining[0]["image_id"] != first["id"]
+    assert client.get(first["relative_url"]).status_code == 200
+
+
+def test_purge_image_trash_entry(client: TestClient) -> None:
+    """彻底删除回收站条目后不可再还原。"""
+
+    kit = create_kit(client)
+    image = upload_detection_image(client, kit["id"])["image"]
+    deleted = client.delete(
+        f"/api/v1/kits/{kit['id']}/images/{image['id']}"
+    ).json()["data"]
+
+    response = client.delete(
+        f"/api/v1/kits/{kit['id']}/images/trash/{deleted['entry_id']}"
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == {
+        "deleted": True,
+        "entry_id": deleted["entry_id"],
+    }
+    assert (
+        client.get(f"/api/v1/kits/{kit['id']}/images/trash").json()["meta"][
+            "total"
+        ]
+        == 0
+    )
+    missing = client.post(
+        f"/api/v1/kits/{kit['id']}/images/trash/{deleted['entry_id']}/restore"
+    )
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "image_trash_entry_not_found"
+
+
+def test_duplicate_detection_upload_reuses_existing_image(
+    client: TestClient,
+) -> None:
+    """同套件同内容重复上传：200 + duplicate，不产生第二条记录。"""
+
+    kit = create_kit(client)
+    board = make_image(color=(0, 180, 0))
+
+    first = upload_detection_image(client, kit["id"], data=board)
+    again = client.post(
+        f"/api/v1/kits/{kit['id']}/images",
+        files={"file": ("board.png", board, "image/png")},
+    )
+
+    assert first["duplicate"] is False
+    assert again.status_code == 200, again.text
+    data = again.json()["data"]
+    assert data["duplicate"] is True
+    assert data["image"]["id"] == first["image"]["id"]
+    assert client.get(f"/api/v1/kits/{kit['id']}/images").json()["meta"][
+        "total"
+    ] == 1
+
+
+def test_duplicate_standard_upload_reuses_existing_image(
+    client: TestClient,
+) -> None:
+    """标准图重复上传：复用当前标准图，不重新替换模板。"""
+
+    kit = create_kit(client)
+    standard = make_image(color=(120, 30, 30))
+    first = upload_standard_image(
+        client, kit["id"], data=standard, auto_annotate=False
+    )["image"]
+
+    again = client.post(
+        f"/api/v1/kits/{kit['id']}/standard-image",
+        files={"file": ("pcb.png", standard, "image/png")},
+        data={"auto_annotate": "false"},
+    )
+
+    assert again.status_code == 200, again.text
+    data = again.json()["data"]
+    assert data["duplicate"] is True
+    assert data["image"]["id"] == first["id"]
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["standard_image"]["id"] == first["id"]
+
+
+def test_delete_standard_image_is_rejected(client: TestClient) -> None:
+    """标准图只能更换不能删除：直接删返回 409，套件保持不变。"""
+
     kit = create_kit(client)
     image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
-    annotation = add_confirmed_annotation(client, kit["id"], image["id"])
-
-    container = client.app.state.container
-    raw_kit = container.kit_service.get(kit["id"])
-    raw_kit["standard_template"] = {"id": "template-1", "version": 1}
-    container.kit_store.save(raw_kit)
+    add_confirmed_annotation(client, kit["id"], image["id"])
 
     response = client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}")
 
-    assert response.status_code == 200, response.text
-    data = response.json()["data"]
-    assert data["was_standard"] is True
-    assert data["removed_annotations"] == 1
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "standard_image_not_deletable"
     detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
-    assert detail["standard_image"] is None
-    assert detail["standard_template"] is None
-    assert detail["status"] == "draft"
-    assert detail["annotation_summary"]["total"] == 0
-    assert (
-        client.get(
-            f"/api/v1/kits/{kit['id']}/annotations"
-        ).json()["meta"]["total"]
-        == 0
-    )
-    assert annotation["image_id"] == image["id"]
+    assert detail["standard_image"]["id"] == image["id"]
+    assert client.get(image["relative_url"]).status_code == 200
 
 
 def test_delete_image_removes_related_preparations(
@@ -465,30 +614,75 @@ def test_delete_image_removes_related_preparations(
     assert container.kit_store.list_preparations(kit["id"]) == []
 
 
-def test_delete_image_rejects_published_kit(client: TestClient) -> None:
+def test_published_kit_allows_detection_image_changes(
+    client: TestClient,
+) -> None:
+    """已发布套件：待测图可增删，标准图仍锁定。"""
+
     kit = create_kit(client)
     image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
     add_confirmed_annotation(client, kit["id"], image["id"])
     published = client.post(f"/api/v1/kits/{kit['id']}/publish")
     assert published.status_code == 200, published.text
 
-    response = client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}")
-
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "kit_published_locked"
-
-
-def test_published_kit_rejects_detection_image_upload(client: TestClient) -> None:
-    kit = create_kit(client)
-    image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
-    add_confirmed_annotation(client, kit["id"], image["id"])
-    assert client.post(f"/api/v1/kits/{kit['id']}/publish").status_code == 200
-
-    response = client.post(
+    upload = client.post(
         f"/api/v1/kits/{kit['id']}/images",
         files={"file": ("board.png", make_image(), "image/png")},
+    )
+    assert upload.status_code == 201, upload.text
+    detection_id = upload.json()["data"]["image"]["id"]
+
+    removed = client.delete(
+        f"/api/v1/kits/{kit['id']}/images/{detection_id}"
+    )
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["data"]["kind"] == "detection"
+
+    # 标准图仍然不能删，也不能换。
+    blocked = client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}")
+    assert blocked.status_code == 409
+    assert blocked.json()["error"]["code"] == "standard_image_not_deletable"
+    replace = client.post(
+        f"/api/v1/kits/{kit['id']}/standard-image",
+        files={"file": ("pcb.png", make_image(), "image/png")},
+    )
+    assert replace.status_code == 409
+    assert replace.json()["error"]["code"] == "kit_published_locked"
+    assert client.get(f"/api/v1/kits/{kit['id']}/images").json()["meta"]["total"] == 1
+
+    # 已发布套件的待测图可以退回回收站，也可以从回收站还原。
+    trashed = removed.json()["data"]
+    restored = client.post(
+        f"/api/v1/kits/{kit['id']}/images/trash/{trashed['entry_id']}/restore"
+    )
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["data"]["image_id"] == detection_id
+
+
+def test_published_kit_rejects_restoring_standard_image(
+    client: TestClient,
+) -> None:
+    """已发布套件的标准侧冻结：回收站里的旧标准图不能还原。"""
+
+    kit = create_kit(client)
+    upload_standard_image(
+        client, kit["id"], data=make_image(color=(10, 10, 10)), auto_annotate=False
+    )
+    current = upload_standard_image(
+        client, kit["id"], data=make_image(color=(90, 90, 90)), auto_annotate=False
+    )["image"]
+    add_confirmed_annotation(client, kit["id"], current["id"])
+    assert client.post(f"/api/v1/kits/{kit['id']}/publish").status_code == 200
+
+    entry = client.get(
+        f"/api/v1/kits/{kit['id']}/images/trash",
+        params={"kind": "standard"},
+    ).json()["data"][0]
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/images/trash/{entry['entry_id']}/restore"
     )
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "kit_published_locked"
-    assert client.get(f"/api/v1/kits/{kit['id']}/images").json()["meta"]["total"] == 1
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["standard_image"]["id"] == current["id"]

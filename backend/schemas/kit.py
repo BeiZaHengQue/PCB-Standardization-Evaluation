@@ -117,3 +117,5 @@ class DeleteKitData(BaseModel):
     detection_records_deleted: int = 0
     job_files_deleted: int = 0
     trash_entries_deleted: int = 0
+    # 套件目录外的图片回收站条目，删套件时一并清掉。
+    image_trash_entries_deleted: int = 0

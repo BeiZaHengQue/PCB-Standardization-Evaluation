@@ -4,7 +4,7 @@ import time
 
 from fastapi.testclient import TestClient
 
-from backend.tests.helpers import create_kit, upload_standard_image
+from backend.tests.helpers import create_kit, make_image, upload_standard_image
 from backend.vision.detector import DetectedBox
 
 
@@ -164,8 +164,13 @@ def test_model_result_removed_when_image_detached(client: TestClient) -> None:
         "file_id"
     ]
 
-    response = client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}")
-    assert response.status_code == 200, response.text
+    # 标准图不能直接删，换图时旧图的模型结果随 detach 一起清掉。
+    upload_standard_image(
+        client,
+        kit["id"],
+        data=make_image(color=(20, 20, 200)),
+        auto_annotate=False,
+    )
 
     assert container.kit_store.list_model_results(kit["id"]) == {}
     assert container.registry.get(file_id) is None

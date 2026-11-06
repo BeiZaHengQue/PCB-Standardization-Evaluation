@@ -75,8 +75,9 @@ class CaptureService:
                 details={"allowed": list(CAPTURE_ROLES)},
             )
         kit = self.kit_service.get(kit_id)
-        # 已发布套件只读，上传时也过不去，不如在生成码时就说清楚。
-        self.kit_service.assert_editable(kit, action="生成上传二维码")
+        # 已发布套件的标准侧锁定，标准图码不再签发；待测图码给检测页用，放行。
+        if role == "standard":
+            self.kit_service.assert_editable(kit, action="生成上传二维码")
         self.purge_expired()
         self._revoke_active(kit["id"], role)
 
@@ -189,13 +190,16 @@ class CaptureService:
             )
             record["status"] = STATUS_CONSUMED
         else:
-            self.kit_service.assert_editable(kit, action="新增待测图片")
+            # 已发布套件允许继续补传待测图，标准侧仍然锁定。
             result = self.image_service.upload_detection_image(
                 kit["id"], filename=filename, data=data
             )
 
         record["upload_count"] = record.get("upload_count", 0) + 1
-        record["image_ids"].append(result["image"]["id"])
+        image_id = result["image"]["id"]
+        if image_id not in record["image_ids"]:
+            # 重复上传复用已有图时，别把同一个 image_id 记两遍。
+            record["image_ids"].append(image_id)
         record["updated_at"] = now_iso()
         self.store.replace(record)
         logger.info(
@@ -205,7 +209,11 @@ class CaptureService:
             result["image"]["id"],
             record["upload_count"],
         )
-        return {"image": result["image"], "session": self.view(record)}
+        return {
+            "image": result["image"],
+            "session": self.view(record),
+            "duplicate": bool(result.get("duplicate")),
+        }
 
     # ---------------- 清理 ----------------
 

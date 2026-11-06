@@ -1,18 +1,27 @@
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, File, Form, Query, UploadFile
+from fastapi import APIRouter, File, Form, Query, Response, UploadFile
+from fastapi.responses import FileResponse
 
 from backend.api.deps import ContainerDep, RequestIdDep
 from backend.api.responses import IMAGE_ERROR_RESPONSES, KIT_ERROR_RESPONSES
-from backend.core.errors import FILE_TOO_LARGE, AppError
+from backend.core.errors import (
+    FILE_NOT_FOUND,
+    FILE_TOO_LARGE,
+    STANDARD_IMAGE_NOT_DELETABLE,
+    AppError,
+)
 from backend.schemas.common import ListResponse, ResponseMeta, SingleResponse
 from backend.schemas.image import (
     DeleteImageData,
     DetectionImageUploadData,
     ImageAsset,
+    ImageTrashEntry,
+    PurgeImageTrashData,
+    RestoreImageTrashData,
     StandardImageUploadData,
 )
 
@@ -48,20 +57,20 @@ async def read_upload_limited(file: UploadFile, max_bytes: int) -> bytes:
     response_model=SingleResponse[StandardImageUploadData],
     status_code=201,
     responses=IMAGE_ERROR_RESPONSES,
-    deprecated=True,
 )
 async def upload_standard_image(
     kit_id: UUID,
     container: ContainerDep,
     request_id: RequestIdDep,
+    response: Response,
     file: Annotated[UploadFile, File(...)],
     auto_annotate: Annotated[bool, Form()] = True,
 ) -> SingleResponse[StandardImageUploadData]:
-    """直传一张标准图进套件。
+    """上传/更换套件的标准图。
 
-    **已弃用**：标准图先传未分配池（``intended_role=standard``），再经
-    ``POST /kits/{kit_id}/inbox-images`` 分配；分配后后端自动跑
-    「板面处理 → 冻结模板 → 自动标注」。保留此接口只为兼容已有调用方。
+    草稿页的主入口：本地选图或扫码直传都走这里。直传不会自动跑
+    「板面处理 → 冻结模板 → 自动标注」，由前端显式串这三步；同一张图
+    重复上传返回 200 与 ``duplicate=true``，不重复落盘。
     """
 
     # 已发布套件必须先下线；自动标注等任务运行中也不允许换标准图。
@@ -75,7 +84,9 @@ async def upload_standard_image(
         filename=file.filename,
         data=data,
     )
-    if auto_annotate:
+    if result["duplicate"]:
+        response.status_code = 200
+    elif auto_annotate:
         try:
             result["annotation_job"] = (
                 container.job_service.create_auto_annotation_job(
@@ -97,29 +108,26 @@ async def upload_standard_image(
     response_model=SingleResponse[DetectionImageUploadData],
     status_code=201,
     responses=IMAGE_ERROR_RESPONSES,
-    deprecated=True,
 )
 async def upload_detection_image(
     kit_id: UUID,
     container: ContainerDep,
     request_id: RequestIdDep,
+    response: Response,
     file: Annotated[UploadFile, File(...)],
 ) -> SingleResponse[DetectionImageUploadData]:
     """上传待测板图片；不会修改套件的标准图或标准模板引用。
 
-    **已弃用**：套件只装标准侧，待测图一律走未分配池（``POST /inbox/images``
-    带 ``intended_role=detection``，再由 ``detection-jobs/from-inbox`` 提交检测）。
-    保留此接口只为兼容已有调用方，前端不接。
+    检测页的主入口，已发布套件也可直接上传。同一张图重复上传返回 200 与
+    ``duplicate=true``，复用套件里已有的那张。
     """
-
-    # 新增待测图同样改动了套件内容，已发布时先下线。
-    kit = container.kit_service.get(str(kit_id))
-    container.kit_service.assert_editable(kit, action="新增待测图片")
 
     data = await read_upload_limited(file, container.settings.max_upload_bytes)
     result = container.image_service.upload_detection_image(
         str(kit_id), filename=file.filename, data=data
     )
+    if result["duplicate"]:
+        response.status_code = 200
     return SingleResponse[DetectionImageUploadData](
         data=DetectionImageUploadData(**result), request_id=request_id
     )
@@ -138,8 +146,25 @@ def delete_image(
 ) -> SingleResponse[DeleteImageData]:
     # 有排队/运行中的任务时删图会让任务读到已删除的文件。
     container.job_service.assert_kit_idle(str(kit_id))
-    # 删除图片不再是物理删除：图退回未分配池，7 天内可重新分配或手动删除。
-    result = container.inbox_service.return_from_kit(str(kit_id), str(image_id))
+    kit = container.kit_service.get(str(kit_id))
+    asset = container.image_service.get_image_asset(kit["id"], str(image_id))
+    if asset is None:
+        raise AppError(404, FILE_NOT_FOUND, "未找到该套件的图片")
+    # 标准图只能通过更换进入回收站，直接删除会让套件失去标准侧。
+    if (
+        asset.get("kind") == "standard_uploaded"
+        or (kit.get("standard_image") or {}).get("id") == str(image_id)
+    ):
+        raise AppError(
+            409,
+            STANDARD_IMAGE_NOT_DELETABLE,
+            "标准图不能直接删除，请通过更换标准图替换",
+        )
+
+    # 待测图不物理删除：连同标注、派生文件一起移入图片回收站，7 天内可还原。
+    result = container.image_trash_service.trash_image(
+        kit["id"], str(image_id)
+    )
     return SingleResponse[DeleteImageData](
         data=DeleteImageData(**result), request_id=request_id
     )
@@ -165,3 +190,101 @@ def list_images(
         meta=ResponseMeta(total=total, limit=limit, offset=offset),
         request_id=request_id,
     )
+
+
+@router.get(
+    "/{kit_id}/images/trash",
+    response_model=ListResponse[ImageTrashEntry],
+    responses=KIT_ERROR_RESPONSES,
+)
+def list_image_trash(
+    kit_id: UUID,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+    kind: Annotated[
+        Literal["standard", "detection"] | None, Query()
+    ] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ListResponse[ImageTrashEntry]:
+    """图片回收站：删除时间倒序，可按标准/待测分类过滤。"""
+
+    entries, total = container.image_trash_service.list_trash(
+        str(kit_id), kind=kind, limit=limit, offset=offset
+    )
+    return ListResponse[ImageTrashEntry](
+        data=[ImageTrashEntry(**entry) for entry in entries],
+        meta=ResponseMeta(total=total, limit=limit, offset=offset),
+        request_id=request_id,
+    )
+
+
+@router.post(
+    "/{kit_id}/images/trash/{entry_id}/restore",
+    response_model=SingleResponse[RestoreImageTrashData],
+    responses=IMAGE_ERROR_RESPONSES,
+)
+def restore_image_trash(
+    kit_id: UUID,
+    entry_id: UUID,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+) -> SingleResponse[RestoreImageTrashData]:
+    """还原一张图：原 ``image_id`` 与文件路径不变，派生数据需重新生成。
+
+    标准图还原时若套件已有标准图，先把当前标准图移入回收站，等价于换回旧图。
+    """
+
+    container.job_service.assert_kit_idle(str(kit_id))
+    result = container.image_trash_service.restore(
+        str(kit_id), str(entry_id)
+    )
+    return SingleResponse[RestoreImageTrashData](
+        data=RestoreImageTrashData(**result), request_id=request_id
+    )
+
+
+@router.delete(
+    "/{kit_id}/images/trash/{entry_id}",
+    response_model=SingleResponse[PurgeImageTrashData],
+    responses=IMAGE_ERROR_RESPONSES,
+)
+def purge_image_trash(
+    kit_id: UUID,
+    entry_id: UUID,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+) -> SingleResponse[PurgeImageTrashData]:
+    """立即彻底删除回收站条目，不等保留期。"""
+
+    result = container.image_trash_service.purge(
+        str(kit_id), str(entry_id)
+    )
+    return SingleResponse[PurgeImageTrashData](
+        data=PurgeImageTrashData(**result), request_id=request_id
+    )
+
+
+@router.get(
+    "/{kit_id}/images/trash/{entry_id}/thumbnail",
+    response_class=FileResponse,
+    responses=IMAGE_ERROR_RESPONSES,
+)
+def get_image_trash_thumbnail(
+    kit_id: UUID,
+    entry_id: UUID,
+    container: ContainerDep,
+) -> FileResponse:
+    path = container.image_trash_service.thumbnail_path(
+        str(kit_id), str(entry_id)
+    )
+    return FileResponse(
+        path,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+

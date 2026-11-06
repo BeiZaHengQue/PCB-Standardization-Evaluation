@@ -12,6 +12,7 @@ from backend.services.detection_record_service import DetectionRecordService
 from backend.services.detection_service import DetectionService
 from backend.services.evaluation_service import EvaluationService
 from backend.services.image_service import ImageService
+from backend.services.image_trash_service import ImageTrashService
 from backend.services.inbox_service import InboxService
 from backend.services.job_service import JobService
 from backend.services.kit_service import KitService
@@ -24,6 +25,7 @@ from backend.services.template_service import TemplateService
 from backend.storage.camera_store import CameraStore
 from backend.storage.capture_store import CaptureStore
 from backend.storage.file_registry import FileRegistry
+from backend.storage.image_trash_store import ImageTrashStore
 from backend.storage.inbox_store import InboxStore
 from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
@@ -41,6 +43,8 @@ class Container:
     kit_store: KitStore
     kit_service: KitService
     image_service: ImageService
+    image_trash_store: ImageTrashStore
+    image_trash_service: ImageTrashService
     inbox_stores: dict[str, InboxStore]
     inbox_service: InboxService
     artifact_service: ArtifactService
@@ -78,8 +82,19 @@ class Container:
         inbox_service = InboxService(
             settings, inbox_stores, registry, image_service, kit_service
         )
-        # 换标准图时旧图退回池子：绑在这里，ImageService 不必反向依赖池服务。
-        image_service.retire_standard_image = inbox_service.return_from_kit
+        # 换标准图时旧图进图片回收站：绑在这里，ImageService 不必反向依赖回收站。
+        image_trash_store = ImageTrashStore(settings)
+        image_trash_service = ImageTrashService(
+            settings,
+            image_trash_store,
+            kit_service,
+            kit_store,
+            image_service,
+            registry,
+        )
+        image_service.retire_standard_image = (
+            image_trash_service.trash_replaced_standard
+        )
         artifact_service = ArtifactService(settings, kit_store, registry)
 
         camera_store = CameraStore(settings)
@@ -196,6 +211,8 @@ class Container:
             kit_store=kit_store,
             kit_service=kit_service,
             image_service=image_service,
+            image_trash_store=image_trash_store,
+            image_trash_service=image_trash_service,
             inbox_stores=inbox_stores,
             inbox_service=inbox_service,
             artifact_service=artifact_service,

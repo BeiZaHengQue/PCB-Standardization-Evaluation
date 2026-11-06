@@ -18,6 +18,7 @@ from backend.services.pipeline_errors import PipelineError
 from backend.tests.helpers import (
     encode_image,
     make_board_scene,
+    make_image,
     upload_detection_image,
     upload_standard_image,
 )
@@ -670,7 +671,9 @@ def test_detection_jobs_run_serially_per_kit(
     kit = create_kit(client)
     upload_standard_image(client, kit["id"], auto_annotate=False)
     first_image = upload_detection_image(client, kit["id"])["image"]
-    second_image = upload_detection_image(client, kit["id"])["image"]
+    second_image = upload_detection_image(
+        client, kit["id"], data=make_image(color=(10, 200, 10))
+    )["image"]
 
     started = threading.Event()
     release = threading.Event()

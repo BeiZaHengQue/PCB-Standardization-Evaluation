@@ -159,6 +159,7 @@ def test_delete_kit_returns_json_and_removes_it(client: TestClient) -> None:
         "detection_records_deleted": 0,
         "job_files_deleted": 0,
         "trash_entries_deleted": 0,
+        "image_trash_entries_deleted": 0,
     }
     assert client.get(f"/api/v1/kits/{kit['id']}").status_code == 404
     assert client.delete(f"/api/v1/kits/{kit['id']}").status_code == 404

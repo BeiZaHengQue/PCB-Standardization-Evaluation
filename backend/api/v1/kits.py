@@ -156,11 +156,17 @@ def delete_kit(
     cascade = container.detection_record_service.delete_kit_storage(
         result["kit_id"]
     )
+    # 图片回收站同样在套件目录外，一并清掉并如实回传数量。
+    # 套件目录已删，不能再走 kit_service.get；直接按 kit_id 清回收站目录。
+    image_trash_entries = container.image_trash_store.clear_kit(
+        result["kit_id"]
+    )
     result.update(
         {
             "detection_records_deleted": record_count,
             "job_files_deleted": job_files,
             "trash_entries_deleted": cascade["trash_entries"],
+            "image_trash_entries_deleted": image_trash_entries,
         }
     )
     return SingleResponse[DeleteKitData](

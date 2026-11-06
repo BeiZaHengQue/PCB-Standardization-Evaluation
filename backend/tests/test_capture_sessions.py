@@ -177,7 +177,7 @@ def test_detection_uploads_are_not_capped(client: TestClient) -> None:
             client,
             session["token"],
             data=make_image(
-                image_format="JPEG", color=(20 + index * 20 % 200, 40, 60)
+                image_format="JPEG", color=(index * 20 % 256, 40, 60)
             ),
         )
         assert response.status_code == 201, response.text
@@ -236,21 +236,29 @@ def test_unknown_token_returns_not_found(client: TestClient) -> None:
     assert upload.status_code == 404
 
 
-def test_published_kit_rejects_capture(client: TestClient) -> None:
+def test_published_kit_capture_allows_detection_only(
+    client: TestClient,
+) -> None:
     kit = create_kit(client)
     image = upload_standard_image(
         client, kit["id"], auto_annotate=False
     )["image"]
     add_confirmed_annotation(client, kit["id"], image["id"])
 
-    # 上传码先于发布生成；发布后既不能再生成新码，旧码上传也要被挡住。
+    # 待测图码在发布前生成，发布后仍能继续上传（检测页补图）。
     session = create_session(client, kit["id"], role="detection")
     published = client.post(f"/api/v1/kits/{kit['id']}/publish")
     assert published.status_code == 200, published.text
 
     response = upload_capture(client, session["token"])
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "kit_published_locked"
+    assert response.status_code == 201, response.text
+
+    # 已发布套件仍可新建待测图码，标准图码必须拒绝。
+    detection = client.post(
+        f"/api/v1/kits/{kit['id']}/capture-sessions",
+        json={"role": "detection"},
+    )
+    assert detection.status_code == 201, detection.text
 
     blocked = client.post(
         f"/api/v1/kits/{kit['id']}/capture-sessions",

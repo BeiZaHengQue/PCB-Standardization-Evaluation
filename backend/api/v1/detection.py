@@ -16,9 +16,6 @@ from backend.schemas.job import (
     DetectionJobCreate,
     DetectionRecordDetail,
     DetectionRecordSummary,
-    InboxDetectionJobCreate,
-    InboxDetectionJobItem,
-    InboxDetectionJobsData,
     JobCreatedData,
     JobData,
     PurgeTrashRecordData,
@@ -45,7 +42,6 @@ def create_detection_job(
     """按套件内图片 / 已准备板 / 采集帧建单个检测任务。
 
     检测页的主入口：前端按 ``image_id`` 逐张提交，全部结束后再汇总。
-    ``detection-jobs/from-inbox`` 是旧流程的兼容入口。
     """
 
     created = container.job_service.create_detection_job(
@@ -56,35 +52,6 @@ def create_detection_job(
     )
     return SingleResponse[JobCreatedData](
         data=JobCreatedData(**created), request_id=request_id
-    )
-
-
-@router.post(
-    "/kits/{kit_id}/detection-jobs/from-inbox",
-    response_model=SingleResponse[InboxDetectionJobsData],
-    status_code=202,
-    responses=DETECTION_ERROR_RESPONSES,
-)
-def create_detection_jobs_from_inbox(
-    kit_id: UUID,
-    payload: InboxDetectionJobCreate,
-    container: ContainerDep,
-    request_id: RequestIdDep,
-) -> SingleResponse[InboxDetectionJobsData]:
-    """从待测池选图检测：一张图一条记录，任务排成一队串行执行。
-
-    原图先复制进各自的检测记录目录，检测成功后池里那张才删；失败保留，
-    可以原样重新提交。同池同图重复提交复用进行中的任务。
-    """
-
-    created = container.job_service.create_detection_jobs_from_inbox(
-        str(kit_id), image_ids=payload.image_ids
-    )
-    return SingleResponse[InboxDetectionJobsData](
-        data=InboxDetectionJobsData(
-            jobs=[InboxDetectionJobItem(**item) for item in created]
-        ),
-        request_id=request_id,
     )
 
 

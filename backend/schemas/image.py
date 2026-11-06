@@ -13,23 +13,6 @@ ImageKind = Literal[
     "detection_uploaded",
 ]
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
-InboxRole = Literal["standard", "detection"]
-
-
-class InboxImage(BaseModel):
-    """未分配池里的一张图；尚未归属任何套件，因此没有 kind。"""
-
-    file_id: str
-    relative_url: str
-    thumbnail_url: str
-    original_filename: str
-    source_format: str
-    content_type: str
-    width: int
-    height: int
-    size_bytes: int
-    intended_role: InboxRole | None = None
-    uploaded_at: str
 
 
 class ImageAsset(BaseModel):

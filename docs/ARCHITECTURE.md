@@ -109,9 +109,7 @@ data/camera/sessions/{时间}_{会话短ID}/session.json  会话状态与帧元�
 data/camera/sessions/{时间}_{会话短ID}/frames/{序号}_{采集短ID}.jpg 相机原始帧（逐帧独立保存）
 data/jobs/{job_id}.json              任务状态、进度、结果/错误
 data/trash/{kit_id}/{record_id}/     检测记录回收站：记录、任务、被摘除的登记与 run 产物
-data/inbox/index.json                未分配池索引（uploaded_at、intended_role；旧流程，退场中）
-data/inbox/images/                   手机上传原图（HEIC 已转 JPEG）
-data/inbox/thumbnails/               列表用长边 480 缩略图
+data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、登记项与删除时间
 ```
 
 - 每次任务产出一个独立目录：`{标准|待测}/runs/{时间}_{任务短ID}/`，时间前缀保证按时间排序，

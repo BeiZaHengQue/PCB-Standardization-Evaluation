@@ -6,9 +6,6 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-# 未分配池的两个物理子池，顺序即列表默认顺序（标准在前）。
-INBOX_POOL_ROLES: tuple[str, ...] = ("standard", "detection")
-
 # 出现这些风险告警时，即使任务成功也标记为需要人工复核。
 # chain_drift 不在此列：按残差阈值单独判定，见 chain_drift_review_px。
 DEFAULT_REVIEW_WARNING_CODES = frozenset(
@@ -46,8 +43,6 @@ class Settings:
     # 误传超大文件会整块进内存，日志记录实际字节数便于排查。
     max_upload_bytes: int = 0
     max_image_pixels: int = 0
-    # 未分配池保留天数：超期的手机上传图连同缩略图与文件登记一起惰性清理。
-    inbox_retention_days: int = 7
     # 检测记录回收站保留天数：删除的记录连同任务与产物暂存，超期物理删除。
     trash_retention_days: int = 7
     default_page_size: int = 50
@@ -139,30 +134,6 @@ class Settings:
         return self.data_dir / "capture_sessions.json"
 
     @property
-    def inbox_dir(self) -> Path:
-        """未分配池根目录：手机拍摄上传、尚未归属任何套件的原图。"""
-
-        return self.data_dir / "inbox"
-
-    def inbox_pool_dir(self, role: str) -> Path:
-        """按角色取物理池：标准图与待测图各一个目录。
-
-        两个池互不移动：图在哪一类目上传就留在哪个池，分配给套件或检测
-        记录时从对应池取走。
-        """
-
-        return self.inbox_dir / role
-
-    def inbox_pool_index_path(self, role: str) -> Path:
-        return self.inbox_pool_dir(role) / "index.json"
-
-    @property
-    def inbox_index_path(self) -> Path:
-        """旧版单池索引，只在启动迁移时读取。"""
-
-        return self.inbox_dir / "index.json"
-
-    @property
     def camera_sessions_dir(self) -> Path:
         return self.data_dir / "camera" / "sessions"
 
@@ -194,10 +165,6 @@ class Settings:
     def ensure_directories(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.kits_dir.mkdir(parents=True, exist_ok=True)
-        for role in INBOX_POOL_ROLES:
-            pool = self.inbox_pool_dir(role)
-            (pool / "images").mkdir(parents=True, exist_ok=True)
-            (pool / "thumbnails").mkdir(parents=True, exist_ok=True)
         self.camera_sessions_dir.mkdir(parents=True, exist_ok=True)
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -215,7 +182,6 @@ def load_settings(
     - PCB_HOST / PCB_PORT：监听地址与端口（默认 0.0.0.0:8765，手机可直连）
     - PCB_MAX_UPLOAD_BYTES / PCB_MAX_IMAGE_PIXELS：上传大小与像素上限，
       默认 0 表示不限制
-    - PCB_INBOX_RETENTION_DAYS：未分配池保留天数（默认 7）
     - PCB_TRASH_RETENTION_DAYS：检测记录回收站保留天数（默认 7）
     - PCB_CAMERA_WIDTH / PCB_CAMERA_HEIGHT：未指定分辨率时的请求值
     - PCB_CAMERA_FPS：请求的采集帧率
@@ -254,7 +220,6 @@ def load_settings(
         port=_env_int("PCB_PORT", 8765),
         max_upload_bytes=_env_int("PCB_MAX_UPLOAD_BYTES", 0),
         max_image_pixels=_env_int("PCB_MAX_IMAGE_PIXELS", 0),
-        inbox_retention_days=_env_int("PCB_INBOX_RETENTION_DAYS", 7),
         trash_retention_days=_env_int("PCB_TRASH_RETENTION_DAYS", 7),
         camera_default_width=_env_int("PCB_CAMERA_WIDTH", 1280),
         camera_default_height=_env_int("PCB_CAMERA_HEIGHT", 720),

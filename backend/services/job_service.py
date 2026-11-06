@@ -36,7 +36,6 @@ from backend.services.artifact_service import ArtifactService, ArtifactWriteErro
 from backend.services.detection_record_service import DetectionRecordService
 from backend.services.evaluation_service import EvaluationOutcome, EvaluationService
 from backend.services.image_service import ImageService
-from backend.services.inbox_service import InboxService
 from backend.services.kit_service import KitService
 from backend.services.pipeline_errors import PipelineError
 from backend.services.preparation_service import PreparationService
@@ -88,7 +87,6 @@ class JobService:
         evaluation_service: EvaluationService,
         detection_record_service: DetectionRecordService,
         registry: FileRegistry,
-        inbox_service: InboxService,
     ) -> None:
         self.settings = settings
         self.store = store
@@ -105,7 +103,6 @@ class JobService:
         self.evaluation_service = evaluation_service
         self.detection_record_service = detection_record_service
         self.registry = registry
-        self.inbox_service = inbox_service
         self._lock = threading.RLock()
         # 运行中任务的取消标记；排队任务直接删记录，不走这里。
         self._cancel_events: dict[str, threading.Event] = {}
@@ -182,38 +179,6 @@ class JobService:
         )
         return created
 
-    def start_standard_setup(self, kit_id: str, image_id: str) -> dict[str, Any]:
-        """标准图就位后的自动链：板面处理 → 冻结模板 → 自动标注。
-
-        由分配标准图的入口调用。三步在同一条任务链里推进：板面处理成功后
-        立刻冻结模板，再按模板矫正图跑自动标注，前端不需要再来点按钮。
-        后两步的结果记在任务结果的 ``auto_setup`` 上，失败也不会让已经
-        完成的板面处理作废。
-        """
-
-        kit = self.kit_service.get(kit_id)
-        canonical_image = self._require_uuid(image_id, "image_id")
-        asset = self.image_service.get_image_asset(kit["id"], canonical_image)
-        if asset is None:
-            raise AppError(404, FILE_NOT_FOUND, "未找到该套件的图片")
-        self.image_service.resolve_file(canonical_image)
-
-        created = self._create_job(
-            job_type="processing",
-            kit_id=kit["id"],
-            payload={"capture_ids": [], "image_id": canonical_image},
-            runner=self._run_processing,
-            auto_setup=True,
-        )
-        logger.info(
-            "%s job_id=%s kit_id=%s image_id=%s 自动链=矫正→冻结模板→自动标注",
-            _create_action(created, "标准图自动处理"),
-            created["job_id"],
-            kit["id"],
-            canonical_image,
-        )
-        return created
-
     def create_detection_job(
         self,
         kit_id: str,
@@ -269,73 +234,6 @@ class JobService:
             "captures" if captures else ("preparation" if preparation_id else "image"),
         )
         return created
-
-    def create_detection_jobs_from_inbox(
-        self, kit_id: str, *, image_ids: list[str]
-    ) -> list[dict[str, Any]]:
-        """检测入口从未分配池选图：一张图一条记录，任务按提交顺序串行执行。
-
-        每张图先把副本复制进自己的记录目录，原图留在待测池；检测成功后
-        才删池里那张，失败则保留可重新提交。单线程由
-        ``settings.job_worker_count`` 控制，这里不写死。
-
-        整批先做一次轻校验再建任务：图在整个池里找不到、或者文件已丢失，
-        都在动手之前整批拒绝，不会留下一半已排队的任务。
-        """
-
-        kit = self._require_detectable_kit(kit_id)
-        unique_ids = list(dict.fromkeys(image_ids))
-        if not unique_ids:
-            raise AppError(422, VALIDATION_ERROR, "至少选择一张待测图片")
-        self.inbox_service.assert_detectable(unique_ids)
-        created = [
-            self._create_detection_job_from_inbox(kit["id"], file_id)
-            for file_id in unique_ids
-        ]
-        logger.info(
-            "提交待测池批量检测 kit_id=%s images=%s 新建=%s",
-            kit["id"],
-            len(unique_ids),
-            sum(1 for item in created if not item.get("deduplicated")),
-        )
-        return created
-
-    def _create_detection_job_from_inbox(
-        self, kit_id: str, inbox_file_id: str
-    ) -> dict[str, Any]:
-        record_id = str(uuid4())
-        staged = self.inbox_service.stage_for_detection(
-            kit_id=kit_id, record_id=record_id, file_id=inbox_file_id
-        )
-        try:
-            created = self._create_job(
-                job_type="detection",
-                kit_id=kit_id,
-                payload={
-                    "image_id": None,
-                    "preparation_id": None,
-                    "capture_ids": [],
-                    "inbox_file_id": inbox_file_id,
-                    "source_file_id": staged["file_id"],
-                },
-                runner=self._run_detection,
-                record_id=record_id,
-                intake_key=f"inbox:{inbox_file_id}",
-            )
-        except Exception:
-            self.inbox_service.discard_staged(staged)
-            raise
-        if created.get("deduplicated"):
-            # 同一张池图已经在排队/检测，本次副本用不上，删掉避免留孤立文件。
-            self.inbox_service.discard_staged(staged)
-        logger.info(
-            "%s job_id=%s kit_id=%s inbox_file_id=%s",
-            _create_action(created, "检测任务"),
-            created["job_id"],
-            kit_id,
-            inbox_file_id,
-        )
-        return {**created, "inbox_file_id": inbox_file_id}
 
     def create_auto_annotation_job(
         self,
@@ -398,19 +296,11 @@ class JobService:
         kit_id: str,
         payload: dict[str, Any],
         runner: Callable[[str], None],
-        record_id: str | None = None,
-        intake_key: str | None = None,
-        auto_setup: bool = False,
     ) -> dict[str, Any]:
         # 检查与落盘在同一把锁里完成，避免两个并发请求各建一个任务。
         with self._lock:
-            existing = self._find_active_job(
-                job_type, kit_id, payload, intake_key=intake_key
-            )
+            existing = self._find_active_job(job_type, kit_id, payload)
             if existing is not None:
-                # 复用的任务可能是手动提交的，补上标记让它继续跑后面的自动链。
-                if auto_setup and not existing.get("auto_setup"):
-                    self._update(existing["id"], auto_setup=True)
                 logger.info(
                     "复用进行中的任务 job_id=%s type=%s kit_id=%s status=%s",
                     existing["id"],
@@ -428,7 +318,7 @@ class JobService:
             timestamp = now_iso()
             # 检测一次一个记录目录：目录名用记录 id，删除记录时整个目录进回收站。
             if job_type == "detection":
-                record_id = record_id or str(uuid4())
+                record_id = str(uuid4())
                 run = RunWorkspace.for_detection_record(
                     kit_id=kit_id, record_id=record_id
                 )
@@ -451,9 +341,6 @@ class JobService:
                 "error": None,
                 "kit_id": kit_id,
                 "record_id": record_id,
-                "intake_key": intake_key,
-                # 标准图就位后的自动链标记：处理完成后继续冻结模板、自动标注。
-                "auto_setup": bool(auto_setup),
                 "payload": payload,
                 "run_dir": run.relative_dir,
                 "created_at": timestamp,
@@ -474,24 +361,14 @@ class JobService:
         job_type: str,
         kit_id: str,
         payload: dict[str, Any],
-        *,
-        intake_key: str | None = None,
     ) -> dict[str, Any] | None:
-        """同套件、同类型、同输入且仍未结束的任务；任务结束后允许重新提交。
+        """同套件、同类型、同输入且仍未结束的任务；任务结束后允许重新提交。"""
 
-        未分配池入口的 payload 带随机副本 id，不能按 payload 比对；改为比较
-        稳定的 ``intake_key``（池里的原图 id）。
-        """
-
-        target = None if intake_key is not None else _payload_fingerprint(payload)
+        target = _payload_fingerprint(payload)
         for job in self.store.list_jobs():
             if job.get("status") not in _ACTIVE_STATUSES:
                 continue
             if job.get("type") != job_type or job.get("kit_id") != kit_id:
-                continue
-            if intake_key is not None:
-                if job.get("intake_key") == intake_key:
-                    return job
                 continue
             if _payload_fingerprint(job.get("payload") or {}) == target:
                 return job
@@ -681,21 +558,14 @@ class JobService:
         )
         return {"job_id": canonical, "cancelled": True, "deleted": True}
 
-    def assert_kit_idle(
-        self, kit_id: str, *, ignore_job_id: str | None = None
-    ) -> None:
-        """套件忙碌检查：有排队或运行中的任务就不允许改。
-
-        ``ignore_job_id`` 给标准图自动链用：链在板面处理任务还没置终态时
-        就往下走，不能把它自己算成"别人家的任务"。
-        """
+    def assert_kit_idle(self, kit_id: str) -> None:
+        """套件忙碌检查：有排队或运行中的任务就不允许改。"""
 
         try:
             canonical_kit = str(UUID(kit_id))
         except (ValueError, TypeError):
             # 非法 kit_id 交给 kit_service 报 kit_not_found，避免抢错误语义。
             return
-        ignore = str(ignore_job_id) if ignore_job_id else None
         active = [
             {
                 "job_id": job.get("id"),
@@ -705,7 +575,6 @@ class JobService:
             for job in self.store.list_jobs()
             if job.get("kit_id") == canonical_kit
             and job.get("status") in _ACTIVE_STATUSES
-            and job.get("id") != ignore
         ]
         if not active:
             return
@@ -828,12 +697,10 @@ class JobService:
         self,
         kit_id: str,
         preparation_id: str,
-        *,
-        ignore_job_id: str | None = None,
     ) -> dict[str, Any]:
         kit = self.kit_service.get(kit_id)
         self.kit_service.assert_editable(kit, action="冻结标准模板")
-        self.assert_kit_idle(kit["id"], ignore_job_id=ignore_job_id)
+        self.assert_kit_idle(kit["id"])
         template = self.template_service.freeze(kit_id, preparation_id)
         source_image_id = template.get("source_image_id")
         image = (
@@ -1029,14 +896,6 @@ class JobService:
                 "quality": quality,
             }
             message = "板面处理完成，可确认标准模板"
-            # 标准图自动链在置终态之前跑完：前端轮询到 succeeded 时
-            # result.auto_setup 一定已经写好，不用再多等一轮。
-            if job.get("auto_setup"):
-                result["auto_setup"] = self._continue_standard_setup(
-                    job["kit_id"], preparation.id, job_id
-                )
-                if result["auto_setup"].get("annotation_job_id"):
-                    message = "标准图已矫正并冻结模板，自动标注已开始"
             self._update(
                 job_id,
                 status="succeeded",
@@ -1053,70 +912,6 @@ class JobService:
         except Exception:
             logger.exception("板面处理任务异常 job_id=%s", job_id)
             self._fail(job_id, PROCESSING_FAILED, "板面处理任务异常，请查看服务日志")
-
-    def _continue_standard_setup(
-        self, kit_id: str, preparation_id: str, job_id: str
-    ) -> dict[str, Any]:
-        """自动链后两步：冻结标准模板 → 按模板矫正图跑自动标注。
-
-        调用时板面处理任务还没置 succeeded，``job_id`` 要传下去让忙碌检查
-        放自己一马。这里的失败只回报在 ``error`` 上，不抛给调用方：
-        板面处理已经成功，不能因为模板没冻结上就把那次矫正结果一起作废。
-        """
-
-        setup: dict[str, Any] = {
-            "template_id": None,
-            "template_version": None,
-            "annotation_job_id": None,
-            "annotation_deduplicated": False,
-            "error": None,
-        }
-        try:
-            frozen = self.freeze_standard_template(
-                kit_id, preparation_id, ignore_job_id=job_id
-            )
-        except AppError as exc:
-            logger.warning(
-                "标准图自动冻结模板失败 kit_id=%s code=%s", kit_id, exc.code
-            )
-            setup["error"] = {"code": exc.code, "message": exc.message}
-            return setup
-        except Exception:
-            logger.exception("标准图自动冻结模板异常 kit_id=%s", kit_id)
-            setup["error"] = {
-                "code": INTERNAL_ERROR,
-                "message": "自动冻结标准模板时发生异常",
-            }
-            return setup
-
-        template = frozen.get("template") or {}
-        setup["template_id"] = template.get("id")
-        setup["template_version"] = template.get("version")
-        try:
-            created = self.create_auto_annotation_job(kit_id)
-        except AppError as exc:
-            logger.warning(
-                "标准图自动标注失败 kit_id=%s code=%s", kit_id, exc.code
-            )
-            setup["error"] = {"code": exc.code, "message": exc.message}
-            return setup
-        except Exception:
-            logger.exception("标准图自动标注异常 kit_id=%s", kit_id)
-            setup["error"] = {
-                "code": INTERNAL_ERROR,
-                "message": "自动标注时发生异常",
-            }
-            return setup
-
-        setup["annotation_job_id"] = created.get("job_id")
-        setup["annotation_deduplicated"] = bool(created.get("deduplicated"))
-        logger.info(
-            "标准图自动链完成 kit_id=%s template_id=%s annotation_job_id=%s",
-            kit_id,
-            setup["template_id"],
-            setup["annotation_job_id"],
-        )
-        return setup
 
     def _run_detection(self, job_id: str) -> None:
         job = self._begin_run(
@@ -1258,9 +1053,6 @@ class JobService:
             # 先落记录再改任务状态：成功的检测必须留得下一条记录，即使随后
             # 任务落盘失败也不会出现"检测完成但查不到记录"。
             self._record_detection_success(job, result, report)
-            # 检测已经成功落到记录里，池里那张备份才删得掉；失败时保留，
-            # 用户可以原样重新提交。
-            self._release_inbox_source(job, str(image_id))
             self._update(
                 job_id,
                 status="succeeded",
@@ -1513,31 +1305,6 @@ class JobService:
             )
         except Exception:
             logger.exception("写入检测记录失败 job_id=%s", job.get("id"))
-
-    def _release_inbox_source(self, job: dict[str, Any], image_id: str) -> None:
-        """检测成功后删掉待测池里的原图；失败只记日志，不影响任务结果。
-
-        池图在检测开始前就已经复制进记录目录，删池图不会让记录失效。
-        """
-
-        inbox_file_id = (job.get("payload") or {}).get("inbox_file_id")
-        if not inbox_file_id:
-            return
-        try:
-            self.inbox_service.delete(str(inbox_file_id))
-        except Exception:
-            logger.exception(
-                "检测成功后删除待测池图片失败 job_id=%s record_id=%s image_id=%s",
-                job.get("id"),
-                job.get("record_id"),
-                image_id,
-            )
-            return
-        logger.info(
-            "检测成功，已删除待测池原图 job_id=%s inbox_file_id=%s",
-            job.get("id"),
-            inbox_file_id,
-        )
 
     def _fail_detection(
         self,

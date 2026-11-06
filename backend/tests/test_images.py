@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -209,11 +211,7 @@ def test_reupload_moves_old_standard_image_to_trash(
     assert listed["meta"]["total"] == 1
     assert {image["id"] for image in listed["data"]} == {second["id"]}
 
-    # 旧图不再退回未分配池，而是进图片回收站；原 URL 随之失效。
-    pooled = client.get(
-        "/api/v1/inbox/images", params={"role": "standard"}
-    ).json()["data"]
-    assert first["id"] not in {image["file_id"] for image in pooled}
+    # 旧图不进任何池，而是进图片回收站；原 URL 随之失效。
     assert client.get(first["relative_url"]).status_code == 404
 
     trash = client.get(
@@ -392,8 +390,6 @@ def test_delete_detection_image_moves_to_trash(
     assert client.get(image["relative_url"]).status_code == 404
     listed = client.get(f"/api/v1/kits/{kit['id']}/images").json()
     assert listed["meta"]["total"] == 0
-    # 不进未分配池。
-    assert client.get("/api/v1/inbox/images").json()["data"] == []
 
     trash = client.get(f"/api/v1/kits/{kit['id']}/images/trash").json()
     assert trash["meta"]["total"] == 1
@@ -686,3 +682,35 @@ def test_published_kit_rejects_restoring_standard_image(
     assert response.json()["error"]["code"] == "kit_published_locked"
     detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
     assert detail["standard_image"]["id"] == current["id"]
+
+
+def test_trash_retention_starts_at_delete_time(
+    client: TestClient, settings: Settings
+) -> None:
+    """回收站保留期从删除时刻起算，不按图片原上传时间过期。"""
+
+    kit = create_kit(client)
+    image = upload_detection_image(client, kit["id"])["image"]
+    # 模拟这张图很早就进了套件：登记时间改成 30 天前。
+    registry_path = settings.file_registry_path
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    registry[image["id"]]["created_at"] = (
+        datetime.now().astimezone() - timedelta(days=30)
+    ).isoformat()
+    registry_path.write_text(
+        json.dumps(registry, ensure_ascii=False), encoding="utf-8"
+    )
+
+    assert (
+        client.delete(f"/api/v1/kits/{kit['id']}/images/{image['id']}").status_code
+        == 200
+    )
+
+    entries = client.get(f"/api/v1/kits/{kit['id']}/images/trash").json()["data"]
+    assert [entry["image_id"] for entry in entries] == [image["id"]]
+    deleted_at = datetime.fromisoformat(entries[0]["deleted_at"])
+    expires_at = datetime.fromisoformat(entries[0]["expires_at"])
+    assert datetime.now().astimezone() - deleted_at < timedelta(minutes=1)
+    assert expires_at - deleted_at == timedelta(
+        days=settings.trash_retention_days
+    )

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from backend.config.settings import INBOX_POOL_ROLES, Settings
+from backend.config.settings import Settings
 from backend.services.annotation_service import AnnotationService
 from backend.services.artifact_service import ArtifactService
 from backend.services.camera_service import CameraService
@@ -13,7 +13,6 @@ from backend.services.detection_service import DetectionService
 from backend.services.evaluation_service import EvaluationService
 from backend.services.image_service import ImageService
 from backend.services.image_trash_service import ImageTrashService
-from backend.services.inbox_service import InboxService
 from backend.services.job_service import JobService
 from backend.services.kit_service import KitService
 from backend.services.model_result_service import ModelResultService
@@ -26,7 +25,6 @@ from backend.storage.camera_store import CameraStore
 from backend.storage.capture_store import CaptureStore
 from backend.storage.file_registry import FileRegistry
 from backend.storage.image_trash_store import ImageTrashStore
-from backend.storage.inbox_store import InboxStore
 from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
 from backend.storage.trash_store import TrashStore
@@ -45,8 +43,6 @@ class Container:
     image_service: ImageService
     image_trash_store: ImageTrashStore
     image_trash_service: ImageTrashService
-    inbox_stores: dict[str, InboxStore]
-    inbox_service: InboxService
     artifact_service: ArtifactService
     stitching_service: StitchingService
     preparation_service: PreparationService
@@ -76,12 +72,6 @@ class Container:
         kit_store = KitStore(settings)
         kit_service = KitService(kit_store, registry)
         image_service = ImageService(settings, kit_store, kit_service, registry)
-        inbox_stores = {
-            role: InboxStore(settings, role) for role in INBOX_POOL_ROLES
-        }
-        inbox_service = InboxService(
-            settings, inbox_stores, registry, image_service, kit_service
-        )
         # 换标准图时旧图进图片回收站：绑在这里，ImageService 不必反向依赖回收站。
         image_trash_store = ImageTrashStore(settings)
         image_trash_service = ImageTrashService(
@@ -196,7 +186,6 @@ class Container:
             evaluation_service,
             detection_record_service,
             registry,
-            inbox_service,
         )
         capture_service = CaptureService(
             settings,
@@ -213,8 +202,6 @@ class Container:
             image_service=image_service,
             image_trash_store=image_trash_store,
             image_trash_service=image_trash_service,
-            inbox_stores=inbox_stores,
-            inbox_service=inbox_service,
             artifact_service=artifact_service,
             stitching_service=stitching_service,
             preparation_service=preparation_service,

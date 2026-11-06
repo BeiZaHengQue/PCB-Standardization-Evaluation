@@ -1,4 +1,5 @@
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { annotateViewApi } from '../api/annotateview_api.js'
 import { kitDetailViewApi } from '../api/kitdetailview_api.js'
 import { kitsViewApi } from '../api/kitsview_api.js'
@@ -6,8 +7,9 @@ import { boxStyle, buildImageOptions } from '../utils/annotation.js'
 
 /** AnnotateView 的数据流：套件、图片、标注、模型结果图。页面只绑定与渲染。 */
 export function useAnnotate() {
+  const route = useRoute()
   const kits = ref([])
-  const kitId = ref('')
+  const kitId = ref(route.query.kit ? String(route.query.kit) : '')
   const kit = ref(null)
   const images = ref([])
   const annotations = ref([])

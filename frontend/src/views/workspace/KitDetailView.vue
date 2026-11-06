@@ -90,6 +90,34 @@ const locked = computed(() => kit.value?.status === 'ready')
 const annotationSummary = computed(
   () => kit.value?.annotation_summary || { total: 0, confirmed: 0 },
 )
+const completionIssues = computed(() => {
+  if (!kit.value || kit.value.status === 'ready') return []
+  const issues = []
+  if (!standardImage.value) {
+    issues.push({ key: 'standard', label: '标准图' })
+  } else if (!kit.value.standard_template) {
+    issues.push({ key: 'template', label: '标准模板' })
+  }
+  if (!annotationSummary.value.confirmed) {
+    issues.push({ key: 'annotation', label: '已确认标注' })
+  }
+  return issues
+})
+
+function continueKit() {
+  if (!standardImage.value) {
+    router.push({
+      name: 'workspace-kit-setup',
+      params: { kitId: kitId.value, step: 'upload' },
+    })
+    return
+  }
+  if (!kit.value?.standard_template) {
+    runStandardSetup()
+    return
+  }
+  router.push({ name: 'workspace-annotate', query: { kit: kitId.value } })
+}
 
 async function load() {
   loading.value = true
@@ -450,6 +478,18 @@ onBeforeUnmount(() => {
       {{ publishError.message || publishError }}
     </p>
 
+    <div v-if="kit && !locked && completionIssues.length" class="kit-continue">
+      <div>
+        <p class="kit-continue__title">套件还未完成</p>
+        <p class="kit-continue__hint">
+          还差：{{ completionIssues.map((issue) => issue.label).join('、') }}
+        </p>
+      </div>
+      <button type="button" class="kit-continue__button" @click="continueKit">
+        继续完成
+      </button>
+    </div>
+
     <AsyncState :loading="loading" :error="error" empty-text="套件不存在" @retry="load">
       <div v-if="kit" class="kit-detail__body">
         <section v-if="pipelineVisible && !locked" class="kit-pipeline">
@@ -757,6 +797,42 @@ onBeforeUnmount(() => {
   font-size: 12px;
   font-weight: 300;
   line-height: 1.6;
+}
+
+.kit-continue {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border: 1px solid rgba(22, 121, 95, 0.18);
+  border-radius: 12px;
+  background: rgba(22, 121, 95, 0.05);
+}
+
+.kit-continue__title {
+  color: #111413;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.kit-continue__hint {
+  margin-top: 3px;
+  color: #6f7672;
+  font-size: 11px;
+  font-weight: 300;
+}
+
+.kit-continue__button {
+  height: 32px;
+  padding: 0 16px;
+  border: 1px solid #16795f;
+  border-radius: 999px;
+  background: #16795f;
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .kit-pipeline {

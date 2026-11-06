@@ -48,6 +48,22 @@ function openKit(kit) {
   router.push({ name: 'workspace-kit-detail', params: { kitId: kit.id } })
 }
 
+function continueKit(kit) {
+  if (kit.status === 'draft') {
+    router.push({
+      name: 'workspace-kit-setup',
+      params: { kitId: kit.id, step: 'upload' },
+    })
+    return
+  }
+  openKit(kit)
+}
+
+function resumeDraft(draft) {
+  showDraftWarning.value = false
+  continueKit(draft)
+}
+
 async function openCreate() {
   resetCreate()
   showDraftWarning.value = false
@@ -151,6 +167,14 @@ onMounted(load)
             <p class="kit-card__meta">标注：{{ annotationSummaryText(kit.annotation_summary) }}</p>
             <p class="kit-card__meta">更新：{{ formatDate(kit.updated_at) }}</p>
             <div class="kit-card__actions">
+              <button
+                v-if="kit.status !== 'ready'"
+                type="button"
+                class="kit-card__continue"
+                @click.stop="continueKit(kit)"
+              >
+                {{ kit.status === 'draft' ? '继续创建' : '继续完成' }}
+              </button>
               <button type="button" class="kit-card__delete" @click.stop="prepareDelete(kit)">
                 删除套件
               </button>
@@ -177,7 +201,12 @@ onMounted(load)
         <h3 id="draft-warning-title" class="modal__title">还有未完成的草稿</h3>
         <p class="draft-warning__text">检测到 {{ draftKits.length }} 个草稿套件：</p>
         <ul class="draft-warning__list">
-          <li v-for="draft in draftKits" :key="draft.id">{{ draft.name }}</li>
+          <li v-for="draft in draftKits" :key="draft.id">
+            <span>{{ draft.name }}</span>
+            <button type="button" class="draft-warning__resume" @click="resumeDraft(draft)">
+              继续
+            </button>
+          </li>
         </ul>
         <p class="draft-warning__text">继续新建会保留这些草稿，之后可以分别进入完成。</p>
         <div class="modal__actions">
@@ -426,7 +455,22 @@ onMounted(load)
 .kit-card__actions {
   display: flex;
   justify-content: flex-end;
+  gap: 6px;
   margin-top: 2px;
+}
+
+.kit-card__continue {
+  padding: 3px 10px;
+  border: 1px solid rgba(22, 121, 95, 0.2);
+  border-radius: 999px;
+  background: transparent;
+  color: #16795f;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.kit-card__continue:hover {
+  background: rgba(22, 121, 95, 0.06);
 }
 
 .kit-card__delete {
@@ -495,6 +539,23 @@ onMounted(load)
   font-size: 12px;
   font-weight: 300;
   line-height: 1.8;
+}
+
+.draft-warning__list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.draft-warning__resume {
+  padding: 2px 9px;
+  border: 1px solid rgba(22, 121, 95, 0.2);
+  border-radius: 999px;
+  background: transparent;
+  color: #16795f;
+  font-size: 10px;
+  cursor: pointer;
 }
 
 @media (max-width: 900px) {

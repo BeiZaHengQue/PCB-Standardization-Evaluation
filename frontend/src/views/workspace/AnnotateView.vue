@@ -34,6 +34,7 @@ const {
   updateAnnotation,
   deleteAnnotation,
   reviewAnnotations,
+  confirmAllAnnotations,
   autoAnnotate,
 } = useAnnotate()
 
@@ -330,6 +331,18 @@ onBeforeUnmount(cancelInteraction)
           @click="runAuto"
         >
           {{ actionLoading ? '处理中…' : '自动标注' }}
+        </button>
+        <button
+          type="button"
+          class="annotate-view__tool is-confirm"
+          :disabled="
+            actionLoading ||
+            annotationLocked ||
+            !imageAnnotations.some((annotation) => annotation.status !== 'confirmed')
+          "
+          @click="confirmAllAnnotations"
+        >
+          {{ actionLoading ? '处理中…' : '一键确认' }}
         </button>
         <select v-model="kitId" class="annotate-view__select" :disabled="loadingKits || !kits.length">
           <option v-if="!kits.length" value="">暂无套件</option>
@@ -659,6 +672,16 @@ onBeforeUnmount(cancelInteraction)
   border-color: rgba(22, 121, 95, 0.5);
   background: rgba(22, 121, 95, 0.08);
   color: #16795f;
+}
+
+.annotate-view__tool.is-confirm {
+  border-color: #16795f;
+  background: #16795f;
+  color: #fff;
+}
+
+.annotate-view__tool.is-confirm:hover:not(:disabled) {
+  background: #12654f;
 }
 
 .annotate-view__tool:disabled {

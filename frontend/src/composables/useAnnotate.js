@@ -197,6 +197,24 @@ export function useAnnotate() {
     }
   }
 
+  /** 一键确认当前图片里所有还没确认的标注。 */
+  async function confirmAllAnnotations() {
+    const pending = annotations.value.filter(
+      (annotation) => annotation.status !== 'confirmed',
+    )
+    if (!pending.length) {
+      clearAction()
+      actionMessage.value = '当前图片没有待确认标注'
+      return false
+    }
+    const ok = await reviewAnnotations(
+      pending.map((annotation) => annotation.id),
+      'confirm',
+    )
+    if (ok) actionMessage.value = `已确认当前图片 ${pending.length} 个标注`
+    return ok
+  }
+
   async function autoAnnotate() {
     if (!kitId.value || !currentImageId.value) return false
     actionLoading.value = true
@@ -289,6 +307,7 @@ export function useAnnotate() {
     updateAnnotation,
     deleteAnnotation,
     reviewAnnotations,
+    confirmAllAnnotations,
     autoAnnotate,
     loadAnnotations,
     boxStyle,

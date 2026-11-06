@@ -46,9 +46,26 @@ export const kitDetailViewApi = {
     })
   },
 
-  /** 退回未分配池，不是物理删除。 */
+  /** 删除待测图会移入图片回收站，不是物理删除。 */
   deleteImage(kitId, imageId) {
     return request(`/kits/${id(kitId)}/images/${id(imageId)}`, { method: 'DELETE' })
+  },
+
+  listImageTrash(kitId, params = {}) {
+    return request(`/kits/${id(kitId)}/images/trash${toQuery(params)}`)
+  },
+
+  restoreImageTrash(kitId, entryId) {
+    return request(
+      `/kits/${id(kitId)}/images/trash/${id(entryId)}/restore`,
+      { method: 'POST' },
+    )
+  },
+
+  purgeImageTrash(kitId, entryId) {
+    return request(`/kits/${id(kitId)}/images/trash/${id(entryId)}`, {
+      method: 'DELETE',
+    })
   },
 
   createProcessingJob(kitId, payload) {

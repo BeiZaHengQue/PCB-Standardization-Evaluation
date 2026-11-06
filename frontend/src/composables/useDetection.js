@@ -68,8 +68,8 @@ export function useDetection({ pageSize = 60 } = {}) {
       // 只有已发布的套件才能检测；其余套件留给套件库处理。
       const payload = await kitsViewApi.list({ limit: 100, offset: 0, status: 'ready' })
       kits.value = payload?.data || []
-      if (kits.value.length && !kits.value.some((kit) => kit.id === kitId.value)) {
-        kitId.value = kits.value[0].id
+      if (kitId.value && !kits.value.some((kit) => kit.id === kitId.value)) {
+        kitId.value = ''
       }
     } catch (err) {
       actionError.value = err.message || '套件列表加载失败'
@@ -118,6 +118,21 @@ export function useDetection({ pageSize = 60 } = {}) {
       images.value = []
       meta.value = { total: 0 }
     }
+  }
+
+  async function selectKit(id) {
+    kitId.value = id
+    resetJobs()
+    clearAction()
+    await loadPool()
+  }
+
+  function clearKit() {
+    resetJobs()
+    kitId.value = ''
+    images.value = []
+    meta.value = { total: 0 }
+    clearAction()
   }
 
   /** 把新提交的任务挂到任务面板；同一 job_id 只留一条。 */
@@ -288,6 +303,8 @@ export function useDetection({ pageSize = 60 } = {}) {
     loadAll,
     loadPool,
     loadKits,
+    selectKit,
+    clearKit,
     submitSelected,
     loadRecordDetail,
     resetJobs,

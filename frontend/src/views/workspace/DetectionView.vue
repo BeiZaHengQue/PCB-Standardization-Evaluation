@@ -1,15 +1,18 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import { useDetection } from '../../composables/useDetection.js'
+import { kitDetailViewApi } from '../../api/kitdetailview_api.js'
 import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
+import { annotationSummaryText } from '../../utils/display.js'
 import { formatDate, formatFileSize } from '../../utils/format.js'
 
 const {
   kits,
   kitId,
+  selectedKit,
   images,
   meta,
   selectedCount,
@@ -28,6 +31,8 @@ const {
   toggleSelect,
   loadAll,
   loadPool,
+  selectKit,
+  clearKit,
   submitSelected,
   loadRecordDetail,
   resetJobs,
@@ -35,6 +40,8 @@ const {
 
 const detail = ref(null)
 const detailLoading = ref(false)
+const takingOffline = ref(false)
+const router = useRouter()
 
 const feedback = computed(() => actionError.value || actionMessage.value)
 const feedbackTone = computed(() => (actionError.value ? 'error' : 'success'))
@@ -50,9 +57,30 @@ const evaluationText = computed(() => {
   return `元件结论：${evaluation.message || evaluation.reason || '未输出'}`
 })
 
-async function onKitChange() {
-  resetJobs()
-  await loadPool()
+async function openKit(kit) {
+  detail.value = null
+  await selectKit(kit.id)
+}
+
+async function backToKits() {
+  detail.value = null
+  clearKit()
+}
+
+async function takeOffline() {
+  if (!kitId.value || takingOffline.value) return
+  if (!window.confirm(`下线「${selectedKit?.name || '当前套件'}」？下线后回到套件库继续编辑。`)) {
+    return
+  }
+  takingOffline.value = true
+  try {
+    await kitDetailViewApi.unpublish(kitId.value)
+    router.push({ name: 'workspace-kits' })
+  } catch (err) {
+    actionError.value = err
+  } finally {
+    takingOffline.value = false
+  }
 }
 
 async function showDetail(job) {
@@ -81,12 +109,42 @@ onMounted(loadAll)
     <header class="detection-view__head">
       <div>
         <p class="detection-view__eyebrow">Detection</p>
-        <h2 class="detection-view__title">开始检测</h2>
+        <h2 class="detection-view__title">
+          {{ selectedKit ? selectedKit.name : '开始检测' }}
+        </h2>
         <p class="detection-view__sub">
-          选已发布套件 → 从套件内待测图挑图 → 一张图一条记录，按顺序串行检测
+          {{
+            selectedKit
+              ? '当前套件检测：选择套件内待测图，逐张提交检测'
+              : '选择一个已上线套件，进入后查看标注并开始检测'
+          }}
         </p>
       </div>
       <div class="detection-view__head-actions">
+        <button
+          v-if="kitId"
+          type="button"
+          class="detection-view__link is-button"
+          @click="backToKits"
+        >
+          ← 返回套件
+        </button>
+        <RouterLink
+          v-if="kitId"
+          class="detection-view__link"
+          :to="{ name: 'workspace-annotate', query: { kit: kitId } }"
+        >
+          查看标注
+        </RouterLink>
+        <button
+          v-if="kitId"
+          type="button"
+          class="detection-view__link is-button is-danger"
+          :disabled="takingOffline"
+          @click="takeOffline"
+        >
+          {{ takingOffline ? '下线中…' : '下线' }}
+        </button>
         <RouterLink class="detection-view__link" to="/workspace/kits">套件库</RouterLink>
       </div>
     </header>
@@ -98,58 +156,99 @@ onMounted(loadAll)
     </div>
 
     <template v-else>
-      <div class="detection-toolbar">
-        <select v-model="kitId" class="detection-toolbar__select" @change="onKitChange">
-          <option v-for="kit in kits" :key="kit.id" :value="kit.id">{{ kit.name }}</option>
-        </select>
-        <button
-          type="button"
-          class="detection-toolbar__primary"
-          :disabled="!selectedCount || submitting"
-          @click="submitSelected"
+      <div v-if="!kitId" class="detection-kit-grid">
+        <article
+          v-for="kit in kits"
+          :key="kit.id"
+          class="detection-kit-card"
+          @click="openKit(kit)"
         >
-          {{ submitting ? '提交中…' : `检测选中（${selectedCount}）` }}
-        </button>
-        <button type="button" class="detection-toolbar__ghost" :disabled="loading" @click="loadPool">
-          刷新套件图片
-        </button>
-        <span v-if="feedback" class="detection-toolbar__message" :class="`is-${feedbackTone}`">
-          {{ feedback }}
-        </span>
+          <div class="detection-kit-card__thumb">
+            <img
+              v-if="kit.standard_image?.relative_url"
+              :src="fileUrl(kit.standard_image.relative_url)"
+              :alt="kit.name"
+              loading="lazy"
+            />
+            <span v-else class="detection-kit-card__empty">无标准图</span>
+          </div>
+          <div class="detection-kit-card__body">
+            <div class="detection-kit-card__row">
+              <h3 class="detection-kit-card__name">{{ kit.name }}</h3>
+              <StatusBadge :status="kit.status" />
+            </div>
+            <p v-if="kit.description" class="detection-kit-card__desc">
+              {{ kit.description }}
+            </p>
+            <p class="detection-kit-card__meta">
+              标注：{{ annotationSummaryText(kit.annotation_summary) }}
+            </p>
+            <p class="detection-kit-card__meta">
+              更新：{{ formatDate(kit.updated_at) }}
+            </p>
+            <span class="detection-kit-card__enter">进入检测 →</span>
+          </div>
+        </article>
       </div>
 
-      <AsyncState
-        :loading="loading"
-        :error="error"
-        :empty="!loading && !error && images.length === 0"
-        empty-text="当前套件还没有待测图：回到套件创建向导扫码传待测图。"
-        @retry="loadPool"
-      >
-        <p class="detection-view__pool-hint">
-          套件内待测图共 {{ meta.total }} 张 · 检测记录会保留在套件里
-        </p>
-        <div class="detection-grid">
-          <article
-            v-for="image in images"
-            :key="image.file_id"
-            class="detection-card"
-            :class="{ 'is-selected': isSelected(image.file_id) }"
-            @click="toggleSelect(image.file_id)"
+      <template v-else>
+        <div class="detection-toolbar">
+          <span class="detection-toolbar__current">
+            当前套件：{{ selectedKit?.name || '' }}
+          </span>
+          <button
+            type="button"
+            class="detection-toolbar__primary"
+            :disabled="!selectedCount || submitting"
+            @click="submitSelected"
           >
-            <div class="detection-card__thumb">
-              <img :src="fileUrl(image.thumbnail_url)" :alt="image.original_filename" loading="lazy" />
-              <span v-if="isSelected(image.file_id)" class="detection-card__check">✓</span>
-            </div>
-            <div class="detection-card__body">
-              <p class="detection-card__name">{{ image.original_filename }}</p>
-              <p class="detection-card__meta">
-                {{ image.width }}×{{ image.height }} · {{ formatFileSize(image.size_bytes) }} ·
-                {{ formatDate(image.uploaded_at) }}
-              </p>
-            </div>
-          </article>
+            {{ submitting ? '提交中…' : `检测选中（${selectedCount}）` }}
+          </button>
+          <button
+            type="button"
+            class="detection-toolbar__ghost"
+            :disabled="loading"
+            @click="loadPool"
+          >
+            刷新套件图片
+          </button>
+          <span v-if="feedback" class="detection-toolbar__message" :class="`is-${feedbackTone}`">
+            {{ feedback }}
+          </span>
         </div>
-      </AsyncState>
+
+        <AsyncState
+          :loading="loading"
+          :error="error"
+          :empty="!loading && !error && images.length === 0"
+          empty-text="当前套件还没有待测图：回到套件创建向导扫码传待测图。"
+          @retry="loadPool"
+        >
+          <p class="detection-view__pool-hint">
+            套件内待测图共 {{ meta.total }} 张 · 检测记录会保留在套件里
+          </p>
+          <div class="detection-grid">
+            <article
+              v-for="image in images"
+              :key="image.file_id"
+              class="detection-card"
+              :class="{ 'is-selected': isSelected(image.file_id) }"
+              @click="toggleSelect(image.file_id)"
+            >
+              <div class="detection-card__thumb">
+                <img :src="fileUrl(image.thumbnail_url)" :alt="image.original_filename" loading="lazy" />
+                <span v-if="isSelected(image.file_id)" class="detection-card__check">✓</span>
+              </div>
+              <div class="detection-card__body">
+                <p class="detection-card__name">{{ image.original_filename }}</p>
+                <p class="detection-card__meta">
+                  {{ image.width }}×{{ image.height }} · {{ formatFileSize(image.size_bytes) }} ·
+                  {{ formatDate(image.uploaded_at) }}
+                </p>
+              </div>
+            </article>
+          </div>
+        </AsyncState>
 
       <section v-if="jobs.length" class="detection-jobs">
         <header class="detection-jobs__head">
@@ -245,6 +344,7 @@ onMounted(loadAll)
           </a>
         </section>
       </section>
+      </template>
     </template>
   </section>
 </template>
@@ -319,11 +419,110 @@ onMounted(loadAll)
   font-weight: 300;
 }
 
+.detection-view__link.is-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.detection-view__link.is-danger {
+  color: #b42318;
+}
+
+.detection-kit-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.detection-kit-card {
+  display: grid;
+  grid-template-rows: 150px auto;
+  overflow: hidden;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.detection-kit-card:hover {
+  border-color: rgba(22, 121, 95, 0.35);
+  transform: translateY(-1px);
+}
+
+.detection-kit-card__thumb {
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.035);
+}
+
+.detection-kit-card__thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.detection-kit-card__empty {
+  color: #a0a6a2;
+  font-size: 11px;
+}
+
+.detection-kit-card__body {
+  display: grid;
+  gap: 5px;
+  padding: 12px 14px 14px;
+}
+
+.detection-kit-card__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.detection-kit-card__name {
+  overflow: hidden;
+  color: #111413;
+  font-size: 14px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detection-kit-card__desc {
+  overflow: hidden;
+  color: #6f7672;
+  font-size: 11px;
+  font-weight: 300;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detection-kit-card__meta {
+  color: #8a8f8c;
+  font-size: 10px;
+  font-weight: 300;
+}
+
+.detection-kit-card__enter {
+  margin-top: 3px;
+  color: #16795f;
+  font-size: 11px;
+}
+
 .detection-toolbar {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.detection-toolbar__current {
+  color: #5d6561;
+  font-size: 12px;
+  font-weight: 300;
 }
 
 .detection-toolbar__select {

@@ -127,7 +127,6 @@ onMounted(load)
         <option value="">全部状态</option>
         <option value="draft">草稿</option>
         <option value="annotating">标注中</option>
-        <option value="ready">已发布</option>
         <option value="archived">已归档</option>
       </select>
       <button type="button" class="kits-view__refresh" :disabled="loading" @click="applyFilters">

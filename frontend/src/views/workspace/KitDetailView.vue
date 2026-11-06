@@ -26,6 +26,11 @@ const publishError = ref(null)
 const annotationStage = ref(null)
 const annotationImage = ref(null)
 const annotationCanvasStyle = ref({})
+const trashEntries = ref([])
+const trashOpen = ref(false)
+const trashLoading = ref(false)
+const trashError = ref(null)
+const trashBusy = ref('')
 
 const pipeline = ref({
   active: false,
@@ -123,23 +128,72 @@ async function load() {
   loading.value = true
   error.value = null
   try {
-    const [kitPayload, imagePayload, annotationPayload] = await Promise.all([
+    const [kitPayload, imagePayload, annotationPayload, trashPayload] = await Promise.all([
       kitDetailViewApi.getKit(kitId.value),
       kitDetailViewApi.listImages(kitId.value, { limit: 100 }),
       annotateViewApi
         .listAnnotations(kitId.value, { limit: 500 })
         .catch(() => ({ data: [] })),
+      kitDetailViewApi
+        .listImageTrash(kitId.value, { limit: 100 })
+        .catch(() => ({ data: [] })),
     ])
     kit.value = kitPayload?.data || null
     images.value = imagePayload?.data || []
     annotations.value = annotationPayload?.data || []
+    trashEntries.value = trashPayload?.data || []
   } catch (err) {
     kit.value = null
     images.value = []
     annotations.value = []
+    trashEntries.value = []
     error.value = err
   } finally {
     loading.value = false
+  }
+}
+
+async function loadTrash() {
+  trashLoading.value = true
+  trashError.value = null
+  try {
+    const payload = await kitDetailViewApi.listImageTrash(kitId.value, { limit: 100 })
+    trashEntries.value = payload?.data || []
+  } catch (err) {
+    trashError.value = err
+  } finally {
+    trashLoading.value = false
+  }
+}
+
+function toggleTrash() {
+  trashOpen.value = !trashOpen.value
+  if (trashOpen.value) loadTrash()
+}
+
+async function restoreTrash(entry) {
+  if (!window.confirm(`还原「${entry.original_filename}」到套件？`)) return
+  trashBusy.value = entry.entry_id
+  try {
+    await kitDetailViewApi.restoreImageTrash(kitId.value, entry.entry_id)
+    await Promise.all([load(), loadTrash()])
+  } catch (err) {
+    window.alert(err.message || '还原失败')
+  } finally {
+    trashBusy.value = ''
+  }
+}
+
+async function purgeTrash(entry) {
+  if (!window.confirm(`彻底删除「${entry.original_filename}」？此操作不可恢复。`)) return
+  trashBusy.value = entry.entry_id
+  try {
+    await kitDetailViewApi.purgeImageTrash(kitId.value, entry.entry_id)
+    await loadTrash()
+  } catch (err) {
+    window.alert(err.message || '彻底删除失败')
+  } finally {
+    trashBusy.value = ''
   }
 }
 
@@ -317,13 +371,14 @@ async function runStandardSetup() {
 }
 
 async function publishKit() {
-  if (!window.confirm('发布后套件详情进入只读，确定发布？')) return
+  if (!window.confirm('发布后套件会进入检测页，套件库只保留未上线套件，确定发布？')) return
   publishing.value = true
   publishError.value = null
   try {
     const payload = await kitDetailViewApi.publish(kitId.value)
     kit.value = payload?.data || kit.value
     await load()
+    router.push({ name: 'workspace-detection' })
   } catch (err) {
     publishError.value = err
   } finally {
@@ -339,6 +394,7 @@ async function unpublishKit() {
     const payload = await kitDetailViewApi.unpublish(kitId.value)
     kit.value = payload?.data || kit.value
     await load()
+    router.push({ name: 'workspace-kits' })
   } catch (err) {
     publishError.value = err
   } finally {
@@ -346,12 +402,18 @@ async function unpublishKit() {
   }
 }
 
+function replaceStandard() {
+  router.push({
+    name: 'workspace-kit-setup',
+    params: { kitId: kitId.value, step: 'upload' },
+  })
+}
+
 async function removeImage(image) {
-  const isStandard = standardImage.value?.id === image.id
-  const extra = isStandard ? '这是标准图，删除后标准模板与标注基准会失效。' : ''
+  if (standardImage.value?.id === image.id) return
   if (
     !window.confirm(
-      `确定移除「${image.original_filename}」？${extra}图片会退回池子，界面上不再显示。`,
+      `确定移除「${image.original_filename}」？图片会移入图片回收站，7 天内可还原。`,
     )
   ) {
     return
@@ -359,8 +421,7 @@ async function removeImage(image) {
   deletingId.value = image.id
   try {
     await kitDetailViewApi.deleteImage(kitId.value, image.id)
-    if (isStandard) resetPipeline()
-    await load()
+    await Promise.all([load(), loadTrash()])
   } catch (err) {
     window.alert(err.message || '移除失败')
   } finally {
@@ -466,7 +527,7 @@ onBeforeUnmount(() => {
     </header>
 
     <div v-if="locked" class="kit-readonly-banner">
-      已发布，当前页面只读；需要修改请先下线。
+      已发布：标准图/标注只读；待测图仍可移入图片回收站。
     </div>
     <div v-else-if="publishIssues.length" class="kit-publish-check">
       <p class="kit-publish-check__title">发布检查未通过：</p>
@@ -542,12 +603,12 @@ onBeforeUnmount(() => {
                   模板 v{{ kit.standard_template.version }}
                 </span>
                 <button
+                  v-if="!locked"
                   type="button"
-                  class="kit-standard__delete"
-                  :disabled="locked || deletingId === standardImage.id"
-                  @click="removeImage(standardImage)"
+                  class="kit-standard__replace"
+                  @click="replaceStandard"
                 >
-                  {{ deletingId === standardImage.id ? '删除中…' : '删除' }}
+                  更换标准图
                 </button>
               </div>
             </div>
@@ -606,10 +667,10 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="kit-image__delete"
-                  :disabled="locked || deletingId === image.id"
+                  :disabled="deletingId === image.id"
                   @click="removeImage(image)"
                 >
-                  {{ deletingId === image.id ? '删除中…' : '删除' }}
+                  {{ deletingId === image.id ? '删除中…' : '移入回收站' }}
                 </button>
               </div>
             </article>
@@ -618,6 +679,77 @@ onBeforeUnmount(() => {
           <p v-if="!standardImage && !testImages.length" class="kit-images__empty">
             这个套件还没有图片，先上传一张标准图或待测图。
           </p>
+        </section>
+
+        <section class="kit-trash">
+          <div class="kit-trash__head">
+            <div>
+              <p class="kit-trash__title">
+                图片回收站
+                <span v-if="trashEntries.length" class="kit-trash__count">
+                  {{ trashEntries.length }}
+                </span>
+              </p>
+              <p class="kit-trash__hint">
+                删除的待测图、更换标准图时换下的旧图会保留 7 天，可还原或彻底删除。
+              </p>
+            </div>
+            <button type="button" class="kit-trash__toggle" @click="toggleTrash">
+              {{ trashOpen ? '收起' : '查看回收站' }}
+            </button>
+          </div>
+
+          <div v-if="trashOpen" class="kit-trash__body">
+            <p v-if="trashLoading" class="kit-trash__empty">正在读取回收站…</p>
+            <p v-else-if="trashError" class="kit-trash__empty is-error">
+              {{ trashError.message || trashError }}
+            </p>
+            <p v-else-if="!trashEntries.length" class="kit-trash__empty">
+              回收站为空。
+            </p>
+            <div v-else class="kit-trash__grid">
+              <article
+                v-for="entry in trashEntries"
+                :key="entry.entry_id"
+                class="kit-trash-card"
+              >
+                <img
+                  :src="fileUrl(entry.thumbnail_url)"
+                  :alt="entry.original_filename"
+                  loading="lazy"
+                />
+                <div class="kit-trash-card__body">
+                  <p class="kit-trash-card__name">{{ entry.original_filename }}</p>
+                  <p class="kit-trash-card__meta">
+                    {{ entry.kind === 'standard' ? '标准图' : '待测图' }} ·
+                    {{ entry.source === 'replace_standard' ? '更换标准图' : '删除待测图' }}
+                  </p>
+                  <p class="kit-trash-card__meta">
+                    删除 {{ formatDate(entry.deleted_at) }} · 到期
+                    {{ formatDate(entry.expires_at) }}
+                  </p>
+                  <div class="kit-trash-card__actions">
+                    <button
+                      type="button"
+                      class="kit-trash-card__restore"
+                      :disabled="trashBusy === entry.entry_id"
+                      @click="restoreTrash(entry)"
+                    >
+                      还原
+                    </button>
+                    <button
+                      type="button"
+                      class="kit-trash-card__purge"
+                      :disabled="trashBusy === entry.entry_id"
+                      @click="purgeTrash(entry)"
+                    >
+                      彻底删除
+                    </button>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </div>
         </section>
       </div>
     </AsyncState>
@@ -1227,23 +1359,18 @@ onBeforeUnmount(() => {
   font-size: 11px;
 }
 
-.kit-standard__delete {
+.kit-standard__replace {
   padding: 3px 10px;
-  border: 1px solid rgba(180, 35, 24, 0.18);
+  border: 1px solid rgba(22, 121, 95, 0.2);
   border-radius: 999px;
   background: transparent;
-  color: #b42318;
+  color: #16795f;
   font-size: 10px;
   cursor: pointer;
 }
 
-.kit-standard__delete:hover:not(:disabled) {
-  background: rgba(180, 35, 24, 0.06);
-}
-
-.kit-standard__delete:disabled {
-  opacity: 0.45;
-  cursor: default;
+.kit-standard__replace:hover {
+  background: rgba(22, 121, 95, 0.06);
 }
 
 .kit-standard img {
@@ -1392,6 +1519,141 @@ onBeforeUnmount(() => {
   font-size: 12px;
   font-weight: 300;
   text-align: center;
+}
+
+.kit-trash {
+  display: grid;
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.66);
+}
+
+.kit-trash__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.kit-trash__title {
+  color: #111413;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.kit-trash__count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(22, 121, 95, 0.1);
+  color: #16795f;
+  font-size: 10px;
+}
+
+.kit-trash__hint,
+.kit-trash__empty {
+  color: #8a8f8c;
+  font-size: 11px;
+  font-weight: 300;
+  line-height: 1.7;
+}
+
+.kit-trash__empty.is-error {
+  color: #b42318;
+}
+
+.kit-trash__toggle {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 999px;
+  background: transparent;
+  color: #5d6561;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.kit-trash__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.kit-trash-card {
+  display: grid;
+  gap: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.kit-trash-card img {
+  display: block;
+  width: 100%;
+  height: 140px;
+  object-fit: contain;
+  background: rgba(0, 0, 0, 0.035);
+}
+
+.kit-trash-card__body {
+  display: grid;
+  gap: 4px;
+  padding: 9px 10px 10px;
+}
+
+.kit-trash-card__name {
+  overflow: hidden;
+  color: #111413;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kit-trash-card__meta {
+  color: #8a8f8c;
+  font-size: 10px;
+  font-weight: 300;
+  line-height: 1.5;
+}
+
+.kit-trash-card__actions {
+  display: flex;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.kit-trash-card__restore,
+.kit-trash-card__purge {
+  flex: 1;
+  height: 26px;
+  border-radius: 999px;
+  background: transparent;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.kit-trash-card__restore {
+  border: 1px solid rgba(22, 121, 95, 0.25);
+  color: #16795f;
+}
+
+.kit-trash-card__purge {
+  border: 1px solid rgba(180, 35, 24, 0.2);
+  color: #b42318;
+}
+
+.kit-trash-card__restore:disabled,
+.kit-trash-card__purge:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .image-preview {

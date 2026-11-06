@@ -31,14 +31,23 @@ export function useKits({ pageSize = 12 } = {}) {
     loading.value = true
     error.value = null
     try {
+      // ready 套件已经进入检测页，不再留在套件库。
+      // 后端 status 只能精确匹配，所以先取一页再在前端过滤。
       const payload = await kitsViewApi.list({
-        limit: pageSize,
-        offset: filters.offset,
+        limit: 100,
+        offset: 0,
         status: filters.status || undefined,
         q: filters.q.trim() || undefined,
       })
-      kits.value = payload?.data || []
-      meta.value = payload?.meta || { total: 0, limit: pageSize, offset: filters.offset }
+      const visible = (payload?.data || []).filter((kit) => kit.status !== 'ready')
+      const maxOffset = Math.max(
+        0,
+        Math.floor(Math.max(0, visible.length - 1) / pageSize) * pageSize,
+      )
+      const offset = Math.min(filters.offset, maxOffset)
+      if (offset !== filters.offset) filters.offset = offset
+      kits.value = visible.slice(offset, offset + pageSize)
+      meta.value = { total: visible.length, limit: pageSize, offset }
     } catch (err) {
       kits.value = []
       error.value = err

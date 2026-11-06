@@ -109,7 +109,7 @@ data/camera/sessions/{时间}_{会话短ID}/session.json  会话状态与帧元�
 data/camera/sessions/{时间}_{会话短ID}/frames/{序号}_{采集短ID}.jpg 相机原始帧（逐帧独立保存）
 data/jobs/{job_id}.json              任务状态、进度、结果/错误
 data/trash/{kit_id}/{record_id}/     检测记录回收站：记录、任务、被摘除的登记与 run 产物
-data/inbox/index.json                未分配池索引（uploaded_at、intended_role）
+data/inbox/index.json                未分配池索引（uploaded_at、intended_role；旧流程，退场中）
 data/inbox/images/                   手机上传原图（HEIC 已转 JPEG）
 data/inbox/thumbnails/               列表用长边 480 缩略图
 ```
@@ -124,21 +124,27 @@ data/inbox/thumbnails/               列表用长边 480 缩略图
 - JSON 写入使用同目录临时文件 + `os.replace`，避免读到半截文件。
 - 写入失败不静默返回空数据：损坏 JSON 会抛 `StorageError`，最终表现为 500 并记录日志。
 - 图片上传失败时回滚：登记表、`images.json`、物理文件按顺序清理。
-- 套件删图是「退回未分配池」：原图移回 `data/inbox/images/`，重建缩略图与索引，
+- 套件删图当前是「退回未分配池」：原图移回 `data/inbox/images/`，重建缩略图与索引，
   `uploaded_at` 重置为退回时刻，`file_id` 不变；套件侧标注、处理记录、派生矫正图与
   该图的模型结果快照一并清掉。真删只发生在未分配池删图，且图片 7 天后由惰性清理。
+- **2026-11-06 拍板（一期未实现）**：未分配池退场后，删图与换标准图的旧图改挂
+  图片回收站 `data/trash/images/{kit_id}/{entry_id}/`，按 `standard` / `detection`
+  分类，保留 7 天（复用 `trash_retention_days`）；标准图只能换不能删。
 - 模型结果快照是旁路产物：生成失败只记日志，不影响自动标注写入的标注数据；
   查询接口只读，不会触发生成。
 
 ## 套件状态
 
 - 创建：`draft`
-- 上传/更换标准图：`draft` 或 `ready` → `annotating`，并清空 `standard_template`
-- 冻结标准模板：`draft` 或 `ready` → `annotating`；模板版本递增
-- `ready` 套件更换标准图/模板后必须重新发布，不能继续冒充已验证模板
+- 上传/更换标准图：仅 `draft` / `annotating`（`ready` 返回 409，需先下线）→ `annotating`，
+  并清空 `standard_template`
+- 冻结标准模板：仅 `draft` / `annotating` → `annotating`；模板版本递增
+- **发布 = 冻结草稿**：标准图、模板、标注锁定；要改先下线。下线只改状态回
+  `annotating`，标准图/模板/标注/待测图都保留
 - 发布/下线接口已实现（2026-10-27）：`publish` 先跑 `publish_check`，
   未通过返回 `409 kit_not_publishable`；`unpublish` 回到 `annotating`。
   `archived` 仍只是状态位，没有接口会写入。
+- **2026-11-06 拍板（一期未实现）**：已发布套件允许增删待测图，标准侧仍锁。
 
 `publish_check` 是详情响应中的只读计算结果，当前规则：
 
@@ -307,8 +313,9 @@ data/inbox/thumbnails/               列表用长边 480 缩略图
 
 ## 尚未决策/未实现
 
-- 检测任务已产出板面处理/配准结果、报告与模板逐框评估（MVP）；
-  批量检测与结果汇总尚未实现。评估阈值已用两块真实板的同板重拍做初步标定
+- 检测任务已产出板面处理/配准结果、报告与模板逐框评估（MVP）；前端逐张提交、
+  串行执行已可用，**批量端点与结果汇总尚未实现**（2026-11-06 拍板不新增批量端点）。
+  评估阈值已用两块真实板的同板重拍做初步标定
   （分类阈值 + 板外背景过滤，近黑/近白都判 unknown），但缺少真实缺陷样本，
   漏检率尚未验证。
 - 标注必须绑定标准模板 ID/版本；模板变更后的标注失效提示尚未实现。

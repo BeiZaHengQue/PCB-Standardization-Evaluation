@@ -149,7 +149,8 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
 
 - 无标准图 → `standard_image_missing`
 - 无 `confirmed` 标注 → `no_confirmed_annotations`
-- 已确认标注位号重复 → `duplicate_reference_designator`
+- 已确认标注位号重复 → `duplicate_reference_designator`（位号未知/空位号不参与；
+  每个重复位号一条，`details` 带位号与冲突框的 `annotation_id`/`image_id`/`bbox_norm`）
 - 已确认标注坐标越界/非正宽高 → `invalid_bbox`
 - 存在 `candidate` / `needs_review` → 仅 warning，不阻塞
 

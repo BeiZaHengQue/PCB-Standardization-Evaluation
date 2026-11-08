@@ -254,6 +254,75 @@ def test_publish_rejects_duplicate_reference_designators(
     assert blocking == {"duplicate_reference_designator"}
 
 
+def test_publish_check_ignores_annotations_without_designator(
+    client: TestClient,
+) -> None:
+    """自动标注还没做位号关联，产出的 None 位号不能互相判重。"""
+
+    kit = create_kit(client)
+    image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    add_confirmed_annotation(client, kit["id"], image["id"])
+    add_confirmed_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        bbox_norm={"x": 0.4, "y": 0.4, "width": 0.2, "height": 0.2},
+    )
+    # 空白位号同样视为未知，归一化后是 None。
+    add_confirmed_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        reference_designator="   ",
+        bbox_norm={"x": 0.6, "y": 0.6, "width": 0.2, "height": 0.2},
+    )
+
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+
+    assert detail["publish_check"]["blocking_issues"] == []
+    assert detail["publish_check"]["publishable"] is True
+    assert client.post(f"/api/v1/kits/{kit['id']}/publish").status_code == 200
+
+
+def test_duplicate_designator_reports_conflicting_boxes(
+    client: TestClient,
+) -> None:
+    """重复位号的提示要带位号本身和每个冲突框的定位信息。"""
+
+    kit = create_kit(client)
+    image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    first = add_confirmed_annotation(
+        client, kit["id"], image["id"], reference_designator="R1"
+    )
+    second = add_confirmed_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        reference_designator="r1",
+        bbox_norm={"x": 0.4, "y": 0.4, "width": 0.2, "height": 0.2},
+    )
+
+    response = client.post(f"/api/v1/kits/{kit['id']}/publish")
+
+    assert response.status_code == 409
+    issues = [
+        issue
+        for issue in response.json()["error"]["details"]["blocking_issues"]
+        if issue["code"] == "duplicate_reference_designator"
+    ]
+    assert len(issues) == 1
+    issue = issues[0]
+    assert "R1" in issue["message"]
+    assert issue["details"]["designator"] == "R1"
+    conflicts = {
+        item["annotation_id"]: item for item in issue["details"]["annotations"]
+    }
+    assert set(conflicts) == {first["id"], second["id"]}
+    assert {item["image_id"] for item in conflicts.values()} == {image["id"]}
+    assert conflicts[first["id"]]["bbox_norm"]["x"] == first["bbox_norm"]["x"]
+    assert conflicts[second["id"]]["bbox_norm"]["x"] == second["bbox_norm"]["x"]
+
+
 def test_published_kit_rejects_standard_image_replacement(
     client: TestClient,
 ) -> None:

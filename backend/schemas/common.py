@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 from pydantic import BaseModel, Field
 
@@ -10,6 +10,8 @@ T = TypeVar("T")
 class Issue(BaseModel):
     code: str
     message: str
+    # 只有部分检查项带定位信息（如重复位号指向具体标注框），没有时为空对象。
+    details: dict[str, Any] = Field(default_factory=dict)
 
 
 class ResponseMeta(BaseModel):

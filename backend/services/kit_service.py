@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import math
-from collections import Counter
 from typing import Any
 from uuid import uuid4
 
@@ -236,20 +235,45 @@ class KitService:
                 )
             )
 
-        designators = [
-            str(annotation.get("reference_designator", "")).strip().casefold()
-            for annotation in confirmed
-        ]
-        duplicated = sorted(
-            designator
-            for designator, count in Counter(designators).items()
-            if designator and count > 1
-        )
-        if duplicated:
+        # 位号未知（None / 空串 / 纯空白）的框不参与重复校验：自动标注还没做
+        # 位号关联时全是 None，不能让它们互相判重。
+        designator_groups: dict[str, list[dict[str, Any]]] = {}
+        for annotation in confirmed:
+            raw = annotation.get("reference_designator")
+            if not isinstance(raw, str):
+                continue
+            key = raw.strip().casefold()
+            if not key:
+                continue
+            designator_groups.setdefault(key, []).append(annotation)
+
+        for group in designator_groups.values():
+            if len(group) < 2:
+                continue
+            designator = group[0]["reference_designator"].strip()
             blocking.append(
                 Issue(
                     code="duplicate_reference_designator",
-                    message=f"已确认标注存在重复位号: {', '.join(duplicated)}",
+                    message=(
+                        f"位号 {designator} 重复：{len(group)} 个已确认标注共用该位号，"
+                        "请修改或删除冲突标注"
+                    ),
+                    details={
+                        "designator": designator,
+                        # 定位信息：前端可据此跳到图片并高亮冲突框。
+                        "annotations": [
+                            {
+                                "annotation_id": annotation.get("id"),
+                                "image_id": annotation.get("image_id"),
+                                "component_name": annotation.get("component_name"),
+                                "reference_designator": annotation.get(
+                                    "reference_designator"
+                                ),
+                                "bbox_norm": annotation.get("bbox_norm"),
+                            }
+                            for annotation in group
+                        ],
+                    },
                 )
             )
 

@@ -45,13 +45,14 @@ def create_annotation(
     component_name: str = "电阻",
     bbox_norm: dict[str, float] | None = None,
     status: str = "confirmed",
+    reference_designator: str | None = None,
 ) -> dict:
     response = client.post(
         f"/api/v1/kits/{kit_id}/annotations",
         json={
             "image_id": image_id,
             "component_name": component_name,
-            "reference_designator": None,
+            "reference_designator": reference_designator,
             "value": None,
             "package": None,
             "bbox_norm": bbox_norm or bbox(0.1, 0.1, 0.2, 0.2),
@@ -300,6 +301,232 @@ def test_bulk_review_updates_statuses(client: TestClient) -> None:
         for item in list_annotations(client, kit["id"])
     }
     assert statuses == {first["id"]: "confirmed", second["id"]: "confirmed"}
+
+
+def test_confirming_duplicate_designator_is_rejected(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    existing = create_annotation(
+        client, kit["id"], image["id"], reference_designator="R1"
+    )
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/annotations",
+        json={
+            "image_id": image["id"],
+            "component_name": "电阻",
+            "reference_designator": "r1",
+            "bbox_norm": bbox(0.4, 0.4, 0.2, 0.2),
+            "status": "confirmed",
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    error = response.json()["error"]
+    assert error["code"] == "duplicate_reference_designator"
+    assert "r1" in error["message"]
+    assert error["details"]["designator"] == "r1"
+    conflicts = error["details"]["annotations"]
+    assert len(conflicts) == 2
+    assert conflicts[0]["annotation_id"] == existing["id"]
+    # 新框还没保存，没有 id，但仍给出图与框位置供前端高亮。
+    assert conflicts[1]["annotation_id"] is None
+    assert conflicts[1]["image_id"] == image["id"]
+    assert conflicts[1]["bbox_norm"] == bbox(0.4, 0.4, 0.2, 0.2)
+
+    # 未确认的候选不参与校验。
+    create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        reference_designator="R1",
+        status="candidate",
+    )
+
+
+def test_unknown_designators_never_conflict(client: TestClient) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    # None 与空白位号都算未知，自动标注产物就是这种状态。
+    create_annotation(client, kit["id"], image["id"])
+    create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        bbox_norm=bbox(0.4, 0.4, 0.2, 0.2),
+        reference_designator="   ",
+    )
+
+    assert len(list_annotations(client, kit["id"])) == 2
+
+
+def test_patch_to_confirmed_checks_designator(client: TestClient) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    create_annotation(
+        client, kit["id"], image["id"], reference_designator="R1"
+    )
+    candidate = create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        bbox_norm=bbox(0.4, 0.4, 0.2, 0.2),
+        status="candidate",
+        reference_designator="R1",
+    )
+
+    rejected = client.patch(
+        f"/api/v1/kits/{kit['id']}/annotations/{candidate['id']}",
+        json={"status": "confirmed"},
+    )
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["error"]["code"] == "duplicate_reference_designator"
+
+    # 改成不冲突的位号后可以确认。
+    accepted = client.patch(
+        f"/api/v1/kits/{kit['id']}/annotations/{candidate['id']}",
+        json={"status": "confirmed", "reference_designator": "R2"},
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["data"]["status"] == "confirmed"
+
+
+def test_patch_bbox_does_not_recheck_designator(
+    client: TestClient,
+) -> None:
+    """只挪框不碰位号时不拦，历史重复数据仍能正常编辑。"""
+
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    first = create_annotation(
+        client, kit["id"], image["id"], reference_designator="R1"
+    )
+    create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        bbox_norm=bbox(0.4, 0.4, 0.2, 0.2),
+        reference_designator="R1",
+        status="candidate",
+    )
+
+    response = client.patch(
+        f"/api/v1/kits/{kit['id']}/annotations/{first['id']}",
+        json={"bbox_norm": bbox(0.2, 0.2, 0.2, 0.2)},
+    )
+
+    assert response.status_code == 200, response.text
+
+
+def test_bulk_confirm_skips_conflicting_designators(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    existing = create_annotation(
+        client, kit["id"], image["id"], reference_designator="R1"
+    )
+    conflicting = create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        bbox_norm=bbox(0.4, 0.4, 0.2, 0.2),
+        status="candidate",
+        reference_designator="R1",
+    )
+    free = create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        bbox_norm=bbox(0.6, 0.6, 0.2, 0.2),
+        status="candidate",
+        reference_designator="R2",
+    )
+    unknown = create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        bbox_norm=bbox(0.3, 0.3, 0.2, 0.2),
+        status="candidate",
+    )
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/annotations/bulk-review",
+        json={
+            "annotation_ids": [conflicting["id"], free["id"], unknown["id"]],
+            "action": "confirm",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()["data"]
+    assert result["updated"] == 2
+    assert len(result["failed"]) == 1
+    failure = result["failed"][0]
+    assert failure["annotation_id"] == conflicting["id"]
+    assert failure["reason"] == "duplicate_reference_designator"
+    assert failure["details"]["designator"] == "R1"
+    conflict_ids = {
+        item["annotation_id"] for item in failure["details"]["annotations"]
+    }
+    assert conflict_ids == {existing["id"], conflicting["id"]}
+
+    statuses = {
+        item["id"]: item["status"]
+        for item in list_annotations(client, kit["id"])
+    }
+    assert statuses[conflicting["id"]] == "candidate"
+    assert statuses[free["id"]] == "confirmed"
+    assert statuses[unknown["id"]] == "confirmed"
+
+
+def test_bulk_confirm_duplicates_within_batch(client: TestClient) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    first = create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        status="candidate",
+        reference_designator="R3",
+    )
+    second = create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        bbox_norm=bbox(0.4, 0.4, 0.2, 0.2),
+        status="candidate",
+        reference_designator="R3",
+    )
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/annotations/bulk-review",
+        json={"annotation_ids": [first["id"], second["id"]], "action": "confirm"},
+    )
+
+    result = response.json()["data"]
+    # 先到先得：第一条确认成功后，第二条与它冲突被跳过。
+    assert result["updated"] == 1
+    assert result["failed"][0]["annotation_id"] == second["id"]
+    statuses = {
+        item["id"]: item["status"]
+        for item in list_annotations(client, kit["id"])
+    }
+    assert statuses == {first["id"]: "confirmed", second["id"]: "candidate"}
 
 
 def test_auto_annotation_requires_available_detector(

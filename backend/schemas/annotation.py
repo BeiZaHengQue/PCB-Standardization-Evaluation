@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -155,4 +155,4 @@ class DeleteAnnotationData(BaseModel):
 
 class BulkReviewResult(BaseModel):
     updated: int
-    failed: list[dict[str, str]] = Field(default_factory=list)
+    failed: list[dict[str, Any]] = Field(default_factory=list)

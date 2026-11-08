@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from backend.core.errors import (
     ANNOTATION_NOT_FOUND,
+    DUPLICATE_REFERENCE_DESIGNATOR,
     FILE_NOT_FOUND,
     INFERENCE_FAILED,
     KIT_NOT_READY,
@@ -21,6 +22,7 @@ from backend.core.errors import (
     AppError,
 )
 from backend.schemas.annotation import AnnotationCreate, AnnotationPatch
+from backend.services.annotation_checks import duplicate_issue, find_conflicts
 from backend.services.image_service import ImageService
 from backend.services.kit_service import KitService
 from backend.services.model_result_service import ModelResultService
@@ -99,6 +101,8 @@ class AnnotationService:
             "updated_at": timestamp,
         }
         records = self.kit_store.list_annotations(kit["id"])
+        if record["status"] == "confirmed":
+            self._assert_designator_unique(records, record, persisted=False)
         records.append(record)
         self.kit_store.save_annotations(kit["id"], records)
         self._touch_kit(kit)
@@ -132,6 +136,14 @@ class AnnotationService:
         if "bbox_norm" in fields:
             assert payload.bbox_norm is not None
             record["bbox_norm"] = payload.bbox_norm.model_dump()
+        # 只在「确认」或「改位号」时校验：只挪框/改名称不拦，避免历史重复
+        # 数据卡住正常编辑。
+        if record.get("status") == "confirmed" and (
+            "status" in fields or "reference_designator" in fields
+        ):
+            self._assert_designator_unique(
+                records, record, exclude_id=annotation_id
+            )
         record["updated_at"] = now_iso()
         self.kit_store.save_annotations(kit["id"], records)
         self._touch_kit(kit)
@@ -163,7 +175,7 @@ class AnnotationService:
         records = self.kit_store.list_annotations(kit["id"])
         by_id = {str(item.get("id")): item for item in records}
         updated = 0
-        failed: list[dict[str, str]] = []
+        failed: list[dict[str, Any]] = []
         for annotation_id in annotation_ids:
             record = by_id.get(annotation_id)
             if record is None:
@@ -171,6 +183,28 @@ class AnnotationService:
                     {"annotation_id": annotation_id, "reason": "not_found"}
                 )
                 continue
+            # 一键确认只跳过冲突项：无冲突的照常确认，冲突项留在原状态
+            # 并返回位号与冲突框，前端提示用户先改。
+            if status == "confirmed":
+                conflicts = find_conflicts(
+                    records,
+                    record.get("reference_designator"),
+                    exclude_id=annotation_id,
+                )
+                if conflicts:
+                    issue = duplicate_issue(
+                        str(record.get("reference_designator")),
+                        conflicts + [record],
+                    )
+                    failed.append(
+                        {
+                            "annotation_id": annotation_id,
+                            "reason": DUPLICATE_REFERENCE_DESIGNATOR,
+                            "message": issue.message,
+                            "details": issue.details,
+                        }
+                    )
+                    continue
             record["status"] = status
             record["updated_at"] = now_iso()
             updated += 1
@@ -328,6 +362,34 @@ class AnnotationService:
         if template.get("rectified_image_id") == image_id:
             return
         raise AppError(404, FILE_NOT_FOUND, "图片不属于该套件")
+
+    def _assert_designator_unique(
+        self,
+        records: list[dict[str, Any]],
+        candidate: dict[str, Any],
+        *,
+        exclude_id: str | None = None,
+        persisted: bool = True,
+    ) -> None:
+        """确认前校验位号；未知位号直接放行，冲突时带定位信息抛 409。"""
+
+        designator = candidate.get("reference_designator")
+        conflicts = find_conflicts(
+            records,
+            designator,
+            exclude_id=exclude_id or candidate.get("id"),
+        )
+        if not conflicts:
+            return
+        # 新建但还没保存的框没有可回查的 id，details 里置空，前端靠 bbox 定位。
+        location = candidate if persisted else {**candidate, "id": None}
+        issue = duplicate_issue(str(designator), conflicts + [location])
+        raise AppError(
+            409,
+            DUPLICATE_REFERENCE_DESIGNATOR,
+            issue.message,
+            issue.details,
+        )
 
     def _touch_kit(self, kit: dict[str, Any]) -> None:
         if kit.get("status") == "draft":

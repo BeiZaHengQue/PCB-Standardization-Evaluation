@@ -240,9 +240,14 @@ def test_publish_rejects_duplicate_reference_designators(
         client,
         kit["id"],
         image["id"],
-        reference_designator="r1",
+        reference_designator="R2",
         bbox_norm={"x": 0.4, "y": 0.4, "width": 0.2, "height": 0.2},
     )
+    # 确认接口已校验重复位号，这里直接改存储模拟历史数据。
+    store = client.app.state.container.kit_store
+    records = store.list_annotations(kit["id"])
+    records[1]["reference_designator"] = "r1"
+    store.save_annotations(kit["id"], records)
 
     response = client.post(f"/api/v1/kits/{kit['id']}/publish")
 
@@ -298,9 +303,14 @@ def test_duplicate_designator_reports_conflicting_boxes(
         client,
         kit["id"],
         image["id"],
-        reference_designator="r1",
+        reference_designator="R2",
         bbox_norm={"x": 0.4, "y": 0.4, "width": 0.2, "height": 0.2},
     )
+    # 确认接口已校验重复位号，这里直接改存储模拟历史数据。
+    store = client.app.state.container.kit_store
+    records = store.list_annotations(kit["id"])
+    records[1]["reference_designator"] = "r1"
+    store.save_annotations(kit["id"], records)
 
     response = client.post(f"/api/v1/kits/{kit['id']}/publish")
 

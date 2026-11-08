@@ -4,7 +4,7 @@
 
 > 本文件描述**真实已实现状态**。计划中的能力会明确标注为未实现，不会把接口占位当作功能完成。
 
-## 当前状态（2026-11-07）
+## 当前状态（2026-11-08）
 
 已实现：
 
@@ -36,7 +36,9 @@
 - 模型结果图：自动标注成功后保存模型原始输出的整图快照，供标注查看页对照，
   重跑覆盖、删图连带清理
 - 标注 CRUD 与按图片/状态/来源过滤
-- pytest 自动化测试（335 个用例，2026-11-07 全量通过）
+- 重复位号校验：发布检查与标注确认（新增、PATCH 转确认/改位号、批量确认）共用同一规则，
+  位号未知（`null`/空白）不参与；冲突提示带位号与冲突框定位
+- pytest 自动化测试（343 个用例，2026-11-08 全量通过）
 
 **未实现**：BOM 解析、元件类型识别、`archived` 入口。
 面向前端的完整接口说明见
@@ -172,6 +174,10 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | POST | `/api/v1/kits/{kit_id}/images` |
 | GET | `/api/v1/kits/{kit_id}/images` |
 | DELETE | `/api/v1/kits/{kit_id}/images/{image_id}` |
+| GET | `/api/v1/kits/{kit_id}/images/trash` |
+| POST | `/api/v1/kits/{kit_id}/images/trash/{entry_id}/restore` |
+| DELETE | `/api/v1/kits/{kit_id}/images/trash/{entry_id}` |
+| GET | `/api/v1/kits/{kit_id}/images/trash/{entry_id}/thumbnail` |
 | GET | `/api/v1/files/{file_id}` |
 | POST | `/api/v1/kits/{kit_id}/capture-sessions` |
 | DELETE | `/api/v1/capture-sessions/{token}` |

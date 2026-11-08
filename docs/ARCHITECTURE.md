@@ -143,7 +143,7 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
 - 发布/下线接口已实现（2026-10-27）：`publish` 先跑 `publish_check`，
   未通过返回 `409 kit_not_publishable`；`unpublish` 回到 `annotating`。
   `archived` 仍只是状态位，没有接口会写入。
-- **2026-11-06 拍板（一期未实现）**：已发布套件允许增删待测图，标准侧仍锁。
+- **2026-11-06 拍板，一期（2026-11-06）已实现**：已发布套件允许增删待测图，标准侧仍锁。
 
 `publish_check` 是详情响应中的只读计算结果，当前规则：
 

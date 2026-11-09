@@ -213,16 +213,21 @@ function onMoveMove(event) {
   }
 }
 
-function endMove() {
+async function endMove() {
   if (!moving.value) return
   const moved = moving.value
-  moving.value = null
   window.removeEventListener('mousemove', onMoveMove)
   window.removeEventListener('mouseup', endMove)
   const changed =
     Math.abs(moved.current.x - moved.origin.x) > 0.002 ||
     Math.abs(moved.current.y - moved.origin.y) > 0.002
-  if (changed) updateAnnotation(moved.id, { bbox_norm: moved.current })
+  if (!changed) {
+    moving.value = null
+    return
+  }
+  // 保持拖动后的显示位置，等 PATCH 完成、store 刷新到新坐标后再释放。
+  await updateAnnotation(moved.id, { bbox_norm: moved.current })
+  if (moving.value === moved) moving.value = null
 }
 
 function displayBox(annotation) {

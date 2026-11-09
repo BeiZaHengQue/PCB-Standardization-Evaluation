@@ -185,6 +185,8 @@ class AutoAnnotationResultData(BaseModel):
     created: int
     kept: int
     replaced: int
+    # 重跑时按位置复用旧框的数量；旧任务没有该字段，默认 0。
+    reused: int = 0
     bom_warning: str | None = None
 
 

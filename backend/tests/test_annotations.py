@@ -606,28 +606,30 @@ def test_auto_annotation_writes_candidates_and_keeps_confirmed(
     hole = by_name["MountingHole"]
     assert hole["bbox_norm"] == bbox(0.0, 0.0, 0.25, 0.25)
 
-    # 确认人工标注后重跑：confirmed 保留，旧检测候选被替换，不重复堆积。
+    # 确认人工标注后重跑：同位置检测框复用旧记录，不重复堆积、位号不丢。
     client.patch(
         f"/api/v1/kits/{kit['id']}/annotations/{body['id']}",
-        json={"status": "confirmed"},
+        json={"status": "confirmed", "reference_designator": "U1"},
     )
     again = submit_auto_annotation(
         client, kit["id"], image_id=image["id"]
     )
     rerun = wait_for_annotation_job(client, again["job_id"])
     assert rerun["status"] == "succeeded", rerun
-    assert rerun["result"]["created"] == 2
-    # manual confirmed + 升级为 confirmed 的候选都保留。
-    assert rerun["result"]["kept"] == 2
+    assert rerun["result"]["created"] == 0
+    assert rerun["result"]["reused"] == 2
+    assert rerun["result"]["replaced"] == 0
 
     records = list_annotations(client, kit["id"])
-    assert len(records) == 4
+    assert len(records) == 3
     assert detector.calls == 2
     confirmed = [item for item in records if item["status"] == "confirmed"]
     assert {item["id"] for item in confirmed} == {manual["id"], body["id"]}
+    body_after = next(item for item in records if item["id"] == body["id"])
+    assert body_after["reference_designator"] == "U1"
     candidates = [item for item in records if item["status"] == "candidate"]
-    assert len(candidates) == 2
-    assert all(item["source"] == "detector" for item in candidates)
+    assert len(candidates) == 1
+    assert candidates[0]["id"] == hole["id"]
 
 
 def test_auto_annotation_replace_all_candidates(client: TestClient) -> None:
@@ -671,3 +673,274 @@ def test_auto_annotation_replace_all_candidates(client: TestClient) -> None:
     assert any(
         item["component_name"] == "SolderJoint" for item in records
     )
+
+
+def test_auto_annotation_reuses_box_by_position(client: TestClient) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    detector = FakeDetector(
+        [
+            DetectedBox(
+                class_id=0,
+                class_name="ComponentBody",
+                confidence=0.9,
+                x1=8,
+                y1=6,
+                x2=24,
+                y2=18,
+            ),
+            DetectedBox(
+                class_id=1,
+                class_name="SolderJoint",
+                confidence=0.8,
+                x1=32,
+                y1=24,
+                x2=40,
+                y2=32,
+            ),
+        ]
+    )
+    client.app.state.container.annotation_service.detector = detector
+    created = submit_auto_annotation(client, kit["id"], image_id=image["id"])
+    wait_for_annotation_job(client, created["job_id"])
+    records = list_annotations(client, kit["id"])
+    body = next(item for item in records if item["component_name"] == "ComponentBody")
+    joint = next(item for item in records if item["component_name"] == "SolderJoint")
+
+    response = client.patch(
+        f"/api/v1/kits/{kit['id']}/annotations/{body['id']}",
+        json={"status": "confirmed", "reference_designator": "U2"},
+    )
+    assert response.status_code == 200, response.text
+
+    # 重跑：body 位置微移（IoU≈0.75）复用，joint 消失，新增 MountingHole。
+    detector.boxes = [
+        DetectedBox(
+            class_id=0,
+            class_name="ComponentBody",
+            confidence=0.95,
+            x1=9,
+            y1=7,
+            x2=25,
+            y2=19,
+        ),
+        DetectedBox(
+            class_id=2,
+            class_name="MountingHole",
+            confidence=0.7,
+            x1=48,
+            y1=36,
+            x2=60,
+            y2=46,
+        ),
+    ]
+    again = submit_auto_annotation(client, kit["id"], image_id=image["id"])
+    rerun = wait_for_annotation_job(client, again["job_id"])
+    assert rerun["status"] == "succeeded", rerun
+    assert rerun["result"]["created"] == 1
+    assert rerun["result"]["reused"] == 1
+    assert rerun["result"]["replaced"] == 1
+
+    records = list_annotations(client, kit["id"])
+    assert len(records) == 2
+    ids = {item["id"] for item in records}
+    assert body["id"] in ids
+    assert joint["id"] not in ids
+    body_after = next(item for item in records if item["id"] == body["id"])
+    assert body_after["reference_designator"] == "U2"
+    assert body_after["status"] == "confirmed"
+    assert body_after["confidence"] == 0.95
+    assert body_after["bbox_norm"] == bbox(0.140625, 0.145833, 0.25, 0.25)
+    assert any(item["component_name"] == "MountingHole" for item in records)
+
+
+def test_auto_annotation_dedupes_same_class_overlap(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    client.app.state.container.annotation_service.detector = FakeDetector(
+        [
+            DetectedBox(
+                class_id=0,
+                class_name="SolderJoint",
+                confidence=0.9,
+                x1=10,
+                y1=10,
+                x2=30,
+                y2=30,
+            ),
+            DetectedBox(
+                class_id=0,
+                class_name="SolderJoint",
+                confidence=0.5,
+                x1=12,
+                y1=12,
+                x2=32,
+                y2=32,
+            ),
+        ]
+    )
+    created = submit_auto_annotation(client, kit["id"], image_id=image["id"])
+    job = wait_for_annotation_job(client, created["job_id"])
+    assert job["status"] == "succeeded", job
+    assert job["result"]["created"] == 1
+    records = list_annotations(client, kit["id"])
+    assert len(records) == 1
+    assert records[0]["confidence"] == 0.9
+
+
+def test_auto_annotation_dedupes_cross_class_near_identical(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    client.app.state.container.annotation_service.detector = FakeDetector(
+        [
+            DetectedBox(
+                class_id=0,
+                class_name="LED",
+                confidence=0.9,
+                x1=10,
+                y1=10,
+                x2=30,
+                y2=30,
+            ),
+            DetectedBox(
+                class_id=1,
+                class_name="Capacitor",
+                confidence=0.3,
+                x1=10.5,
+                y1=10.5,
+                x2=29.5,
+                y2=29.5,
+            ),
+        ]
+    )
+    created = submit_auto_annotation(client, kit["id"], image_id=image["id"])
+    job = wait_for_annotation_job(client, created["job_id"])
+    assert job["status"] == "succeeded", job
+    assert job["result"]["created"] == 1
+    records = list_annotations(client, kit["id"])
+    assert [item["component_name"] for item in records] == ["LED"]
+
+
+def test_auto_annotation_keeps_adjacent_cross_class_boxes(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    client.app.state.container.annotation_service.detector = FakeDetector(
+        [
+            DetectedBox(
+                class_id=0,
+                class_name="SolderJoint",
+                confidence=0.9,
+                x1=10,
+                y1=10,
+                x2=30,
+                y2=30,
+            ),
+            DetectedBox(
+                class_id=1,
+                class_name="Lead",
+                confidence=0.8,
+                x1=12,
+                y1=12,
+                x2=32,
+                y2=32,
+            ),
+        ]
+    )
+    created = submit_auto_annotation(client, kit["id"], image_id=image["id"])
+    job = wait_for_annotation_job(client, created["job_id"])
+    assert job["status"] == "succeeded", job
+    assert job["result"]["created"] == 2
+    records = list_annotations(client, kit["id"])
+    assert len(records) == 2
+
+
+def test_auto_annotation_manual_box_wins_over_detected_box(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    manual = create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        bbox_norm=bbox(0.125, 0.125, 0.25, 0.25),
+    )
+    client.app.state.container.annotation_service.detector = FakeDetector(
+        [
+            DetectedBox(
+                class_id=0,
+                class_name="ComponentBody",
+                confidence=0.9,
+                x1=8,
+                y1=6,
+                x2=24,
+                y2=18,
+            )
+        ]
+    )
+    created = submit_auto_annotation(client, kit["id"], image_id=image["id"])
+    job = wait_for_annotation_job(client, created["job_id"])
+    assert job["status"] == "succeeded", job
+    assert job["result"]["created"] == 0
+    assert job["result"]["reused"] == 1
+    records = list_annotations(client, kit["id"])
+    assert len(records) == 1
+    assert records[0]["id"] == manual["id"]
+    assert records[0]["component_name"] == "电阻"
+
+
+def test_auto_annotation_does_not_revive_rejected_box(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    detector = FakeDetector(
+        [
+            DetectedBox(
+                class_id=0,
+                class_name="ComponentBody",
+                confidence=0.9,
+                x1=8,
+                y1=6,
+                x2=24,
+                y2=18,
+            )
+        ]
+    )
+    client.app.state.container.annotation_service.detector = detector
+    created = submit_auto_annotation(client, kit["id"], image_id=image["id"])
+    wait_for_annotation_job(client, created["job_id"])
+    record = list_annotations(client, kit["id"])[0]
+    response = client.patch(
+        f"/api/v1/kits/{kit['id']}/annotations/{record['id']}",
+        json={"status": "rejected"},
+    )
+    assert response.status_code == 200, response.text
+
+    again = submit_auto_annotation(client, kit["id"], image_id=image["id"])
+    rerun = wait_for_annotation_job(client, again["job_id"])
+    assert rerun["status"] == "succeeded", rerun
+    assert rerun["result"]["created"] == 0
+    assert rerun["result"]["reused"] == 1
+    records = list_annotations(client, kit["id"])
+    assert len(records) == 1
+    assert records[0]["id"] == record["id"]
+    assert records[0]["status"] == "rejected"

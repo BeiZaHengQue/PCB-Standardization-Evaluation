@@ -1157,15 +1157,19 @@ class JobService:
                 status="succeeded",
                 progress=1.0,
                 stage="completed",
-                message=f"自动标注完成，新增 {result['created']} 个候选框",
+                message=(
+                    f"自动标注完成，新增 {result['created']} 个候选框，"
+                    f"更新 {result['reused']} 个已有框"
+                ),
                 result=result,
                 error=None,
             )
             logger.info(
-                "自动标注任务完成 job_id=%s kit_id=%s created=%s replaced=%s",
+                "自动标注任务完成 job_id=%s kit_id=%s created=%s reused=%s replaced=%s",
                 job_id,
                 job["kit_id"],
                 result["created"],
+                result["reused"],
                 result["replaced"],
             )
         except AppError as exc:

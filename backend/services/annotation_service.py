@@ -23,6 +23,7 @@ from backend.core.errors import (
 )
 from backend.schemas.annotation import AnnotationCreate, AnnotationPatch
 from backend.services.annotation_checks import duplicate_issue, find_conflicts
+from backend.services.box_overlap import dedupe_boxes, match_boxes
 from backend.services.image_service import ImageService
 from backend.services.kit_service import KitService
 from backend.services.model_result_service import ModelResultService
@@ -258,12 +259,12 @@ class AnnotationService:
             raise AppError(500, INFERENCE_FAILED, str(exc)) from exc
 
         timestamp = now_iso()
-        created: list[dict[str, Any]] = []
+        detected: list[dict[str, Any]] = []
         for box in boxes:
             bbox = _bbox_norm(box.x1, box.y1, box.x2, box.y2, width, height)
             if bbox is None:
                 continue
-            created.append(
+            detected.append(
                 {
                     "id": str(uuid4()),
                     "kit_id": kit["id"],
@@ -284,8 +285,20 @@ class AnnotationService:
                 }
             )
 
+        # 模型自身会在同一位置输出多个框（多为跨类别），写库前先去重。
+        detected = dedupe_boxes(detected)
+
         existing = self.kit_store.list_annotations(kit["id"])
-        kept = self._keep_after_auto(existing, replace_existing_candidates)
+        if replace_existing_candidates:
+            # 显式整批替换：沿用旧行为，删除全部未确认候选。
+            kept = self._keep_after_auto(existing, True)
+            created = detected
+            reused = 0
+            replaced = len(existing) - len(kept)
+        else:
+            kept, created, reused, replaced = self._merge_after_auto(
+                existing, detected, resolved_image_id, timestamp
+            )
         self.kit_store.save_annotations(kit["id"], kept + created)
         self._touch_kit(kit)
 
@@ -296,7 +309,7 @@ class AnnotationService:
                     kit["id"],
                     resolved_image_id,
                     image,
-                    created,
+                    detected,
                     self.detector.name,
                 )
             except Exception:
@@ -311,16 +324,76 @@ class AnnotationService:
             "detector": self.detector.name,
             "created": len(created),
             "kept": len(kept),
-            "replaced": len(existing) - len(kept),
+            "replaced": replaced,
+            "reused": reused,
         }
         if use_bom:
             result["bom_warning"] = "BOM 关联尚未接入，本次未做位号匹配"
         return result
 
     @staticmethod
+    def _merge_after_auto(
+        existing: list[dict[str, Any]],
+        detected: list[dict[str, Any]],
+        image_id: str,
+        timestamp: str,
+    ) -> tuple[
+        list[dict[str, Any]], list[dict[str, Any]], int, int
+    ]:
+        """重跑时按位置复用旧检测框。
+
+        只匹配本次图片上的已有标注：同一元件优先保留已有记录（人工框优先，
+        已确认的不会因重跑丢失位号），检测框的位置与类别/置信度换成新结果；
+        这次没检出的检测框删除，新出现的框按 candidate 新增。人工框不会因
+        重跑删除；已拒绝的记录保留，且同一位置不会再生出新框。
+        """
+
+        matchable = [
+            record
+            for record in existing
+            if record.get("image_id") == image_id
+            and record.get("source") in ("detector", "manual")
+        ]
+        matchable_ids = {record.get("id") for record in matchable}
+        kept = [
+            record
+            for record in existing
+            if record.get("id") not in matchable_ids
+        ]
+        pairs, unmatched_old, unmatched_new = match_boxes(matchable, detected)
+        for old, new in pairs:
+            if old.get("source") == "detector" and old.get("status") != "rejected":
+                old.update(
+                    {
+                        "bbox_norm": new["bbox_norm"],
+                        "component_name": new["component_name"],
+                        "class_id": new["class_id"],
+                        "confidence": new["confidence"],
+                        "updated_at": timestamp,
+                    }
+                )
+            kept.append(old)
+        # 人工框和拒绝记录不随重跑删除；其余未匹配的检测框视为本次没检出。
+        surviving = [
+            record
+            for record in unmatched_old
+            if record.get("source") == "manual"
+            or record.get("status") == "rejected"
+        ]
+        kept.extend(surviving)
+        return (
+            kept,
+            list(unmatched_new),
+            len(pairs),
+            len(unmatched_old) - len(surviving),
+        )
+
+    @staticmethod
     def _keep_after_auto(
         existing: list[dict[str, Any]], replace_existing_candidates: bool
     ) -> list[dict[str, Any]]:
+        """整批替换模式：保留 confirmed/rejected 与人工草稿，其余丢弃。"""
+
         kept: list[dict[str, Any]] = []
         for record in existing:
             if record.get("status") == "confirmed":

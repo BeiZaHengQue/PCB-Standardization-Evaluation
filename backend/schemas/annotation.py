@@ -5,6 +5,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from backend.schemas.common import Issue
+
 AnnotationSource = Literal["detector", "bom", "manual", "imported"]
 AnnotationStatus = Literal["candidate", "confirmed", "needs_review", "rejected"]
 
@@ -144,6 +146,8 @@ class AnnotationView(BaseModel):
     class_id: int | None = None
     bom_match: BomMatch | None = None
     review_notes: list[str] = Field(default_factory=list)
+    # 仅新增/修改接口在确认框时带出位置重叠提示，不落库；列表接口恒为空。
+    warnings: list[Issue] = Field(default_factory=list)
     created_at: str
     updated_at: str
 
@@ -156,3 +160,5 @@ class DeleteAnnotationData(BaseModel):
 class BulkReviewResult(BaseModel):
     updated: int
     failed: list[dict[str, Any]] = Field(default_factory=list)
+    # 确认成功的框与已有已确认框位置重叠的提示，结构与 failed 同构，不阻断确认。
+    warnings: list[dict[str, Any]] = Field(default_factory=list)

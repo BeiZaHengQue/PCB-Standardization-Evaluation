@@ -23,7 +23,14 @@ from backend.core.errors import (
     AppError,
 )
 from backend.schemas.annotation import AnnotationCreate, AnnotationPatch
-from backend.services.annotation_checks import duplicate_issue, find_conflicts
+from backend.schemas.common import Issue
+from backend.services.annotation_checks import (
+    OVERLAPPING_ANNOTATION,
+    duplicate_issue,
+    find_conflicts,
+    find_overlaps,
+    overlap_issue,
+)
 from backend.services.box_overlap import dedupe_boxes, match_boxes
 from backend.services.image_service import ImageService
 from backend.services.kit_service import KitService
@@ -103,12 +110,15 @@ class AnnotationService:
             "updated_at": timestamp,
         }
         records = self.kit_store.list_annotations(kit["id"])
+        warnings: list[Issue] = []
         if record["status"] == "confirmed":
             self._assert_designator_unique(records, record, persisted=False)
+            warnings = self._overlap_issues(records, record)
         records.append(record)
         self.kit_store.save_annotations(kit["id"], records)
         self._touch_kit(kit)
-        return record
+        # 重叠只是提示，不落库：只在本次确认响应里带出，避免列表长期挂着旧警告。
+        return {**record, "warnings": [issue.model_dump() for issue in warnings]}
 
     def update(
         self, kit_id: str, annotation_id: str, payload: AnnotationPatch
@@ -159,10 +169,16 @@ class AnnotationService:
             self._assert_designator_unique(
                 records, record, exclude_id=annotation_id
             )
+        # 位置重叠只在「这次把它确认」时提示：已确认的框位置冻结，不会重复告警。
+        warnings: list[Issue] = []
+        if "status" in fields and payload.status == "confirmed":
+            warnings = self._overlap_issues(
+                records, record, exclude_id=annotation_id
+            )
         record["updated_at"] = now_iso()
         self.kit_store.save_annotations(kit["id"], records)
         self._touch_kit(kit)
-        return record
+        return {**record, "warnings": [issue.model_dump() for issue in warnings]}
 
     def delete(self, kit_id: str, annotation_id: str) -> dict[str, Any]:
         kit = self.kit_service.get(kit_id)
@@ -191,6 +207,7 @@ class AnnotationService:
         by_id = {str(item.get("id")): item for item in records}
         updated = 0
         failed: list[dict[str, Any]] = []
+        warnings: list[dict[str, Any]] = []
         for annotation_id in annotation_ids:
             record = by_id.get(annotation_id)
             if record is None:
@@ -220,13 +237,26 @@ class AnnotationService:
                         }
                     )
                     continue
+                # 位置重叠只警告：照常确认，把这些提示单独放进 warnings。
+                # 批次内先确认的框会立刻参与后续框的重叠判断。
+                for issue in self._overlap_issues(
+                    records, record, exclude_id=annotation_id
+                ):
+                    warnings.append(
+                        {
+                            "annotation_id": annotation_id,
+                            "reason": OVERLAPPING_ANNOTATION,
+                            "message": issue.message,
+                            "details": issue.details,
+                        }
+                    )
             record["status"] = status
             record["updated_at"] = now_iso()
             updated += 1
         if updated:
             self.kit_store.save_annotations(kit["id"], records)
             self._touch_kit(kit)
-        return {"updated": updated, "failed": failed}
+        return {"updated": updated, "failed": failed, "warnings": warnings}
 
     def resolve_target_image(
         self, kit_id: str, image_id: str | None = None
@@ -477,6 +507,30 @@ class AnnotationService:
             issue.message,
             issue.details,
         )
+
+    def _overlap_issues(
+        self,
+        records: list[dict[str, Any]],
+        record: dict[str, Any],
+        *,
+        exclude_id: str | None = None,
+    ) -> list[Issue]:
+        """确认框与同图已确认框位置重叠时的提示，无重叠返回空列表。
+
+        只提示不拦截：是否重复标注由人工判断，模型自身可能对同一元件给出
+        多个候选框。
+        """
+
+        bbox = record.get("bbox_norm")
+        if not isinstance(bbox, dict):
+            return []
+        overlaps = find_overlaps(
+            records,
+            bbox,
+            image_id=record.get("image_id"),
+            exclude_id=exclude_id or record.get("id"),
+        )
+        return [overlap_issue(overlaps)] if overlaps else []
 
     def _touch_kit(self, kit: dict[str, Any]) -> None:
         if kit.get("status") == "draft":

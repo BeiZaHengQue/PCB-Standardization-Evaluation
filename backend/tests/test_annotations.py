@@ -5,7 +5,11 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from backend.tests.helpers import create_kit, upload_standard_image
+from backend.tests.helpers import (
+    create_kit,
+    upload_detection_image,
+    upload_standard_image,
+)
 from backend.vision.detector import DetectedBox
 
 
@@ -1031,3 +1035,193 @@ def test_confirmed_annotation_keeps_editable_fields(
         f"/api/v1/kits/{kit['id']}/annotations/{record['id']}"
     )
     assert response.status_code == 200, response.text
+
+
+def test_confirming_overlapping_annotation_returns_warning(
+    client: TestClient,
+) -> None:
+    """确认框与同图已确认框位置重叠时只警告，不拦截确认。"""
+
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    existing = create_annotation(
+        client, kit["id"], image["id"], reference_designator="R1"
+    )
+
+    # 与已有框 IoU≈0.82，超过 0.6 阈值；位号不同，不触发位号冲突。
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/annotations",
+        json={
+            "image_id": image["id"],
+            "component_name": "电容",
+            "reference_designator": "C1",
+            "bbox_norm": bbox(0.12, 0.1, 0.2, 0.2),
+            "status": "confirmed",
+        },
+    )
+    assert response.status_code == 201, response.text
+    data = response.json()["data"]
+    assert data["status"] == "confirmed"
+    assert len(data["warnings"]) == 1
+    warning = data["warnings"][0]
+    assert warning["code"] == "overlapping_annotation"
+    assert warning["details"]["iou_threshold"] == 0.6
+    overlaps = warning["details"]["annotations"]
+    assert [item["annotation_id"] for item in overlaps] == [existing["id"]]
+    assert abs(overlaps[0]["iou"] - 0.8182) < 1e-3
+    assert overlaps[0]["bbox_norm"] == bbox(0.1, 0.1, 0.2, 0.2)
+
+    # 警告是确认时的瞬时提示，不落库：列表里不会一直挂着旧警告。
+    assert all(
+        item["warnings"] == [] for item in list_annotations(client, kit["id"])
+    )
+
+
+def test_overlap_warning_ignores_low_iou_other_image_and_candidates(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    create_annotation(
+        client, kit["id"], image["id"], reference_designator="R1"
+    )
+
+    # 同图 IoU≈0.54，低于阈值：不提示。
+    close = create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        bbox_norm=bbox(0.16, 0.1, 0.2, 0.2),
+        reference_designator="R2",
+    )
+    assert close["warnings"] == []
+
+    # 同图完全重合但只是候选：确认前允许重叠，不提示。
+    candidate = create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        bbox_norm=bbox(0.1, 0.1, 0.2, 0.2),
+        status="candidate",
+        reference_designator="R3",
+    )
+    assert candidate["warnings"] == []
+
+    # 不同图片的归一化坐标不可比，完全重合也不提示。
+    other_image = upload_detection_image(client, kit["id"])["image"]
+    other = create_annotation(
+        client,
+        kit["id"],
+        other_image["id"],
+        bbox_norm=bbox(0.1, 0.1, 0.2, 0.2),
+        reference_designator="R4",
+    )
+    assert other["warnings"] == []
+
+
+def test_patch_to_confirmed_returns_overlap_warning(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    existing = create_annotation(
+        client, kit["id"], image["id"], reference_designator="R1"
+    )
+    candidate = create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        bbox_norm=bbox(0.12, 0.1, 0.2, 0.2),
+        status="candidate",
+        reference_designator="R2",
+    )
+
+    response = client.patch(
+        f"/api/v1/kits/{kit['id']}/annotations/{candidate['id']}",
+        json={"status": "confirmed"},
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["status"] == "confirmed"
+    assert data["warnings"][0]["code"] == "overlapping_annotation"
+    assert (
+        data["warnings"][0]["details"]["annotations"][0]["annotation_id"]
+        == existing["id"]
+    )
+
+    # 已确认的框改位号/名称不重复告警：位置没变，不是新的确认动作。
+    again = client.patch(
+        f"/api/v1/kits/{kit['id']}/annotations/{candidate['id']}",
+        json={"reference_designator": "C9"},
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["data"]["warnings"] == []
+
+
+def test_bulk_confirm_collects_overlap_warnings(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    first = create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        bbox_norm=bbox(0.1, 0.1, 0.2, 0.2),
+        status="candidate",
+        reference_designator="R1",
+    )
+    second = create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        bbox_norm=bbox(0.12, 0.1, 0.2, 0.2),
+        status="candidate",
+        reference_designator="R2",
+    )
+    free = create_annotation(
+        client,
+        kit["id"],
+        image["id"],
+        bbox_norm=bbox(0.6, 0.6, 0.2, 0.2),
+        status="candidate",
+        reference_designator="R3",
+    )
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/annotations/bulk-review",
+        json={
+            "annotation_ids": [first["id"], second["id"], free["id"]],
+            "action": "confirm",
+        },
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()["data"]
+    # 重叠不阻断：三条都确认成功，提示单独放在 warnings。
+    assert result["updated"] == 3
+    assert result["failed"] == []
+    assert len(result["warnings"]) == 1
+    warning = result["warnings"][0]
+    assert warning["annotation_id"] == second["id"]
+    assert warning["reason"] == "overlapping_annotation"
+    assert (
+        warning["details"]["annotations"][0]["annotation_id"] == first["id"]
+    )
+
+    statuses = {
+        item["id"]: item["status"]
+        for item in list_annotations(client, kit["id"])
+    }
+    assert statuses == {
+        first["id"]: "confirmed",
+        second["id"]: "confirmed",
+        free["id"]: "confirmed",
+    }

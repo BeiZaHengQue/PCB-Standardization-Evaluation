@@ -136,6 +136,9 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
   置信度最高的框；重跑时新旧框 IoU ≥ 0.5 视为同一元件，复用旧记录（保留 `id`、
   位号与状态），这次没检出的旧检测框删除，人工框优先、拒绝记录不复活。
   位号重复由 `annotation_checks.py` 单独负责，两套规则互不替代。
+- 已确认标注的位置冻结（2026-11-09）：`status=confirmed` 时 PATCH
+  `bbox_norm` 返回 `409 annotation_locked`，要移动先改为 `candidate`
+  （同一请求同时改状态和坐标也放行）；位号、名称、值、封装仍可改，删除不受限。
 
 ## 套件状态
 

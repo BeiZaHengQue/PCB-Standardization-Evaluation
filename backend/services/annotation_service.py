@@ -12,6 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from backend.core.errors import (
+    ANNOTATION_LOCKED,
     ANNOTATION_NOT_FOUND,
     DUPLICATE_REFERENCE_DESIGNATOR,
     FILE_NOT_FOUND,
@@ -122,6 +123,19 @@ class AnnotationService:
             raise AppError(404, ANNOTATION_NOT_FOUND, "未找到该标注")
 
         fields = payload.model_fields_set
+        # 已确认的框位置冻结：改 bbox 必须先取消确认（同一次 PATCH 把 status
+        # 改为 candidate 也放行）。位号、名称、值、封装仍可直接改。
+        new_status = payload.status if "status" in fields else record.get("status")
+        if (
+            record.get("status") == "confirmed"
+            and new_status == "confirmed"
+            and "bbox_norm" in fields
+        ):
+            raise AppError(
+                409,
+                ANNOTATION_LOCKED,
+                "已确认的标注位置已冻结，请先取消确认再移动",
+            )
         for name in (
             "component_name",
             "reference_designator",

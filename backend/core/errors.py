@@ -68,6 +68,8 @@ REPORT_NOT_FOUND = "report_not_found"
 DETECTION_RECORD_NOT_FOUND = "detection_record_not_found"
 DETECTION_FAILED = "detection_failed"
 ANNOTATION_NOT_FOUND = "annotation_not_found"
+# 已确认标注的位置冻结；要移动先取消确认（status 改为 candidate）。
+ANNOTATION_LOCKED = "annotation_locked"
 # 已确认标注之间位号重复；位号未知（None/空白）不参与。
 DUPLICATE_REFERENCE_DESIGNATOR = "duplicate_reference_designator"
 MODEL_NOT_READY = "model_not_ready"

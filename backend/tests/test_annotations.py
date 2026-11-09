@@ -399,10 +399,10 @@ def test_patch_to_confirmed_checks_designator(client: TestClient) -> None:
     assert accepted.json()["data"]["status"] == "confirmed"
 
 
-def test_patch_bbox_does_not_recheck_designator(
+def test_patch_bbox_after_unconfirm_skips_designator_check(
     client: TestClient,
 ) -> None:
-    """只挪框不碰位号时不拦，历史重复数据仍能正常编辑。"""
+    """历史重复位号的确认框要先取消确认才能挪；解冻时不做位号校验。"""
 
     kit = create_kit(client)
     image = upload_standard_image(
@@ -420,11 +420,19 @@ def test_patch_bbox_does_not_recheck_designator(
         status="candidate",
     )
 
+    # 已确认的框位置冻结。
     response = client.patch(
         f"/api/v1/kits/{kit['id']}/annotations/{first['id']}",
         json={"bbox_norm": bbox(0.2, 0.2, 0.2, 0.2)},
     )
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "annotation_locked"
 
+    # 同一次请求取消确认并挪框：只挪框不碰位号，不因历史重复数据被拦。
+    response = client.patch(
+        f"/api/v1/kits/{kit['id']}/annotations/{first['id']}",
+        json={"status": "candidate", "bbox_norm": bbox(0.2, 0.2, 0.2, 0.2)},
+    )
     assert response.status_code == 200, response.text
 
 
@@ -944,3 +952,82 @@ def test_auto_annotation_does_not_revive_rejected_box(
     assert len(records) == 1
     assert records[0]["id"] == record["id"]
     assert records[0]["status"] == "rejected"
+
+
+def test_confirmed_annotation_cannot_move(client: TestClient) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    record = create_annotation(client, kit["id"], image["id"])
+    assert record["status"] == "confirmed"
+
+    response = client.patch(
+        f"/api/v1/kits/{kit['id']}/annotations/{record['id']}",
+        json={"bbox_norm": bbox(0.2, 0.2, 0.2, 0.2)},
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "annotation_locked"
+
+    # 数据保持原样，没有被悄悄改掉。
+    records = list_annotations(client, kit["id"])
+    assert records[0]["bbox_norm"] == bbox(0.1, 0.1, 0.2, 0.2)
+
+
+def test_confirmed_annotation_can_move_after_unconfirm(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    record = create_annotation(client, kit["id"], image["id"])
+
+    # 同一次请求取消确认并移动位置。
+    response = client.patch(
+        f"/api/v1/kits/{kit['id']}/annotations/{record['id']}",
+        json={"status": "candidate", "bbox_norm": bbox(0.2, 0.2, 0.2, 0.2)},
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["status"] == "candidate"
+    assert data["bbox_norm"] == bbox(0.2, 0.2, 0.2, 0.2)
+
+    # 取消确认后可以继续移动。
+    response = client.patch(
+        f"/api/v1/kits/{kit['id']}/annotations/{record['id']}",
+        json={"bbox_norm": bbox(0.3, 0.3, 0.2, 0.2)},
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_confirmed_annotation_keeps_editable_fields(
+    client: TestClient,
+) -> None:
+    kit = create_kit(client)
+    image = upload_standard_image(
+        client, kit["id"], auto_annotate=False
+    )["image"]
+    record = create_annotation(client, kit["id"], image["id"])
+
+    response = client.patch(
+        f"/api/v1/kits/{kit['id']}/annotations/{record['id']}",
+        json={
+            "component_name": "电容",
+            "reference_designator": "C1",
+            "value": "100nF",
+            "package": "0603",
+        },
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["component_name"] == "电容"
+    assert data["reference_designator"] == "C1"
+    assert data["value"] == "100nF"
+    assert data["package"] == "0603"
+
+    # 已确认的框仍可直接删除。
+    response = client.delete(
+        f"/api/v1/kits/{kit['id']}/annotations/{record['id']}"
+    )
+    assert response.status_code == 200, response.text

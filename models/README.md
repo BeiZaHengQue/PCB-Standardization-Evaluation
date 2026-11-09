@@ -52,16 +52,21 @@ git lfs pull
 
 | 文件 | 大小 | SHA256 前 12 位 | 用途 |
 |---|---|---|---|
-| `checkpoint/YoloV8n-1024-200-Best.pt` | 6,581,027 B | `62034714b320` | 默认检测权重（14 类元件） |
-| `checkpoint/YoloV8n-1024-200-Last.pt` | 6,581,027 B | `4881d8e769ee` | 同一次训练的最后一轮快照，续训用，平时不加载 |
+| `checkpoint/YoloV8n-1024-200-Best.pt` | 6,581,091 B | `9261346EC60A` | 默认检测权重（14 类元件，2026-11-09 重训版） |
+| `checkpoint/YoloV8n-1024-200-Last.pt` | 6,581,091 B | `2A6F3BBD7595` | 同一次训练的最后一轮快照，续训用，平时不加载 |
 | `checkpoint/YoloV12-Medium-160-FineTuned.pt` | 40,820,590 B | `ed31d287a142` | 旧的四类结构模型，保留备查 |
 
 ### YoloV8n-1024-200（当前默认）
 
-- 来源：同事本地训练后于 2026-10-30 交付，原始文件名 `best.pt` / `last.pt`，此处按本文件第 2 条规则改名
+- 来源：同事本地训练，2026-11-09 重新训练后提交（`eda11ba`，原始路径
+  `checkpoint/weights/best.pt`、`last.pt`，导出时间 2026-11-09 10:53 / 10:54），
+  按本文件第 2 条规则改名并放到 `checkpoint/`
+- 上一版是 2026-10-30 交付的同配置权重，已被本版替换并从仓库删除
 - 框架：Ultralytics YOLO，`yolov8n.pt` 预训练起步，3,141,162 参数
-- 训练：200 轮，`imgsz 1024`、`batch 8`、`Mosaic`、水平翻转；训练集 `D:\78\dataset`
-- 训练指标（第 200 轮）：Precision 0.936、Recall 0.772、mAP@0.5 0.858、mAP@0.5:0.95 0.446
+- 训练：200 轮，`imgsz 1024`、`batch 8`、AdamW；训练集 `D:\78\dataset`
+- 权重内嵌元数据为 `epoch=-1`、`best_fitness=None`（导出时已剥离）。上一版
+  记录的第 200 轮指标（Precision 0.936、Recall 0.772、mAP@0.5 0.858、
+  mAP@0.5:0.95 0.446）**不能套用到本版**，新版权重指标待同事补充
 - 直接输出中文元件类别，自动标注的 `component_name` 就是这些名字，不用再人工改名
 
 ### YoloV12-Medium-160-FineTuned（旧）

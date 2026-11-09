@@ -11,17 +11,49 @@
     .\start.ps1
     .\start.ps1 -Target backend
     .\start.ps1 -Target frontend
+    .\start.ps1 -Restart
+
+.PARAMETER Restart
+    先停掉占用 8765（后端）/ 5173（前端）的旧进程，再重新启动。
+    改了后端代码后重启以生效；只重启其中一个时配合 -Target 使用。
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('all', 'backend', 'frontend')]
-    [string]$Target = 'all'
+    [string]$Target = 'all',
+    [switch]$Restart
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $python = Join-Path $root '.venv\Scripts\python.exe'
 $frontend = Join-Path $root 'frontend'
+
+function Stop-PortProcess {
+    param([int]$Port, [string]$Name)
+
+    $listeners = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+    if (-not $listeners) {
+        Write-Host "$Name 端口 $Port 未被占用" -ForegroundColor DarkGray
+        return
+    }
+    $owners = $listeners | Select-Object -ExpandProperty OwningProcess -Unique
+    foreach ($owner in $owners) {
+        $process = Get-Process -Id $owner -ErrorAction SilentlyContinue
+        if ($null -eq $process) { continue }
+        Write-Host "停止$Name（PID $owner，$($process.ProcessName)）" -ForegroundColor Yellow
+        Stop-Process -Id $owner -Force -ErrorAction SilentlyContinue
+    }
+    # uvicorn / vite 退出后端口通常很快释放，最多等 10 秒。
+    $deadline = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $deadline) {
+        if (-not (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)) {
+            return
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "端口 $Port 仍被占用，请手动结束进程后重试。"
+}
 
 function Start-Backend {
     if (-not (Test-Path $python)) {
@@ -44,6 +76,15 @@ function Start-Frontend {
     Start-Process -FilePath 'npm.cmd' `
         -ArgumentList 'run', 'dev' `
         -WorkingDirectory $frontend
+}
+
+if ($Restart) {
+    if ($Target -eq 'all' -or $Target -eq 'backend') {
+        Stop-PortProcess -Port 8765 -Name '后端'
+    }
+    if ($Target -eq 'all' -or $Target -eq 'frontend') {
+        Stop-PortProcess -Port 5173 -Name '前端'
+    }
 }
 
 switch ($Target) {

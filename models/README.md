@@ -9,8 +9,7 @@ models/
 ├── README.md                          # 本文件
 └── checkpoint/
     ├── YoloV8n-1024-200-Best.pt       # 默认检测权重（14 类元件）
-    ├── YoloV8n-1024-200-Last.pt       # 同上模型的最后一轮快照（续训用）
-    └── YoloV12-Medium-160-FineTuned.pt # 旧的四类结构模型，保留备查
+    └── YoloV8n-1024-200-Last.pt       # 同上模型的最后一轮快照（续训用）
 ```
 
 五条规则：
@@ -54,7 +53,6 @@ git lfs pull
 |---|---|---|---|
 | `checkpoint/YoloV8n-1024-200-Best.pt` | 6,581,091 B | `9261346EC60A` | 默认检测权重（14 类元件，2026-11-09 重训版） |
 | `checkpoint/YoloV8n-1024-200-Last.pt` | 6,581,091 B | `2A6F3BBD7595` | 同一次训练的最后一轮快照，续训用，平时不加载 |
-| `checkpoint/YoloV12-Medium-160-FineTuned.pt` | 40,820,590 B | `ed31d287a142` | 旧的四类结构模型，保留备查 |
 
 ### YoloV8n-1024-200（当前默认）
 
@@ -69,13 +67,16 @@ git lfs pull
   mAP@0.5:0.95 0.446）**不能套用到本版**，新版权重指标待同事补充
 - 直接输出中文元件类别，自动标注的 `component_name` 就是这些名字，不用再人工改名
 
-### YoloV12-Medium-160-FineTuned（旧）
+### YoloV12-Medium-160-FineTuned（已移除）
 
 - 来源：上游 PCBInspect-AI 交付的 Git LFS 对象（2026-10-25 拉取）
 - 框架：Ultralytics YOLO（`.pt`）
 - 训练：两阶段微调共 160 轮（100 轮 640px + 60 轮 896px）
 - 上游报告指标：mAP@0.5 0.839、mAP@0.5:0.95 0.741、Precision 0.974、Recall 0.779
-- 只认 4 个结构类别，说不出元件是什么；保留用于对比与回退
+- 只认 4 个结构类别，说不出元件是什么
+- 2026-11-09 按北子指示从仓库删除，不再保留备查。需要对比或回退时从 Git
+  历史恢复：`git checkout <旧提交> -- models/checkpoint/YoloV12-Medium-160-FineTuned.pt`，
+  再 `git lfs pull` 拉取对象
 
 上游还交付过 RF-DETR Medium（368 MB，Precision 0.991 / Recall 0.700）。
 当前适配层只支持 YOLO 且优先 `.pt`，它从未被加载过，已从仓库移除。
@@ -83,7 +84,7 @@ git lfs pull
 
 ## 类别
 
-两个模型的类别定义完全不同，切换权重会整体改变标注语义。
+`model.names` 随权重变化，换权重会整体改变标注语义。当前仓库只有一个模型。
 
 ### YoloV8n-1024-200（默认）
 
@@ -99,7 +100,7 @@ git lfs pull
 | 5 | 开关 | 12 | 接口 |
 | 6 | 引脚 | 13 | 二极管 |
 
-### YoloV12-Medium-160-FineTuned（旧）
+### YoloV12-Medium-160-FineTuned（已移除）
 
 | id | 名称 |
 |---|---|
@@ -139,10 +140,10 @@ CPU 版把 `--index-url` 换成默认索引即可。验证：
 | `PCB_DETECTOR_CONF` | `0.15` | 置信度阈值（产候选框，漏检代价高于误检） |
 
 未设置 `PCB_DETECTOR_WEIGHTS` 时先查默认权重，再递归扫描 `models/`；扫描到的多个
-权重优先 `.pt`，并按路径排序保证结果稳定。要切回旧模型：
+权重优先 `.pt`，并按路径排序保证结果稳定。要临时换别的权重（例如续训快照）：
 
 ```powershell
-$env:PCB_DETECTOR_WEIGHTS = "models/checkpoint/YoloV12-Medium-160-FineTuned.pt"
+$env:PCB_DETECTOR_WEIGHTS = "models/checkpoint/YoloV8n-1024-200-Last.pt"
 ```
 
 ## 推理尺寸实测
@@ -160,7 +161,8 @@ GPU（RTX 4050 Laptop 6GB，torch 2.14.1+cu126）单次推理：
 
 `imgsz` 是当前漏检的主因：小元件在原图里只有几十像素，缩到 896 后基本消失。
 默认取 `1920` 是框数与显存/耗时之间的折中；2560 会把丝印文字也大量框成
-MountingHole（误检明显上升），暂不作为默认。
+MountingHole（误检明显上升），暂不作为默认。（上表与这句都是 2026-10-24 用
+四类旧模型实测的，14 类模型未按同样方法复测。）
 
 ## 已知限制
 

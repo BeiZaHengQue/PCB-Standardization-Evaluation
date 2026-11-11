@@ -13,7 +13,7 @@ const pageTitle = computed(() => route.meta.title || '概览')
         <p class="workspace__eyebrow">工作台</p>
         <h1 class="workspace__title">{{ pageTitle }}</h1>
       </div>
-      <span class="workspace__badge">框架预览</span>
+      <span class="workspace__badge">工作台</span>
     </header>
 
     <div class="workspace__content">

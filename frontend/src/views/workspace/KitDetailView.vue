@@ -52,7 +52,7 @@ const pipeline = ref({
   steps: [
     { key: 'processing', label: '板面矫正', status: 'pending', message: '' },
     { key: 'template', label: '冻结模板', status: 'pending', message: '' },
-    { key: 'annotation', label: '自动标注', status: 'pending', message: '' },
+    { key: 'annotation', label: '确认标注', status: 'pending', message: '' },
   ],
 })
 
@@ -63,21 +63,12 @@ const pipelineVisible = computed(
     pipeline.value.steps.some((step) => step.status !== 'pending'),
 )
 
-const publishIssues = computed(() => {
-  const issues = publishError.value?.details?.blocking_issues
+const publishIssues = computed(
+  () =>
+    publishError.value?.details?.blocking_issues
     || kit.value?.publish_check?.blocking_issues
-    || []
-  if (kit.value && !kit.value.standard_template) {
-    return [
-      ...issues,
-      {
-        code: 'standard_template_missing',
-        message: '请先点「开始处理」并冻结标准模板',
-      },
-    ]
-  }
-  return issues
-})
+    || [],
+)
 
 const annotationPreview = computed(() => {
   const items = annotations.value.filter((item) => item?.bbox_norm)
@@ -119,11 +110,7 @@ function continueKit() {
     })
     return
   }
-  if (!kit.value?.standard_template) {
-    runStandardSetup()
-    return
-  }
-  router.push({ name: 'workspace-annotate', query: { kit: kitId.value } })
+  router.push({ name: 'workspace-annotate' })
 }
 
 function setStep(key, status, message = '') {
@@ -152,21 +139,14 @@ function resetPipeline() {
     steps: [
       { key: 'processing', label: '板面矫正', status: 'pending', message: '' },
       { key: 'template', label: '冻结模板', status: 'pending', message: '' },
-      { key: 'annotation', label: '自动标注', status: 'pending', message: '' },
+      { key: 'annotation', label: '确认标注', status: 'pending', message: '' },
     ],
   }
 }
 
-async function runStandardSetup() {
-  if (!standardImage.value?.id || pipeline.value.active) return
-  if (
-    noTestImages.value &&
-    !window.confirm(
-      '当前套件还没有待测图。自动处理只生成标准模板；发布后可在检测页上传待测图。是否继续？',
-    )
-  ) {
-    return
-  }
+async function ensureFrozenTemplate() {
+  if (kit.value?.standard_template) return
+  if (!standardImage.value?.id) throw new Error('请先上传标准图')
   resetPipeline()
   pipeline.value.active = true
   try {
@@ -190,7 +170,7 @@ async function runStandardSetup() {
     const frozen = await kitDetailViewApi.freezeTemplate(kitId.value, preparationId)
     const version = frozen?.data?.template?.version
     setStep('template', 'success', version ? `v${version}` : '完成')
-    setStep('annotation', 'warning', '模板已生成，请到标注查看手动确认标注')
+    setStep('annotation', 'success', '使用当前已确认标注')
     await load()
   } catch (err) {
     pipeline.value.error = err.message || '处理失败'
@@ -199,20 +179,22 @@ async function runStandardSetup() {
       running.status = 'error'
       running.message = pipeline.value.error
     }
+    throw err
   } finally {
     pipeline.value.active = false
   }
 }
 
 async function publishKit() {
-  if (!kit.value?.standard_template) {
-    publishError.value = { message: '请先点「开始处理」并冻结标准模板' }
+  if (!annotationSummary.value.confirmed) {
+    publishError.value = { message: '至少需要一个已确认标注，确认后再发布。' }
     return
   }
-  if (!window.confirm('发布后套件会进入检测页，套件库只保留未上线套件，确定发布？')) return
+  if (!window.confirm('发布时会自动冻结标准模板，并进入检测页，确定发布？')) return
   publishing.value = true
   publishError.value = null
   try {
+    await ensureFrozenTemplate()
     const payload = await kitDetailViewApi.publish(kitId.value)
     kit.value = payload?.data || kit.value
     await load()
@@ -223,7 +205,6 @@ async function publishKit() {
     publishing.value = false
   }
 }
-
 async function unpublishKit() {
   if (!window.confirm('下线后套件恢复可编辑，确定下线？')) return
   publishing.value = true
@@ -391,20 +372,12 @@ onBeforeUnmount(() => {
 
     <AsyncState :loading="loading" :error="error" empty-text="套件不存在" @retry="load">
       <div v-if="kit" class="kit-detail__body">
-        <div v-if="!locked && noTestImages" class="kit-test-warning">
-          <div>
-            <p class="kit-test-warning__title">还没有待测图</p>
-            <p class="kit-test-warning__hint">
-              自动处理只生成标准模板；发布后到检测页上传待测图即可。
-            </p>
-          </div>
-        </div>
 
         <section v-if="pipelineVisible && !locked" class="kit-pipeline">
           <div class="kit-pipeline__head">
             <div>
-              <p class="kit-pipeline__title">标准图自动处理</p>
-              <p class="kit-pipeline__sub">板面矫正 → 冻结模板 → 自动标注，三步全自动。</p>
+              <p class="kit-pipeline__title">发布前自动处理</p>
+              <p class="kit-pipeline__sub">板面矫正 → 冻结模板；发布完成后进入检测。</p>
             </div>
             <span v-if="pipeline.error" class="kit-pipeline__error">{{ pipeline.error }}</span>
           </div>
@@ -437,15 +410,9 @@ onBeforeUnmount(() => {
             <div class="kit-standard__head">
               <p class="kit-standard__label">标准图</p>
               <div class="kit-standard__actions">
-                <button
-                  v-if="!kit.standard_template"
-                  type="button"
-                  class="kit-standard__process"
-                  :disabled="locked || pipeline.active"
-                  @click="runStandardSetup"
-                >
-                  {{ pipeline.active ? '处理中…' : '开始处理' }}
-                </button>
+                <span v-if="!kit.standard_template" class="kit-standard__template is-pending">
+                  发布时自动冻结模板
+                </span>
                 <span v-else class="kit-standard__template">
                   模板 v{{ kit.standard_template.version }}
                 </span>
@@ -1212,24 +1179,13 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 
-.kit-standard__process {
-  padding: 4px 12px;
-  border: 1px solid #16795f;
-  border-radius: 999px;
-  background: #16795f;
-  color: #fff;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.kit-standard__process:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
 .kit-standard__template {
   color: #16795f;
   font-size: 11px;
+}
+
+.kit-standard__template.is-pending {
+  color: #8a8f8c;
 }
 
 .kit-standard__replace {

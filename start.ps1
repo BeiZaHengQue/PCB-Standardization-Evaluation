@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     一键启动 PCB 标准件评估系统（后端 + Vue 前端开发服务器）。
 
@@ -12,6 +12,12 @@
     .\start.ps1 -Target backend
     .\start.ps1 -Target frontend
     .\start.ps1 -Restart
+    .\start.ps1 -Restart -MobilePageUrl "http://192.168.1.5:5173/#/c/{token}"
+
+.PARAMETER MobilePageUrl
+    可选：手机扫码页前端地址模板，必须含 {token}。
+    配置后后端 /c/{token} 会 302 到该地址；不配置则返回后端兜底页。
+    开发期通常填 http://<电脑局域网IP>:5173/#/c/{token}。
 
 .PARAMETER Restart
     先停掉占用 8765（后端）/ 5173（前端）的旧进程，再重新启动。
@@ -21,6 +27,7 @@
 param(
     [ValidateSet('all', 'backend', 'frontend')]
     [string]$Target = 'all',
+    [string]$MobilePageUrl = '',
     [switch]$Restart
 )
 
@@ -58,6 +65,13 @@ function Stop-PortProcess {
 function Start-Backend {
     if (-not (Test-Path $python)) {
         throw "找不到虚拟环境 Python：$python`n先按 README 创建 .venv 并安装依赖。"
+    }
+    if ($MobilePageUrl) {
+        if ($MobilePageUrl -notmatch '\{token\}') {
+            throw "MobilePageUrl 必须包含 {token} 占位符。"
+        }
+        $env:PCB_MOBILE_PAGE_URL = $MobilePageUrl
+        Write-Host "手机页跳转：$MobilePageUrl" -ForegroundColor DarkGray
     }
     Write-Host '启动后端：http://127.0.0.1:8765' -ForegroundColor Cyan
     Start-Process -FilePath $python `

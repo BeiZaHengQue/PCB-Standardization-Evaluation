@@ -1,5 +1,6 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import HomeView from '../views/HomeView.vue'
+import MobileCaptureView from '../views/MobileCaptureView.vue'
 import WorkspaceView from '../views/WorkspaceView.vue'
 import OverviewView from '../views/workspace/OverviewView.vue'
 import KitsView from '../views/workspace/KitsView.vue'
@@ -16,6 +17,12 @@ const routes = [
     name: 'home',
     component: HomeView,
     meta: { title: '目利工坊' },
+  },
+  {
+    path: '/c/:token',
+    name: 'mobile-capture',
+    component: MobileCaptureView,
+    meta: { title: '手机上传' },
   },
   {
     path: '/workspace',

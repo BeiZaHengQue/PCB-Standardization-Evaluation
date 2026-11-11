@@ -7,7 +7,7 @@ from uuid import UUID
 
 import qrcode
 from fastapi import APIRouter, File, Request, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 
 from backend.api.deps import ContainerDep, RequestIdDep
 from backend.api.v1.images import read_upload_limited
@@ -196,8 +196,16 @@ def revoke_capture_session(
 
 
 @public_router.get("/c/{token}", include_in_schema=False)
-def capture_page(token: str) -> FileResponse:
-    """手机扫码打开的拍照上传页；token 从 URL 读取，页面本身无需渲染。"""
+def capture_page(token: str, container: ContainerDep) -> Response:
+    """手机扫码打开的上传页；配置了前端地址就 302，否则返回兜底页。"""
+
+    mobile_page_url = container.settings.mobile_page_url
+    if mobile_page_url and "{token}" in mobile_page_url:
+        return RedirectResponse(
+            mobile_page_url.replace("{token}", token),
+            status_code=302,
+            headers={"Cache-Control": "no-store"},
+        )
 
     return FileResponse(
         CAPTURE_PAGE,

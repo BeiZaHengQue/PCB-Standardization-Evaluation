@@ -118,6 +118,8 @@ class Settings:
     # 可选静态前端目录；显式设置时挂到根路径，和 API 同源。正式前端由
     # 前端同事的 Vue 工程负责，需要托管其构建产物时用 PCB_FRONTEND_DIR 指定。
     frontend_dir: Path | None = None
+    # 手机扫码页前端地址模板；配置后 /c/{token} 302 过去，未配置则返回兜底页。
+    mobile_page_url: str | None = None
 
     @property
     def kits_dir(self) -> Path:
@@ -205,6 +207,8 @@ def load_settings(
     - PCB_REGION_OUTSIDE_DARK_RATIO：参考框近黑像素占比达到该值判板外（默认 0.3）
     - PCB_FRONTEND_DIR：可选的静态前端目录（如前端构建产物 ``frontend/dist``）；
       未设置或目录不存在时不挂载
+    - PCB_MOBILE_PAGE_URL：手机扫码页前端地址模板，必须含 ``{token}``；
+      配置后 ``/c/{token}`` 302 到该地址，未配置则返回后端兜底页
     """
 
     resolved_data_dir = data_dir or Path(
@@ -253,6 +257,7 @@ def load_settings(
             "PCB_REGION_OUTSIDE_DARK_RATIO", 0.3
         ),
         frontend_dir=_env_optional_path("PCB_FRONTEND_DIR"),
+        mobile_page_url=_env_optional_str("PCB_MOBILE_PAGE_URL"),
     )
 
 
@@ -261,6 +266,11 @@ def _env_optional_path(name: str) -> Path | None:
     if not value:
         return None
     return Path(value).expanduser().resolve()
+
+
+def _env_optional_str(name: str) -> str | None:
+    value = os.environ.get(name, "").strip()
+    return value or None
 
 
 def _env_codes(name: str) -> frozenset[str]:

@@ -57,6 +57,9 @@ const editor = reactive({
 
 const draftBox = computed(() => (creating.value ? editor.bbox : draft.value))
 const annotationLocked = computed(() => kit.value?.status === 'ready')
+const bboxLocked = computed(
+  () => annotationLocked.value || selectedAnnotation.value?.status === 'confirmed',
+)
 
 const drawingHint = computed(() => {
   if (drawing.value) return '松开鼠标完成画框'
@@ -183,6 +186,10 @@ function cancelDraft() {
 }
 
 function beginMove(annotation, event) {
+  if (annotation.status === 'confirmed') {
+    actionError.value = '已确认标注的位置已冻结，请先改为候选并保存后再移动。'
+    return
+  }
   if (annotationLocked.value || drawMode.value || event.button !== 0) return
   event.preventDefault()
   event.stopPropagation()
@@ -271,19 +278,21 @@ async function saveNew() {
 
 async function saveEdit() {
   if (annotationLocked.value || !selectedAnnotation.value) return
-  const bbox = normalizedBbox(editor.bbox)
-  if (!bbox) {
+  const isConfirmed = selectedAnnotation.value.status === 'confirmed'
+  const bbox = isConfirmed ? null : normalizedBbox(editor.bbox)
+  if (!isConfirmed && !bbox) {
     actionError.value = '框太小或无效，请检查数值'
     return
   }
-  await updateAnnotation(selectedAnnotation.value.id, {
+  const payload = {
     component_name: editor.component_name.trim() || '未命名',
     reference_designator: editor.reference_designator.trim() || null,
     value: editor.value.trim() || null,
     package: editor.package.trim() || null,
-    bbox_norm: bbox,
     status: editor.status,
-  })
+  }
+  if (bbox) payload.bbox_norm = bbox
+  await updateAnnotation(selectedAnnotation.value.id, payload)
 }
 
 function removeSelected() {
@@ -500,11 +509,25 @@ onBeforeUnmount(cancelInteraction)
             <div class="annotation-editor__bbox">
               <label class="annotation-editor__field">
                 <span>X</span>
-                <input v-model.number="editor.bbox.x" type="number" step="0.001" min="0" max="1" />
+                <input
+                  v-model.number="editor.bbox.x"
+                  type="number"
+                  step="0.001"
+                  min="0"
+                  max="1"
+                  :disabled="bboxLocked"
+                />
               </label>
               <label class="annotation-editor__field">
                 <span>Y</span>
-                <input v-model.number="editor.bbox.y" type="number" step="0.001" min="0" max="1" />
+                <input
+                  v-model.number="editor.bbox.y"
+                  type="number"
+                  step="0.001"
+                  min="0"
+                  max="1"
+                  :disabled="bboxLocked"
+                />
               </label>
               <label class="annotation-editor__field">
                 <span>宽</span>
@@ -514,6 +537,7 @@ onBeforeUnmount(cancelInteraction)
                   step="0.001"
                   min="0.001"
                   max="1"
+                  :disabled="bboxLocked"
                 />
               </label>
               <label class="annotation-editor__field">
@@ -524,9 +548,13 @@ onBeforeUnmount(cancelInteraction)
                   step="0.001"
                   min="0.001"
                   max="1"
+                  :disabled="bboxLocked"
                 />
               </label>
             </div>
+            <p v-if="selectedAnnotation?.status === 'confirmed'" class="annotation-editor__hint">
+              已确认框位置已冻结，先改为候选并保存后再移动。
+            </p>
 
             <div class="annotation-editor__actions">
               <template v-if="creating">
@@ -1057,6 +1085,13 @@ onBeforeUnmount(cancelInteraction)
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
+}
+
+.annotation-editor__hint {
+  color: #8a5a17;
+  font-size: 10px;
+  font-weight: 300;
+  line-height: 1.6;
 }
 
 .annotation-editor__actions {

@@ -181,17 +181,25 @@ export function useAnnotate() {
   }
 
   async function reviewAnnotations(annotationIds, action) {
-    if (!kitId.value || !annotationIds.length) return false
+    if (!kitId.value || !annotationIds.length) {
+      return { updated: 0, failed: [] }
+    }
     actionLoading.value = true
     clearAction()
     try {
-      await annotateViewApi.bulkReview(kitId.value, annotationIds, action)
+      const payload = await annotateViewApi.bulkReview(kitId.value, annotationIds, action)
       await loadAnnotations()
-      actionMessage.value = '标注状态已更新'
-      return true
+      const result = payload?.data || { updated: 0, failed: [] }
+      if (result.updated) actionMessage.value = `已更新 ${result.updated} 个标注`
+      if (result.failed?.length) {
+        actionError.value = result.failed
+          .map((item) => item.message || '标注未更新')
+          .join('；')
+      }
+      return result
     } catch (err) {
       actionError.value = err
-      return false
+      return { updated: 0, failed: [] }
     } finally {
       actionLoading.value = false
     }
@@ -207,12 +215,15 @@ export function useAnnotate() {
       actionMessage.value = '当前图片没有待确认标注'
       return false
     }
-    const ok = await reviewAnnotations(
+    const result = await reviewAnnotations(
       pending.map((annotation) => annotation.id),
       'confirm',
     )
-    if (ok) actionMessage.value = `已确认当前图片 ${pending.length} 个标注`
-    return ok
+    const skipped = result.failed?.length || 0
+    actionMessage.value = skipped
+      ? `已确认 ${result.updated} 个，跳过 ${skipped} 个冲突标注`
+      : `已确认当前图片 ${result.updated} 个标注`
+    return result.updated > 0
   }
 
   async function autoAnnotate() {

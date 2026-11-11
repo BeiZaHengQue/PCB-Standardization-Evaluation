@@ -207,7 +207,8 @@ onBeforeUnmount(revokeFiles)
   min-height: 100svh;
   padding: calc(20px + env(safe-area-inset-top)) 16px
     calc(24px + env(safe-area-inset-bottom));
-  background: #f1f5f9;
+  /* 沿用 App.vue 的全局背景，不在这里覆盖成纯色。 */
+  background: transparent;
   color: #0f172a;
 }
 

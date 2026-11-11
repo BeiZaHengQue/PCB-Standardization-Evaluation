@@ -1,24 +1,15 @@
 <script setup>
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
 import CaptureDialog from '../../components/CaptureDialog.vue'
-import KitFlowSteps from '../../components/KitFlowSteps.vue'
 import { useKitSetup } from '../../composables/useKitSetup.js'
 
 const route = useRoute()
 const router = useRouter()
 const kitId = computed(() => route.params.kitId)
-
-const steps = [
-  { key: 'upload', label: '上传图片' },
-  { key: 'confirm', label: '展示并确认' },
-]
-
-const currentStep = computed(() =>
-  steps.some((step) => step.key === route.params.step) ? route.params.step : 'upload',
-)
+const uploaded = ref(false)
 
 const {
   kit,
@@ -29,27 +20,34 @@ const {
   uploadError,
   uploadNotice,
   standardImage,
-  canFinish,
   load,
   openCapture,
   onCaptureUploaded,
   uploadPc,
 } = useKitSetup(kitId)
 
-function goStep(step) {
-  if (step === 'confirm' && !canFinish.value) return
-  router.push({
-    name: 'workspace-kit-setup',
-    params: { kitId: kitId.value, step },
-  })
+function openDetail() {
+  router.push({ name: 'workspace-kit-detail', params: { kitId: kitId.value } })
+}
+
+async function handlePcUpload(event) {
+  await uploadPc(event)
+  if (!uploadError.value && standardImage.value) uploaded.value = true
+}
+
+async function handleCaptureUploaded(payload) {
+  await onCaptureUploaded(payload)
+  if (!uploadError.value && standardImage.value) {
+    uploaded.value = true
+    captureOpen.value = false
+  }
+}
+
+function confirmAndOpen() {
+  if (standardImage.value) openDetail()
 }
 
 function exitWizard() {
-  router.push({ name: 'workspace-kits' })
-}
-
-function finishWizard() {
-  if (!canFinish.value) return
   router.push({ name: 'workspace-kits' })
 }
 
@@ -58,7 +56,6 @@ function openImage(image) {
 }
 
 onMounted(load)
-watch(currentStep, load)
 </script>
 
 <template>
@@ -73,19 +70,19 @@ watch(currentStep, load)
       <p class="kit-setup__eyebrow">New Kit</p>
       <h2 class="kit-setup__title">{{ kit?.name || '创建套件' }}</h2>
       <p v-if="kit?.description" class="kit-setup__desc">{{ kit.description }}</p>
-      <p class="kit-setup__hint">套件库负责创建套件并上传标准图；待测图在发布后的检测页上传。</p>
+      <p class="kit-setup__hint">
+        上传标准图后点「确认并进入套件详情」；待测图在发布后的检测页上传。
+      </p>
     </header>
-
-    <KitFlowSteps :steps="steps" :current="currentStep" />
 
     <AsyncState :loading="loading" :error="error" empty-text="套件不存在" @retry="load">
       <div v-if="kit" class="kit-setup__body">
-        <section v-if="currentStep === 'upload'" class="setup-card">
+        <section class="setup-card">
           <div class="setup-step-head">
             <div>
-              <p class="setup-card__label">第一步 · 上传标准图</p>
+              <p class="setup-card__label">上传标准图</p>
               <p class="setup-card__hint">
-                套件创建只上传标准图；待测图等发布后到检测页上传。
+                套件创建只上传标准图；上传成功后自动进入套件详情。
               </p>
             </div>
 
@@ -95,7 +92,7 @@ watch(currentStep, load)
                   type="file"
                   accept="image/*,.heic,.heif"
                   :disabled="uploading"
-                  @change="uploadPc($event, 'standard')"
+                  @change="handlePcUpload"
                 />
                 <span>电脑传标准图</span>
               </label>
@@ -146,48 +143,9 @@ watch(currentStep, load)
             <p v-else class="setup-card__hint">还没有标准图，扫码或从右上角上传。</p>
           </div>
 
-          <div class="setup-actions setup-actions--right">
-            <button
-              type="button"
-              class="setup-btn is-primary"
-              :disabled="!canFinish"
-              @click="goStep('confirm')"
-            >
-              下一步：展示并确认
-            </button>
-          </div>
-        </section>
-
-        <section v-else class="setup-card">
-          <p class="setup-card__label">第二步 · 展示并确认</p>
-          <p class="setup-card__hint">
-            确认标准图无误后，点右下角「完成创建」；待测图稍后在检测页上传。
-          </p>
-
-          <div v-if="standardImage" class="setup-standard">
-            <p class="setup-standard__label">标准图</p>
-            <img
-              :src="fileUrl(standardImage.relative_url)"
-              :alt="standardImage.original_filename"
-              @click="openImage(standardImage)"
-            />
-            <p class="setup-standard__meta">
-              {{ standardImage.original_filename }} · {{ standardImage.width }}×{{
-                standardImage.height
-              }}
-            </p>
-          </div>
-          <p v-else class="setup-feedback is-error">还没有标准图，请返回上一步上传。</p>
-
-          <div class="setup-actions">
-            <button type="button" class="setup-btn" @click="goStep('upload')">上一步</button>
-            <button
-              type="button"
-              class="setup-btn is-primary"
-              :disabled="!canFinish"
-              @click="finishWizard"
-            >
-              完成创建
+          <div v-if="uploaded && standardImage" class="setup-actions setup-actions--right">
+            <button type="button" class="setup-btn is-primary" @click="confirmAndOpen">
+              确认并进入套件详情
             </button>
           </div>
         </section>
@@ -200,7 +158,7 @@ watch(currentStep, load)
       :kit-name="kit?.name || ''"
       role="standard"
       @close="captureOpen = false"
-      @uploaded="onCaptureUploaded"
+      @uploaded="handleCaptureUploaded"
     />
   </section>
 </template>

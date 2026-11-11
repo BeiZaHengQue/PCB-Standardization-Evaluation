@@ -139,6 +139,11 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
 - 已确认标注的位置冻结（2026-11-09）：`status=confirmed` 时 PATCH
   `bbox_norm` 返回 `409 annotation_locked`，要移动先改为 `candidate`
   （同一请求同时改状态和坐标也放行）；位号、名称、值、封装仍可改，删除不受限。
+- 确认框的位置重叠提示（2026-11-09）：新增 `confirmed`、PATCH 转 `confirmed`、
+  批量 `confirm` 时与**同图已确认**框比较，IoU ≥ 0.6（`OVERLAP_WARN_IOU`）在响应
+  `warnings` 里返回 `overlapping_annotation`，**只警告不拦截**，框仍保存为
+  `confirmed`。不同图片坐标不可比、未确认候选允许重叠，都不提示；警告不落库，
+  列表接口恒为空。发布检查不加重叠（模型自身重复框去重仍由模型侧负责）。
 
 ## 套件状态
 

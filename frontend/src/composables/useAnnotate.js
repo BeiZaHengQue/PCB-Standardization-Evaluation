@@ -51,8 +51,14 @@ export function useAnnotate() {
     try {
       const payload = await kitsViewApi.list({ limit: 100, offset: 0 })
       kits.value = payload?.data || []
-      if (kits.value.length && !kits.value.some((item) => item.id === kitId.value)) {
+      const requestedKitId = kitId.value
+      if (
+        kits.value.length
+        && (!requestedKitId || !kits.value.some((item) => item.id === requestedKitId))
+      ) {
         kitId.value = kits.value[0].id
+      } else if (requestedKitId) {
+        await loadKit()
       }
     } catch (err) {
       error.value = err

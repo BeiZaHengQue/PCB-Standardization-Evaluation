@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useAnnotate } from '../../composables/useAnnotate.js'
 import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
@@ -39,6 +40,7 @@ const {
 } = useAnnotate()
 
 const imageRef = ref(null)
+const router = useRouter()
 const drawMode = ref(false)
 const drawing = ref(false)
 const creating = ref(false)
@@ -313,6 +315,14 @@ function rejectSelected() {
 
 function runAuto() {
   if (!annotationLocked.value) autoAnnotate()
+}
+
+function backToDetail() {
+  if (!kitId.value) return
+  router.push({
+    name: 'workspace-kit-detail',
+    params: { kitId: kitId.value },
+  })
 }
 
 onBeforeUnmount(cancelInteraction)
@@ -639,6 +649,15 @@ onBeforeUnmount(cancelInteraction)
         </aside>
       </div>
     </AsyncState>
+
+    <button
+      v-if="kit"
+      type="button"
+      class="annotate-view__back"
+      @click="backToDetail"
+    >
+      完成标注，返回详情
+    </button>
   </section>
 </template>
 
@@ -1179,6 +1198,25 @@ onBeforeUnmount(cancelInteraction)
   color: #8a8f8c;
   font-size: 10px;
   font-weight: 300;
+}
+
+.annotate-view__back {
+  position: fixed;
+  right: 28px;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  z-index: 20;
+  padding: 12px 20px;
+  border: 0;
+  border-radius: 999px;
+  background: #16795f;
+  color: #fff;
+  font-size: 12px;
+  box-shadow: 0 10px 24px rgba(22, 121, 95, 0.22);
+  cursor: pointer;
+}
+
+.annotate-view__back:hover {
+  background: #12624d;
 }
 
 @media (max-width: 1100px) {

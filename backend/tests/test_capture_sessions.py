@@ -301,3 +301,17 @@ def test_mobile_page_redirects_when_frontend_url_configured(
         == "http://192.168.1.5:5173/#/c/example-token"
     )
     assert response.headers["cache-control"] == "no-store"
+
+
+def test_mobile_page_auto_redirects_for_lan_host(settings: Settings) -> None:
+    configured = replace(settings, mobile_page_url=None)
+    with TestClient(
+        create_app(configured), base_url="http://192.168.1.5:8765"
+    ) as test_client:
+        response = test_client.get("/c/example-token", follow_redirects=False)
+
+    assert response.status_code == 302
+    assert (
+        response.headers["location"]
+        == "http://192.168.1.5:5173/#/c/example-token"
+    )

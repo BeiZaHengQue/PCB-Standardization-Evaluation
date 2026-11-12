@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
@@ -195,14 +196,39 @@ def revoke_capture_session(
     )
 
 
+def _auto_mobile_page_url(request: Request, token: str) -> str | None:
+    """局域网访问且未配置时，默认把扫码页接到开发前端 5173。"""
+
+    host = request.url.hostname
+    if not host:
+        return None
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return None
+    if not (address.is_private or address.is_loopback):
+        return None
+    authority = f"[{host}]" if ":" in host else host
+    return f"http://{authority}:5173/#/c/{token}"
+
+
 @public_router.get("/c/{token}", include_in_schema=False)
-def capture_page(token: str, container: ContainerDep) -> Response:
+def capture_page(
+    token: str,
+    container: ContainerDep,
+    request: Request,
+) -> Response:
     """手机扫码打开的上传页；配置了前端地址就 302，否则返回兜底页。"""
 
     mobile_page_url = container.settings.mobile_page_url
     if mobile_page_url and "{token}" in mobile_page_url:
+        location = mobile_page_url.replace("{token}", token)
+    else:
+        location = _auto_mobile_page_url(request, token)
+
+    if location:
         return RedirectResponse(
-            mobile_page_url.replace("{token}", token),
+            location,
             status_code=302,
             headers={"Cache-Control": "no-store"},
         )

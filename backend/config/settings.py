@@ -140,7 +140,8 @@ class Settings:
     # 可选静态前端目录；显式设置时挂到根路径，和 API 同源。正式前端由
     # 前端同事的 Vue 工程负责，需要托管其构建产物时用 PCB_FRONTEND_DIR 指定。
     frontend_dir: Path | None = None
-    # 手机扫码页前端地址模板；配置后 /c/{token} 302 过去，未配置则返回兜底页。
+    # 手机扫码页前端地址模板；配置后 /c/{token} 302 过去，未配置则按请求
+    # Host 拼 http://<host>:5173/#/c/{token}（后端不再有兜底页）。
     mobile_page_url: str | None = None
 
     @property
@@ -236,7 +237,8 @@ def load_settings(
     - PCB_FRONTEND_DIR：可选的静态前端目录（如前端构建产物 ``frontend/dist``）；
       未设置或目录不存在时不挂载
     - PCB_MOBILE_PAGE_URL：手机扫码页前端地址模板，必须含 ``{token}``；
-      配置后 ``/c/{token}`` 302 到该地址，未配置则返回后端兜底页
+      配置后 ``/c/{token}`` 302 到该地址，未配置则按请求 Host 拼
+      ``http://<host>:5173/#/c/{token}``（后端不再有兜底页）
     """
 
     resolved_data_dir = data_dir or Path(

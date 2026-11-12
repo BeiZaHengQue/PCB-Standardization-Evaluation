@@ -149,9 +149,13 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
 
 - 创建：`draft`
 - 上传/更换标准图：仅 `draft` / `annotating`（`ready` 返回 409，需先下线）→ `annotating`，
-  并清空 `standard_template`
+  并清空 `standard_preparation` 与 `standard_template`
+- 处理标准图（板面矫正）：`draft` / `annotating` 时把结果写进 `standard_preparation`
+  （`draft` → `annotating`），**不冻结模板**；`ready` 套件被 `assert_editable` 拦下
 - 冻结标准模板：仅 `draft` / `annotating` → `annotating`；模板版本递增
-- **发布 = 冻结草稿**：标准图、模板、标注锁定；要改先下线。下线只改状态回
+- **发布 = 检查 + 冻结**（2026-11-12）：`publish` 先跑 `publish_check`（5 条阻断 +
+  1 条警告，见 `KitService.publish_check`），通过后用 `standard_preparation` 冻结
+  模板再置 `ready`；发布后标准图、模板、标注锁定，要改先下线。下线只改状态回
   `annotating`，标准图/模板/标注/待测图都保留
 - 发布/下线接口已实现（2026-10-27）：`publish` 先跑 `publish_check`，
   未通过返回 `409 kit_not_publishable`；`unpublish` 回到 `annotating`。
@@ -274,6 +278,11 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
 - 冻结模板：`TemplateService.freeze(kit_id, preparation_id)` 读取处理记录，
   写入 `kit.standard_template`（含 `id`、`version`、来源、矫正图、板面几何、选项），
   并把 `standard_image` 指向来源图。模板是检测的坐标基准。
+- **2026-11-12 起冻结只在发布时发生**：处理标准图只写 `standard_preparation`，
+  `KitService.publish` 检查通过后把该 preparation 冻结成模板（`preparation_id`
+  未变则跳过）；`POST /kits/{id}/standard-template` 只作为手动重冻结入口保留。
+  标注坐标系的判定顺序是 `standard_preparation` → `standard_template`
+  （`KitService._answer_rectified_image_id`），发布检查用它拦错位标注。
 - 检测创建前校验套件有模板或旧标准图，来源三选一：
   `preparation_id`（复用已准备板）、`image_id`（套件图片）、`capture_ids`（多帧先拼接）。
 - `ProcessingPipeline.run_detection` 只做顺序与阶段映射：
@@ -288,7 +297,11 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
   报告 JSON 写入同一任务的 `report/`；派生图/报告只登记文件表，不追加 `images.json`。
 - `ReportService` 输出模板版本、阶段质量、产物 URL 和 `evaluation`；
   `EvaluationService` 调 `RegionEvaluator` 对模板坐标系下的 `confirmed` 标注逐框比对，
-  只出 `pass` / `shifted` / `changed` / `unknown` 与分数，不出总分。
+  逐框出 `pass` / `shifted` / `changed` / `unknown` 与分数；2026-11-12 起再由
+  `backend/vision/scoring.py` 按四维公式出总分（`evaluation.scoring`，任一元件
+  `unknown` 时不出总分、`review_required=true`）。
+- 模板没有矫正图时（如未发布套件走 legacy 路径）`evaluation` 返回
+  `template_has_no_rectified_image`，不出元件结论；正常流程只在 `ready` 套件上检测。
 - 证据图由 `evaluation_draw` 绘制、任务层保存：总览图一张，
   逐项对比图只对非 `pass` 项生成；绘制/保存失败只丢图，不改变结论。
 - 模板逐框比对是 MVP 备用引擎（`engine=template_compare`），不做元件识别，

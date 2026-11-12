@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
@@ -9,7 +9,6 @@ import { useKitSetup } from '../../composables/useKitSetup.js'
 const route = useRoute()
 const router = useRouter()
 const kitId = computed(() => route.params.kitId)
-const uploaded = ref(false)
 
 const {
   kit,
@@ -35,13 +34,11 @@ function openDetail() {
 
 async function handlePcUpload(event) {
   await uploadPc(event)
-  if (!uploadError.value && standardImage.value) uploaded.value = true
 }
 
 async function handleCaptureUploaded(payload) {
   await onCaptureUploaded(payload)
   if (!uploadError.value && standardImage.value) {
-    uploaded.value = true
     captureOpen.value = false
   }
 }
@@ -151,7 +148,7 @@ onMounted(load)
             <p v-else class="setup-card__hint">还没有标准图，扫码或从右上角上传。</p>
           </div>
 
-          <div v-if="uploaded && standardImage" class="setup-actions setup-actions--right">
+          <div v-if="standardImage" class="setup-actions setup-actions--right">
             <button
               type="button"
               class="setup-btn is-primary"

@@ -63,13 +63,6 @@ const pipelineVisible = computed(
     pipeline.value.steps.some((step) => step.status !== 'pending'),
 )
 
-const publishIssues = computed(
-  () =>
-    publishError.value?.details?.blocking_issues
-    || kit.value?.publish_check?.blocking_issues
-    || [],
-)
-
 const annotationPreview = computed(() => {
   const items = annotations.value.filter((item) => item?.bbox_norm)
   if (!items.length) return null
@@ -186,10 +179,6 @@ async function ensureFrozenTemplate() {
 }
 
 async function publishKit() {
-  if (!annotationSummary.value.confirmed) {
-    publishError.value = { message: '至少需要一个已确认标注，确认后再发布。' }
-    return
-  }
   if (!window.confirm('发布时会自动冻结标准模板，并进入检测页，确定发布？')) return
   publishing.value = true
   publishError.value = null
@@ -347,12 +336,6 @@ onBeforeUnmount(() => {
 
     <div v-if="locked" class="kit-readonly-banner">
       已发布：标准图/标注只读；待测图仍可移入图片回收站。
-    </div>
-    <div v-else-if="publishIssues.length" class="kit-publish-check">
-      <p class="kit-publish-check__title">发布检查未通过：</p>
-      <ul>
-        <li v-for="issue in publishIssues" :key="issue.code">{{ issue.message }}</li>
-      </ul>
     </div>
     <p v-if="publishError" class="kit-publish-error">
       {{ publishError.message || publishError }}
@@ -716,26 +699,6 @@ onBeforeUnmount(() => {
   color: #8a5a12;
   font-size: 12px;
   font-weight: 300;
-}
-
-.kit-publish-check {
-  padding: 12px 14px;
-  border: 1px solid rgba(180, 35, 24, 0.16);
-  border-radius: 10px;
-  background: rgba(180, 35, 24, 0.04);
-  color: #8f2d24;
-  font-size: 12px;
-  font-weight: 300;
-  line-height: 1.7;
-}
-
-.kit-publish-check__title {
-  margin-bottom: 4px;
-  font-weight: 400;
-}
-
-.kit-publish-check ul {
-  padding-left: 18px;
 }
 
 .kit-publish-error {

@@ -6,6 +6,9 @@ export default defineConfig({
   plugins: [vue()],
   server: {
     host: '0.0.0.0',
+    port: 5173,
+    // 后端手机扫码页固定 302 到 5173；端口被占用时必须失败，不能自动漂移。
+    strictPort: true,
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:8765',

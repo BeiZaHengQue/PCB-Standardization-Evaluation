@@ -197,9 +197,14 @@ def bulk_review_annotations(
 
 
 def _image_belongs_to_kit(container: ContainerDep, kit: dict, image_id: str) -> bool:
-    """图片可以来自套件图片列表，也可以是冻结模板的矫正图。"""
+    """图片可以来自套件图片列表，也可以是标准板的矫正图（处理结果或冻结模板）。"""
 
     if container.image_service.get_image_asset(kit["id"], image_id) is not None:
         return True
-    template = kit.get("standard_template") or {}
-    return template.get("rectified_image_id") == image_id
+    for record in (
+        kit.get("standard_preparation") or {},
+        kit.get("standard_template") or {},
+    ):
+        if record.get("rectified_image_id") == image_id:
+            return True
+    return False

@@ -459,10 +459,14 @@ class AnnotationService:
         if image_id:
             self._require_kit_image(kit["id"], image_id)
             return image_id
-        template = kit.get("standard_template") or {}
-        rectified_id = template.get("rectified_image_id")
-        if isinstance(rectified_id, str) and rectified_id:
-            return rectified_id
+        # 标注落在标准图最近一次矫正的结果上；冻结模板（发布后）同样有效。
+        for record in (
+            kit.get("standard_preparation") or {},
+            kit.get("standard_template") or {},
+        ):
+            rectified_id = record.get("rectified_image_id")
+            if isinstance(rectified_id, str) and rectified_id:
+                return rectified_id
         standard = kit.get("standard_image") or {}
         standard_id = standard.get("id")
         if isinstance(standard_id, str) and standard_id:
@@ -473,11 +477,15 @@ class AnnotationService:
         asset = self.image_service.get_image_asset(kit_id, image_id)
         if asset is not None:
             return
-        # 冻结模板的矫正图不在 images.json 中，但仍是本套件的登记产物。
+        # 矫正图不在 images.json 中，但仍是本套件的登记产物：处理结果（标注用）
+        # 与冻结模板的矫正图都认。
         kit = self.kit_service.get(kit_id)
-        template = kit.get("standard_template") or {}
-        if template.get("rectified_image_id") == image_id:
-            return
+        for record in (
+            kit.get("standard_preparation") or {},
+            kit.get("standard_template") or {},
+        ):
+            if record.get("rectified_image_id") == image_id:
+                return
         raise AppError(404, FILE_NOT_FOUND, "图片不属于该套件")
 
     def _assert_designator_unique(

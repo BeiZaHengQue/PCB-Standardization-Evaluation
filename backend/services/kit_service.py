@@ -2,10 +2,16 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
 
-from backend.core.errors import KIT_NOT_PUBLISHABLE, KIT_PUBLISHED_LOCKED, AppError
+from backend.core.errors import (
+    INTERNAL_ERROR,
+    KIT_NOT_PUBLISHABLE,
+    KIT_PUBLISHED_LOCKED,
+    AppError,
+)
 from backend.schemas.common import Issue
 from backend.schemas.kit import KitCreate, KitPatch
 from backend.services.annotation_checks import duplicate_issues
@@ -22,6 +28,8 @@ class KitService:
     def __init__(self, store: KitStore, registry: FileRegistry) -> None:
         self.store = store
         self.registry = registry
+        # 发布时冻结模板：由容器接线到 TemplateService.freeze，避免循环依赖。
+        self.freeze_preparation: Callable[[str, str], dict[str, Any]] | None = None
 
     def create(self, payload: KitCreate) -> dict[str, Any]:
         timestamp = now_iso()
@@ -31,6 +39,8 @@ class KitService:
             "description": payload.description,
             "status": "draft",
             "standard_image": None,
+            # 标准图最近一次板面处理结果（矫正图坐标系），标注用它；冻结模板留给发布。
+            "standard_preparation": None,
             "standard_template": None,
             "bom": None,
             "enabled_checks": {
@@ -100,7 +110,11 @@ class KitService:
             )
 
     def publish(self, kit_id: str) -> dict[str, Any]:
-        """把通过发布检查的套件置为 ready；重复发布幂等。"""
+        """把通过发布检查的套件置为 ready；重复发布幂等。
+
+        发布就是冻结：检查通过后，用标准图最近一次处理结果冻结标准模板
+        （处理阶段只出矫正图，不产生模板），再转发布态。
+        """
 
         kit = self.store.require(kit_id)
         if kit.get("status") == "ready":
@@ -119,11 +133,32 @@ class KitService:
                 },
             )
 
+        self._freeze_answer_for_publish(kit)
+        # 冻结会补写模板与标准图，重新读盘再置发布态，避免用旧快照覆盖。
+        kit = self.store.require(kit_id)
         kit["status"] = "ready"
         kit["updated_at"] = now_iso()
         self.store.save(kit)
         logger.info("发布套件 kit_id=%s", kit["id"])
         return kit
+
+    def _freeze_answer_for_publish(self, kit: dict[str, Any]) -> None:
+        """发布前把处理结果冻结成模板；没有新的处理结果就沿用已有模板。"""
+
+        preparation = kit.get("standard_preparation") or {}
+        preparation_id = str(preparation.get("preparation_id") or "")
+        if not preparation_id:
+            return
+        template = kit.get("standard_template") or {}
+        if str(template.get("preparation_id") or "") == preparation_id:
+            return
+        if self.freeze_preparation is None:
+            raise AppError(
+                500,
+                INTERNAL_ERROR,
+                "标准模板冻结未接线，无法完成发布",
+            )
+        self.freeze_preparation(kit["id"], preparation_id)
 
     def unpublish(self, kit_id: str) -> dict[str, Any]:
         """下线回 annotating，保留标准图、模板和标注；重复下线幂等。"""
@@ -156,8 +191,20 @@ class KitService:
         if not preserve_template:
             # 标准图一变，旧模板和基于旧模板的标注都不再可信。
             kit["standard_template"] = None
+            kit["standard_preparation"] = None
         if kit.get("status") in ("draft", "ready"):
             # ready 套件更换模板图后必须重新发布，不能继续冒充已验证模板。
+            kit["status"] = "annotating"
+        kit["updated_at"] = now_iso()
+        self.store.save(kit)
+
+    def set_standard_preparation(
+        self, kit: dict[str, Any], preparation: dict[str, Any]
+    ) -> None:
+        """记录标准图最新的板面处理结果，标注与发布检查都以它为坐标系。"""
+
+        kit["standard_preparation"] = preparation
+        if kit.get("status") == "draft":
             kit["status"] = "annotating"
         kit["updated_at"] = now_iso()
         self.store.save(kit)
@@ -195,6 +242,7 @@ class KitService:
             "description": kit.get("description", ""),
             "status": kit["status"],
             "standard_image": kit.get("standard_image"),
+            "standard_preparation": kit.get("standard_preparation"),
             "standard_template": kit.get("standard_template"),
             "bom": kit.get("bom"),
             "annotation_summary": self.annotation_summary(kit["id"]),
@@ -240,11 +288,9 @@ class KitService:
         # 位号关联时全是 None，不能让它们互相判重。规则与标注确认共用。
         blocking.extend(duplicate_issues(confirmed))
 
-        # 答案必须落在判卷基准上：标准板固化后，标注的坐标系就是矫正图。
+        # 答案必须落在判卷基准上：标注的坐标系就是标准图最近一次矫正的结果。
         # 在原图上标的框评测阶段会被整批跳过，必须在发布时拦下来。
-        rectified_image_id = str(
-            (kit.get("standard_template") or {}).get("rectified_image_id") or ""
-        )
+        rectified_image_id = _answer_rectified_image_id(kit)
         if rectified_image_id:
             misplaced = [
                 annotation
@@ -284,6 +330,17 @@ class KitService:
             "blocking_issues": [issue.model_dump() for issue in blocking],
             "warnings": [issue.model_dump() for issue in warnings],
         }
+
+
+def _answer_rectified_image_id(kit: dict[str, Any]) -> str:
+    """标注/判卷的坐标系：优先标准图最新的处理结果，其次已冻结模板。"""
+
+    preparation = kit.get("standard_preparation") or {}
+    rectified = str(preparation.get("rectified_image_id") or "")
+    if rectified:
+        return rectified
+    template = kit.get("standard_template") or {}
+    return str(template.get("rectified_image_id") or "")
 
 
 def _is_valid_bbox(bbox: Any) -> bool:

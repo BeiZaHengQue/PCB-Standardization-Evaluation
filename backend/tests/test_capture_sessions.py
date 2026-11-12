@@ -279,10 +279,11 @@ def test_qr_png_and_mobile_page(client: TestClient) -> None:
     assert qr.headers["content-type"] == "image/png"
     assert qr.content.startswith(b"\x89PNG\r\n\x1a\n")
 
-    page = client.get(f"/c/{session['token']}")
-    assert page.status_code == 200
-    assert page.headers["content-type"].startswith("text/html")
-    assert "PCB 拍照上传" in page.text
+    page = client.get(f"/c/{session['token']}", follow_redirects=False)
+    assert page.status_code == 302
+    assert page.headers["location"].endswith(
+        f"/#/c/{session['token']}"
+    )
 
 
 def test_mobile_page_redirects_when_frontend_url_configured(
@@ -314,4 +315,20 @@ def test_mobile_page_auto_redirects_for_lan_host(settings: Settings) -> None:
     assert (
         response.headers["location"]
         == "http://192.168.1.5:5173/#/c/example-token"
+    )
+
+
+def test_mobile_page_redirects_for_non_ip_host(settings: Settings) -> None:
+    """主机名访问同样 302 到前端，不再返回后端兜底页。"""
+
+    configured = replace(settings, mobile_page_url=None)
+    with TestClient(
+        create_app(configured), base_url="http://testserver"
+    ) as test_client:
+        response = test_client.get("/c/example-token", follow_redirects=False)
+
+    assert response.status_code == 302
+    assert (
+        response.headers["location"]
+        == "http://testserver:5173/#/c/example-token"
     )

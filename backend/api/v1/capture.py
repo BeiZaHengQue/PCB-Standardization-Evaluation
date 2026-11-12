@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import io
-from ipaddress import ip_address
-from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
 import qrcode
 from fastapi import APIRouter, File, Request, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.responses import RedirectResponse, Response
 
 from backend.api.deps import ContainerDep, RequestIdDep
 from backend.api.v1.images import read_upload_limited
@@ -24,7 +22,7 @@ from backend.utils.network import lan_addresses, wifi_ssid
 # 扫码直传的两类入口：
 # - ``/api/v1/kits/{kit_id}/capture-sessions`` 电脑端创建码
 # - ``/api/v1/capture/{token}`` 手机端查询、上传
-# - ``/c/{token}`` 后端托管的零依赖手机页
+# - ``/c/{token}`` 302 到前端手机页（``/#/c/{token}``），不再有后端兜底页
 router = APIRouter(prefix="/capture", tags=["capture"])
 kit_router = APIRouter(prefix="/kits", tags=["capture"])
 session_router = APIRouter(prefix="/capture-sessions", tags=["capture"])
@@ -39,10 +37,6 @@ CAPTURE_ERROR_RESPONSES = {
     422: {"model": ErrorResponse},
     500: {"model": ErrorResponse},
 }
-
-# 手机页是后端托管的静态 HTML，不放前端构建产物里，部署时随后端一起走。
-CAPTURE_PAGE = Path(__file__).resolve().parents[1] / "pages" / "capture.html"
-
 
 def _base_url(request: Request, port: int) -> str:
     """拼手机可访问的基址。
@@ -196,18 +190,10 @@ def revoke_capture_session(
     )
 
 
-def _auto_mobile_page_url(request: Request, token: str) -> str | None:
-    """局域网访问且未配置时，默认把扫码页接到开发前端 5173。"""
+def _auto_mobile_page_url(request: Request, token: str) -> str:
+    """未配置固定地址时，按请求 Host 指向开发前端 5173 手机页。"""
 
-    host = request.url.hostname
-    if not host:
-        return None
-    try:
-        address = ip_address(host)
-    except ValueError:
-        return None
-    if not (address.is_private or address.is_loopback):
-        return None
+    host = request.url.hostname or "127.0.0.1"
     authority = f"[{host}]" if ":" in host else host
     return f"http://{authority}:5173/#/c/{token}"
 
@@ -218,7 +204,7 @@ def capture_page(
     container: ContainerDep,
     request: Request,
 ) -> Response:
-    """手机扫码打开的上传页；配置了前端地址就 302，否则返回兜底页。"""
+    """手机扫码打开的前端上传页；一律 302，不再返回后端兜底页。"""
 
     mobile_page_url = container.settings.mobile_page_url
     if mobile_page_url and "{token}" in mobile_page_url:
@@ -226,15 +212,8 @@ def capture_page(
     else:
         location = _auto_mobile_page_url(request, token)
 
-    if location:
-        return RedirectResponse(
-            location,
-            status_code=302,
-            headers={"Cache-Control": "no-store"},
-        )
-
-    return FileResponse(
-        CAPTURE_PAGE,
-        media_type="text/html; charset=utf-8",
+    return RedirectResponse(
+        location,
+        status_code=302,
         headers={"Cache-Control": "no-store"},
     )

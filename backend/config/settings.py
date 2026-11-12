@@ -88,8 +88,9 @@ class Settings:
     # 新增框目视多数落在真实元件上；再降到 0.10 开始出现重复框和偏移。
     detector_imgsz: int = 1920
     detector_conf: float = 0.15
-    # 元件评估（模板逐框比对）MVP：只输出状态与分数，不出总分。
-    # 分数是归一化互相关（TM_CCOEFF_NORMED 最高分），对亮度/对比度差异不敏感。
+    # 元件评估（模板逐框比对）：逐框状态与分数，再按 backend/vision/scoring.py
+    # 折算四维分数与总分。分数是归一化互相关（TM_CCOEFF_NORMED 最高分），
+    # 对亮度/对比度差异不敏感。
     # 阈值 0.63 来自 2026-10-30 的阈值分布实测（1946 个样本、7 个套件）：
     # 同板真实框 p05=0.870、最低 0.791，同板错件位置 p95=0.395、最高 0.533，
     # 取 0.63 时同板真实误判 0/80、错件漏检 0/230（0.45 时漏检 3/230）。
@@ -115,6 +116,27 @@ class Settings:
     # 参考框内近黑像素占比达到该比例即判为板外黑边，不参与结论。
     # 实测板内框 0~0.03，板边/四角框 0.49~0.77，取 0.3 留出余量。
     region_outside_dark_ratio: float = 0.3
+    # 装配质量评分（口径见 docs/plans/评分规则评审_20261111.md 第 7 节）：
+    # 四维等权、合格线 60、保留两位小数。
+    scoring_pass_threshold: float = 60.0
+    # 180° 匹配分比 0° 高出该值才判装反，避免对称元件抖动误报。
+    scoring_flip_margin: float = 0.05
+    # 待测与标准的细节强度比低于该值判漏装；尚无真实漏装样本标定，先用 0.35。
+    scoring_missing_detail_ratio: float = 0.35
+    # 有方向元件类别表，按 14 类模型的 component_name 配置；不在表内按无方向处理，
+    # 比对时 0°/180° 取高分。默认表与 backend/vision/scoring.py 保持一致。
+    scoring_direction_categories: tuple[str, ...] = (
+        "LED灯",
+        "发光二极管",
+        "二极管",
+        "电容",
+        "芯片",
+        "三极管",
+        "蜂鸣器",
+        "数码屏幕",
+        "接口",
+        "电源接口",
+    )
     # 可选静态前端目录；显式设置时挂到根路径，和 API 同源。正式前端由
     # 前端同事的 Vue 工程负责，需要托管其构建产物时用 PCB_FRONTEND_DIR 指定。
     frontend_dir: Path | None = None
@@ -205,6 +227,12 @@ def load_settings(
     - PCB_REGION_SHIFT_PX：允许位移像素（默认 15；跨板形变实测 0~14.32px）
     - PCB_REGION_MIN_SIZE_PX：可评估框的最小边长（默认 8）
     - PCB_REGION_OUTSIDE_DARK_RATIO：参考框近黑像素占比达到该值判板外（默认 0.3）
+    - PCB_SCORING_PASS_THRESHOLD：装配质量评分合格线（默认 60）
+    - PCB_SCORING_FLIP_MARGIN：180° 分数高出多少判装反（默认 0.05）
+    - PCB_SCORING_MISSING_DETAIL_RATIO：细节强度比低于该值判漏装（默认 0.35，
+      尚未用真实漏装样本标定）
+    - PCB_SCORING_DIRECTION_CATEGORIES：有方向元件类别，逗号分隔；设为空字符串
+      表示全部按无方向处理
     - PCB_FRONTEND_DIR：可选的静态前端目录（如前端构建产物 ``frontend/dist``）；
       未设置或目录不存在时不挂载
     - PCB_MOBILE_PAGE_URL：手机扫码页前端地址模板，必须含 ``{token}``；
@@ -255,6 +283,28 @@ def load_settings(
         region_min_size_px=_env_int("PCB_REGION_MIN_SIZE_PX", 8),
         region_outside_dark_ratio=_env_float(
             "PCB_REGION_OUTSIDE_DARK_RATIO", 0.3
+        ),
+        scoring_pass_threshold=_env_float(
+            "PCB_SCORING_PASS_THRESHOLD", 60.0
+        ),
+        scoring_flip_margin=_env_float("PCB_SCORING_FLIP_MARGIN", 0.05),
+        scoring_missing_detail_ratio=_env_float(
+            "PCB_SCORING_MISSING_DETAIL_RATIO", 0.35
+        ),
+        scoring_direction_categories=_env_categories(
+            "PCB_SCORING_DIRECTION_CATEGORIES",
+            (
+                "LED灯",
+                "发光二极管",
+                "二极管",
+                "电容",
+                "芯片",
+                "三极管",
+                "蜂鸣器",
+                "数码屏幕",
+                "接口",
+                "电源接口",
+            ),
         ),
         frontend_dir=_env_optional_path("PCB_FRONTEND_DIR"),
         mobile_page_url=_env_optional_str("PCB_MOBILE_PAGE_URL"),
@@ -310,6 +360,17 @@ def _env_category_scores(
         if category and 0.0 < score <= 1.0:
             scores.append((category, score))
     return tuple(scores)
+
+
+def _env_categories(
+    name: str, default: tuple[str, ...]
+) -> tuple[str, ...]:
+    """解析逗号分隔的类别名；未设置用默认，设为空字符串则清空。"""
+
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return tuple(part.strip() for part in value.split(",") if part.strip())
 
 
 def _env_bool(name: str, default: bool) -> bool:

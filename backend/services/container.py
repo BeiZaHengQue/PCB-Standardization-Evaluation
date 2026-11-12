@@ -32,6 +32,7 @@ from backend.vision.alignment import AlignOptions
 from backend.vision.camera import CameraBackend
 from backend.vision.detector import YoloDetector, first_detector_weights
 from backend.vision.region_evaluator import RegionEvalOptions
+from backend.vision.scoring import ScoringOptions
 
 
 @dataclass(slots=True)
@@ -149,6 +150,16 @@ class Container:
                 shift_px=settings.region_shift_px,
                 min_region_px=settings.region_min_size_px,
                 outside_dark_ratio=settings.region_outside_dark_ratio,
+            ),
+            scoring_options=ScoringOptions(
+                pass_threshold=settings.scoring_pass_threshold,
+                pass_score=settings.region_pass_score,
+                shift_px=settings.region_shift_px,
+                direction_categories=frozenset(
+                    settings.scoring_direction_categories
+                ),
+                flip_margin=settings.scoring_flip_margin,
+                missing_detail_ratio=settings.scoring_missing_detail_ratio,
             ),
         )
         processing_pipeline = ProcessingPipeline(

@@ -1,8 +1,8 @@
 """元件评估编排：把已确认标注映射到模板坐标系并逐框比对。
 
 MVP 只评估“标注坐标系就是模板矫正图”的 ``confirmed`` 标注；坐标不在模板
-矫正图坐标系里的会跳过，并在 ``skipped`` 里计数。报告只出逐项状态与分数，
-不出总分。
+矫正图坐标系里的会跳过，并在 ``skipped`` 里计数。逐框结果之外，按
+``backend.vision.scoring`` 的口径输出四维分数、缺陷列表与总分。
 
 ``evaluate`` 同时产出证据图（总览 + 非 pass 项的参考/待测对比），由任务层
 负责落盘并把 URL 填回数据；绘制失败只丢图，不影响结论。
@@ -28,6 +28,11 @@ from backend.vision.region_evaluator import (
     RegionEvalOptions,
     RegionEvaluation,
     evaluate_regions,
+)
+from backend.vision.scoring import (
+    DIMENSION_STATUS_NOT_APPLICABLE,
+    ScoringOptions,
+    score_evaluation,
 )
 
 logger = logging.getLogger(__name__)
@@ -57,10 +62,12 @@ class EvaluationService:
         *,
         enabled: bool,
         options: RegionEvalOptions | None = None,
+        scoring_options: ScoringOptions | None = None,
     ) -> None:
         self.annotation_service = annotation_service
         self.enabled = enabled
         self.options = options or RegionEvalOptions()
+        self.scoring_options = scoring_options or ScoringOptions()
 
     def evaluate(self, kit_id: str, outcome: DetectionOutcome) -> EvaluationOutcome:
         empty = _empty_evaluation()
@@ -130,6 +137,7 @@ class EvaluationService:
         ]
         summary = _summary(items)
         warnings = _warnings(items)
+        scoring = score_evaluation(items, self.scoring_options)
         logger.info(
             "元件评估完成 kit_id=%s template=%s total=%s pass=%s shifted=%s "
             "changed=%s unknown=%s skipped=%s",
@@ -150,13 +158,15 @@ class EvaluationService:
                 "status": EVALUATION_AVAILABLE,
                 "engine": ENGINE_TEMPLATE_COMPARE,
                 "reason": None,
-                "message": "按已确认标注逐框比对；只输出状态与分数，不计算总分。",
+                "message": "按已确认标注逐框比对并输出四维评分。",
                 "summary": summary,
                 "items": items,
                 "skipped": skipped,
                 "overlay_image_url": None,
                 "warnings": warnings,
-                "review_required": bool(warnings),
+                "review_required": bool(warnings)
+                or scoring["review_required"],
+                "scoring": scoring,
             },
             overlay=overlay,
             evidence=evidence,
@@ -212,6 +222,9 @@ def _item(record: dict[str, Any], result: RegionEvaluation) -> dict[str, Any]:
         "bbox_px": result.bbox_px,
         "status": result.status,
         "score": result.score,
+        # 180° 匹配分与细节比只作为评分依据，前端可忽略。
+        "flipped_score": result.flipped_score,
+        "detail_ratio": result.detail_ratio,
         "offset_px": result.offset_px,
         "reason": result.reason,
         "evidence_image_url": None,
@@ -260,4 +273,17 @@ def _empty_evaluation() -> dict[str, Any]:
         "overlay_image_url": None,
         "warnings": [],
         "review_required": False,
+        "scoring": _empty_scoring(),
+    }
+
+
+def _empty_scoring() -> dict[str, Any]:
+    return {
+        "status": DIMENSION_STATUS_NOT_APPLICABLE,
+        "score": None,
+        "pass_threshold": None,
+        "passed": None,
+        "review_required": False,
+        "dimensions": {},
+        "defects": [],
     }

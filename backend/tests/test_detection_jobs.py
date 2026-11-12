@@ -531,6 +531,22 @@ def test_detection_report_evaluates_confirmed_annotations(
         assert item["score"] is not None
         assert item["offset_px"] is not None
 
+    scoring = evaluation["scoring"]
+    assert scoring["pass_threshold"] == 60.0
+    assert set(scoring["dimensions"]) == {
+        "completeness",
+        "correctness",
+        "orientation",
+        "position",
+    }
+    assert scoring["review_required"] == (
+        scoring["status"] == "not_evaluable"
+    )
+    if scoring["score"] is None:
+        assert scoring["review_required"] is True
+    else:
+        assert 0.0 <= scoring["score"] <= 100.0
+
     # 总览证据图必须可下载；pass 项不单独生成逐项对比图。
     overlay_url = evaluation["overlay_image_url"]
     assert overlay_url, evaluation

@@ -66,6 +66,10 @@ class RegionEvalOptions:
 
     ``enhance_contrast`` 为真时，模板或搜索区域的灰度标准差低于
     ``enhance_contrast_std`` 就做一次 CLAHE，抑制反光不均导致的假低分。
+
+    ``mirror_check`` 为真时额外把模板旋转 180° 再匹配一次，结果放进
+    ``RegionEvaluation.flipped_score``，供评分判定“装反”；不改变本模块
+    对 pass/shifted/changed 的结论。
     """
 
     pass_score: float = 0.63
@@ -82,6 +86,7 @@ class RegionEvalOptions:
     enhance_contrast: bool = True
     enhance_contrast_std: float = 35.0
     enhance_clip_limit: float = 1.5
+    mirror_check: bool = True
 
 
 @dataclass(slots=True)
@@ -96,6 +101,11 @@ class RegionEvaluation:
     # 最佳匹配相对原框的像素平移；证据图用它定位待测 patch。
     dx: int = 0
     dy: int = 0
+    # 模板旋转 180° 后的最高匹配分；用于判定装反，不参与本模块状态。
+    flipped_score: float | None = None
+    # 待测 patch 与标准 patch 的细节强度比（Laplacian 方差之比）。
+    # 漏装时该位置只剩焊盘/板面，比值通常远低于 1。
+    detail_ratio: float | None = None
 
 
 def evaluate_regions(
@@ -177,6 +187,7 @@ def _evaluate_one(
     search_y1 = min(height, y1 + padding)
     search = moving[search_y0:search_y1, search_x0:search_x1]
 
+    flipped_score: float | None = None
     if (
         search.shape[0] < reference_patch.shape[0]
         or search.shape[1] < reference_patch.shape[1]
@@ -203,7 +214,9 @@ def _evaluate_one(
             best_y : best_y + reference_patch.shape[0],
             best_x : best_x + reference_patch.shape[1],
         ]
+        flipped_score = _peak_flipped_score(window, template, options)
 
+    detail_ratio = _detail_ratio(reference_patch, moving_patch)
     offset = float(np.hypot(offset_x, offset_y))
     category = str(record.get("component_name") or "")
     pass_score = float(
@@ -220,6 +233,8 @@ def _evaluate_one(
                 reason="shift_exceeds_threshold",
                 dx=int(offset_x),
                 dy=int(offset_y),
+                flipped_score=flipped_score,
+                detail_ratio=detail_ratio,
             )
         return RegionEvaluation(
             annotation_id=annotation_id,
@@ -230,6 +245,8 @@ def _evaluate_one(
             reason=None,
             dx=int(offset_x),
             dy=int(offset_y),
+            flipped_score=flipped_score,
+            detail_ratio=detail_ratio,
         )
 
     return RegionEvaluation(
@@ -241,7 +258,40 @@ def _evaluate_one(
         reason="appearance_differs",
         dx=int(offset_x),
         dy=int(offset_y),
+        flipped_score=flipped_score,
+        detail_ratio=detail_ratio,
     )
+
+
+def _peak_flipped_score(
+    window: np.ndarray,
+    template: np.ndarray,
+    options: RegionEvalOptions,
+) -> float | None:
+    """模板旋转 180° 后在搜索窗内的最高匹配分；用于判定装反。"""
+
+    if not options.mirror_check:
+        return None
+    flipped = cv2.rotate(template, cv2.ROTATE_180)
+    scores = cv2.matchTemplate(window, flipped, cv2.TM_CCOEFF_NORMED)
+    scores = np.nan_to_num(scores, nan=-1.0, posinf=-1.0, neginf=-1.0)
+    return round(float(np.max(scores)), 4)
+
+
+def _detail_ratio(
+    reference_patch: np.ndarray, moving_patch: np.ndarray
+) -> float | None:
+    """待测与标准 patch 的细节强度比（Laplacian 方差之比）。
+
+    漏装时待测位置只剩焊盘或板面，纹理远少于标准元件，比值明显小于 1；
+    标准 patch 本身平坦（方差为 0）时无从比较，返回 None。
+    """
+
+    reference_detail = float(cv2.Laplacian(reference_patch, cv2.CV_64F).var())
+    if reference_detail <= 0.0:
+        return None
+    moving_detail = float(cv2.Laplacian(moving_patch, cv2.CV_64F).var())
+    return round(moving_detail / reference_detail, 4)
 
 
 def _maybe_enhance(

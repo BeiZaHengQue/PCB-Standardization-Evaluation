@@ -31,7 +31,8 @@
   支持单条删除与批量删除，不设容量上限
 - 检测互斥：同一套件同一时间只允许一个检测任务，以 `detection.claim` 文件为准，多进程有效
 - 元件评估：按已确认标注逐一做归一化互相关比对，输出 `pass/shifted/changed/unknown`
-  与分数，只给逐框结论、不计算总分
+  与分数；再按《PCB 通用装配质量评分公式 V1.0》折算完整性/正确性/方向/位置
+  四维分数、缺陷列表与总分（合格线 60，四维等权）
 - 自动标注：YOLO 权重检测元器件，产出 `candidate` 候选框；支持人工增删、移动、缩放与批量复核
 - 模型结果图：自动标注成功后保存模型原始输出的整图快照，供标注查看页对照，
   重跑覆盖、删图连带清理
@@ -83,7 +84,8 @@
   位号与参数留空，必须人工修正；旧的四类结构权重（`MountingHole`/`ComponentBody`/
   `SolderJoint`/`Lead`）已从仓库移除，需要对比时从 Git 历史恢复；
 - 位号识别不做：现有条件需要先拍空板读丝印再比对，复杂度不值得，位号由人工填；
-- 元件评估已接入（归一化互相关 + 分类别阈值），只输出逐框状态与分数，不计算总分；
+- 元件评估已接入（归一化互相关 + 分类别阈值 + 四维评分）；漏装用细节强度比判定，
+  阈值尚无真实漏装样本标定，首版结论需人工抽查；
   `SolderJoint` 区分度不足，报告会要求人工复核；
 - BOM 解析已降级，等检测主流程稳定后再接。
 
@@ -519,7 +521,9 @@ GET /api/v1/kits/{kit_id}/detection-records/{record_id}
 - 报告保存为 `data/kits/{kit_id}/detection/runs/{时间}_{任务短ID}/report/detection_report_*.json`，也通过 `report_url` 访问。
 - 报告记录套件、模板版本、检测来源、各阶段质量、产物 URL 与告警。
 - `evaluation.status=available` 时 `items` 给出逐框结论（`pass`/`shifted`/`changed`/
-  `unknown`）、归一化互相关分数与偏移量；只输出状态与分数，不计算总分、不判定整板合格。
+  `unknown`）、归一化互相关分数、180° 匹配分与偏移量；`scoring` 给出四维分数、
+  缺陷列表与总分（口径见 `docs/plans/评分规则评审_20261111.md` 第 7 节）。
+  出现 `unknown` 时 `scoring.score=null`，必须先人工复核。
 - `evaluation.status=no_annotations`：没有 `confirmed` 标注可评估，先补齐标注。
   标注不在模板坐标系时 `reason=annotations_not_in_template_coordinates`。
 - `evaluation.status=not_available`：评估被关闭，或模板没有矫正图；任务本身仍成功。

@@ -180,3 +180,44 @@ def test_moving_image_is_resized_to_reference() -> None:
     assert result.status == STATUS_PASS
     assert result.score is not None and result.score >= 0.85
     assert result.offset_px is not None and result.offset_px < 1.0
+
+
+def test_flipped_score_exceeds_score_when_region_is_rotated() -> None:
+    """方向性图案旋转 180° 后，翻转分应明显高于正向分，供评分判装反。"""
+
+    image = np.full((240, 320, 3), (28, 52, 34), dtype=np.uint8)
+    height, width = image.shape[:2]
+    x0 = int(BBOX["x"] * width)
+    y0 = int(BBOX["y"] * height)
+    x1 = int((BBOX["x"] + BBOX["width"]) * width)
+    y1 = int((BBOX["y"] + BBOX["height"]) * height)
+    mid = (x0 + x1) // 2
+    image[y0:y1, x0:mid] = 200
+    image[y0:y1, mid:x1] = 40
+    rotated = image.copy()
+    rotated[y0:y1, x0:x1] = cv2.rotate(image[y0:y1, x0:x1], cv2.ROTATE_180)
+
+    [result] = evaluate_regions(image, rotated, [_annotation()])
+
+    assert result.status == STATUS_CHANGED
+    assert result.flipped_score is not None
+    assert result.flipped_score > (result.score or -1.0) + 0.5
+
+
+def test_detail_ratio_is_low_when_region_is_blanked() -> None:
+    """把参考区域涂平模拟漏装：细节强度比应远低于 1。"""
+
+    image = make_pcb_canvas(320, 240)
+    height, width = image.shape[:2]
+    y0 = int(BBOX["y"] * height)
+    y1 = int((BBOX["y"] + BBOX["height"]) * height)
+    x0 = int(BBOX["x"] * width)
+    x1 = int((BBOX["x"] + BBOX["width"]) * width)
+    blanked = image.copy()
+    blanked[y0:y1, x0:x1] = (28, 52, 34)
+
+    [result] = evaluate_regions(image, blanked, [_annotation()])
+
+    assert result.status == STATUS_CHANGED
+    assert result.detail_ratio is not None
+    assert result.detail_ratio < 0.35

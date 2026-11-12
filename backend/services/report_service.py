@@ -27,6 +27,15 @@ def _default_evaluation() -> dict[str, Any]:
         "skipped": 0,
         "warnings": [],
         "review_required": False,
+        "scoring": {
+            "status": "not_applicable",
+            "score": None,
+            "pass_threshold": None,
+            "passed": None,
+            "review_required": False,
+            "dimensions": {},
+            "defects": [],
+        },
     }
 
 

@@ -111,6 +111,9 @@ class Container:
             preparation_service,
             cache_size=settings.reference_cache_size,
         )
+        # 发布 = 检查 + 冻结：KitService 在 publish 里回调 TemplateService，
+        # 用延迟赋值避开循环依赖（同 image_service.retire_standard_image）。
+        kit_service.freeze_preparation = template_service.freeze
         detection_service = DetectionService(
             kit_service,
             template_service,

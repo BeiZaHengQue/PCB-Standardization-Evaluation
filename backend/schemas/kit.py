@@ -97,6 +97,8 @@ class KitSummary(BaseModel):
     description: str
     status: KitStatus
     standard_image: ImageAsset | None
+    # 标准图最近一次板面处理结果（矫正图坐标系）；发布时用它冻结模板。
+    standard_preparation: dict | None = None
     standard_template: dict | None = None
     bom: BomSummary | None
     annotation_summary: AnnotationSummary

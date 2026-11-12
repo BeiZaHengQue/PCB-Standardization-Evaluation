@@ -146,9 +146,11 @@ def capture_tiles(
     return capture_ids
 
 
-def test_image_processing_freezes_template_and_runs_detection_report(
+def test_processing_records_preparation_and_publish_freezes_template(
     processing_client: TestClient,
 ) -> None:
+    """处理只出矫正结果；模板在发布这一步才冻结，随后才检测。"""
+
     client = processing_client
     kit = create_kit(client)
     standard = upload_scene(
@@ -183,17 +185,29 @@ def test_image_processing_freezes_template_and_runs_detection_report(
     listing = client.get(f"/api/v1/kits/{kit['id']}/images").json()["data"]
     assert [image["id"] for image in listing] == [standard["image"]["id"]]
 
-    # 处理标准图时基准随任务一起固化，前端不需要再单独确认模板。
-    template = result["template"]
-    assert template["version"] == 1
-    assert template["preparation_id"] == result["preparation_id"]
-    assert template["source_image_id"] == standard["image"]["id"]
-    assert template["rectified_image_id"] == result["rectified_image_id"]
+    # 处理只记录矫正结果，供标注使用；模板还没冻结。
+    preparation = result["standard_preparation"]
+    assert preparation["preparation_id"] == result["preparation_id"]
+    assert preparation["rectified_image_id"] == result["rectified_image_id"]
+    assert preparation["source_image_id"] == standard["image"]["id"]
 
     detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
     assert detail["status"] == "annotating"
     assert detail["standard_image"]["id"] == standard["image"]["id"]
-    assert detail["standard_template"]["id"] == template["id"]
+    assert detail["standard_preparation"]["rectified_image_id"] == result["rectified_image_id"]
+    assert detail["standard_template"] is None
+
+    # 标注落在矫正图上，然后发布：发布 = 检查 + 冻结 + 转发布态。
+    add_confirmed_annotation(client, kit["id"], result["rectified_image_id"])
+    published = client.post(f"/api/v1/kits/{kit['id']}/publish")
+    assert published.status_code == 200, published.text
+    published_detail = published.json()["data"]
+    assert published_detail["status"] == "ready"
+    template = published_detail["standard_template"]
+    assert template["version"] == 1
+    assert template["preparation_id"] == result["preparation_id"]
+    assert template["source_image_id"] == standard["image"]["id"]
+    assert template["rectified_image_id"] == result["rectified_image_id"]
 
     detection = wait_for_job(
         client,
@@ -211,9 +225,9 @@ def test_image_processing_freezes_template_and_runs_detection_report(
     assert detected["preparation_id"] == result["preparation_id"]
     assert detected["rectified_image_id"] == result["rectified_image_id"]
     assert detected["report_file_id"]
-    # 本用例没有标注，元件评估应明确返回 no_annotations。
-    assert detected["evaluation"]["status"] == "no_annotations"
-    assert detected["evaluation"]["items"] == []
+    # 标注已确认，评估按模板坐标系逐框比对。
+    assert detected["evaluation"]["status"] == "available"
+    assert detected["evaluation"]["summary"]["total"] == 1
     assert detected["quality"]["passed"] is True
     assert detected["quality"]["review_required"] is False
     for warning in detected["quality"]["warnings"]:
@@ -229,7 +243,7 @@ def test_image_processing_freezes_template_and_runs_detection_report(
     assert report["report_version"] == 1
     assert report["standard_template"]["template_id"] == template["id"]
     assert report["detection"]["job_id"] == detection["id"]
-    assert report["evaluation"]["reason"] == "no_confirmed_annotations"
+    assert report["evaluation"]["reason"] is None
     assert report["review_required"] is False
     assert report["warnings"] == detected["quality"]["warnings"]
     assert report["artifacts"]["rectified_image_url"] == result["rectified_image_url"]
@@ -279,8 +293,8 @@ def test_detection_upload_cannot_become_standard_template(
         )["job_id"],
     )
     assert board_processing["status"] == "succeeded", board_processing
-    # 待测图的处理只是准备检测输入，不能动已冻结的基准。
-    assert board_processing["result"]["template"] is None
+    # 待测图的处理只是准备检测输入，不记录标准板的处理结果。
+    assert board_processing["result"]["standard_preparation"] is None
 
     rejected = client.post(
         f"/api/v1/kits/{kit['id']}/standard-template",
@@ -387,7 +401,7 @@ def test_processing_from_captures_stitches_before_extracting(
 
         assert processing["status"] == "succeeded", processing
         result = processing["result"]
-        assert result["template"] is None
+        assert result["standard_preparation"] is None
         assert result["stitched_image_id"]
         assert result["stitched_image_url"]
         assert client.get(result["stitched_image_url"]).status_code == 200

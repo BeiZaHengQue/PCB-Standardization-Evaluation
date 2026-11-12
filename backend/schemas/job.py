@@ -138,6 +138,8 @@ class ProcessingQualityData(BaseModel):
 
 class ProcessingResultData(BaseModel):
     preparation_id: str
+    # 处理的是标准图时随任务一起固化的基准；处理采集帧/待测图时为 None。
+    template: dict[str, Any] | None = None
     source_image_id: str
     source_image_url: str | None
     rectified_image_id: str

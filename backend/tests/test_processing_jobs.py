@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from backend.config.settings import Settings
 from backend.main import create_app
 from backend.tests.helpers import (
+    add_confirmed_annotation,
     encode_image,
     make_board_scene,
     upload_detection_image,
@@ -182,13 +183,12 @@ def test_image_processing_freezes_template_and_runs_detection_report(
     listing = client.get(f"/api/v1/kits/{kit['id']}/images").json()["data"]
     assert [image["id"] for image in listing] == [standard["image"]["id"]]
 
-    frozen = freeze_template(client, kit["id"], result["preparation_id"])
-    template = frozen["template"]
+    # 处理标准图时基准随任务一起固化，前端不需要再单独确认模板。
+    template = result["template"]
     assert template["version"] == 1
     assert template["preparation_id"] == result["preparation_id"]
     assert template["source_image_id"] == standard["image"]["id"]
-    assert frozen["image"]["id"] == standard["image"]["id"]
-    assert frozen["warnings"] == []
+    assert template["rectified_image_id"] == result["rectified_image_id"]
 
     detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
     assert detail["status"] == "annotating"
@@ -279,6 +279,8 @@ def test_detection_upload_cannot_become_standard_template(
         )["job_id"],
     )
     assert board_processing["status"] == "succeeded", board_processing
+    # 待测图的处理只是准备检测输入，不能动已冻结的基准。
+    assert board_processing["result"]["template"] is None
 
     rejected = client.post(
         f"/api/v1/kits/{kit['id']}/standard-template",
@@ -303,6 +305,55 @@ def test_detection_upload_cannot_become_standard_template(
     )
     assert detection_job["status"] == "succeeded", detection_job
     assert detection_job["result"]["image_id"] == detection["id"]
+
+
+def test_publish_blocks_annotations_outside_rectified_image(
+    processing_client: TestClient,
+) -> None:
+    """标注必须落在冻结基准的坐标系里，否则评测会整批跳过。
+
+    旧前端流程（先标注、发布时才冻结模板）正好会踩到这里，所以发布检查
+    要把它拦下来，并提示先完成板面处理。
+    """
+
+    client = processing_client
+    kit = create_kit(client)
+    standard = upload_scene(
+        client, kit["id"], make_board_scene()[0], "standard.png"
+    )
+    processing = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+    assert processing["status"] == "succeeded", processing
+    rectified_image_id = processing["result"]["rectified_image_id"]
+
+    # 在标准原图（而不是矫正图）上标注，坐标系对不上。
+    misplaced = add_confirmed_annotation(
+        client, kit["id"], standard["image"]["id"]
+    )
+
+    blocked = client.post(f"/api/v1/kits/{kit['id']}/publish")
+    assert blocked.status_code == 409
+    blocking = {
+        issue["code"]
+        for issue in blocked.json()["error"]["details"]["blocking_issues"]
+    }
+    assert blocking == {"annotations_not_in_template_coordinates"}
+
+    # 删掉错位标注、改在矫正图上标注后即可发布。
+    deleted = client.delete(
+        f"/api/v1/kits/{kit['id']}/annotations/{misplaced['id']}"
+    )
+    assert deleted.status_code == 200, deleted.text
+    add_confirmed_annotation(client, kit["id"], rectified_image_id)
+
+    published = client.post(f"/api/v1/kits/{kit['id']}/publish")
+    assert published.status_code == 200, published.text
+    assert published.json()["data"]["status"] == "ready"
 
 
 def test_processing_from_captures_stitches_before_extracting(
@@ -336,6 +387,7 @@ def test_processing_from_captures_stitches_before_extracting(
 
         assert processing["status"] == "succeeded", processing
         result = processing["result"]
+        assert result["template"] is None
         assert result["stitched_image_id"]
         assert result["stitched_image_url"]
         assert client.get(result["stitched_image_url"]).status_code == 200

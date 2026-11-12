@@ -693,6 +693,22 @@ class JobService:
             "warnings": warnings,
         }
 
+    def _freeze_standard_if_needed(
+        self, kit_id: str, source_image_id: str, preparation_id: str
+    ) -> dict[str, Any] | None:
+        """处理的来源是套件标准图时，把结果固化成标准板基准。
+
+        采集帧、待测图的处理只是在准备检测输入，不能覆盖已经确定的答案。
+        已发布套件由 ``assert_editable`` 拦下，避免基准被悄悄改写。
+        """
+
+        kit = self.kit_service.get(kit_id)
+        standard = kit.get("standard_image") or {}
+        if str(standard.get("id") or "") != str(source_image_id):
+            return None
+        self.kit_service.assert_editable(kit, action="重新处理标准板")
+        return self.template_service.freeze(kit["id"], preparation_id)
+
     def freeze_standard_template(
         self,
         kit_id: str,
@@ -872,8 +888,16 @@ class JobService:
             ) or bool(
                 stitching_quality and stitching_quality["review_required"]
             )
+            # 处理的就是标准图时，结果同时就是标准板基准：立即固化到套件，
+            # 标注才有一致的坐标系。对用户不可见——前端只需一个「开始处理」
+            # 按钮，不用再确认标准模板；发布时只负责核对与冻结套件。
+            # 采集帧/待测图的处理只是准备检测输入，不能覆盖已经确定的答案。
+            template = self._freeze_standard_if_needed(
+                job["kit_id"], outcome.source_image_id, preparation.id
+            )
             result = {
                 "preparation_id": preparation.id,
+                "template": template,
                 "source_image_id": outcome.source_image_id,
                 "source_image_url": outcome.source_image.get("relative_url"),
                 "rectified_image_id": preparation.rectified_image_id,
@@ -895,7 +919,7 @@ class JobService:
                 "board": preparation.board,
                 "quality": quality,
             }
-            message = "板面处理完成，可确认标准模板"
+            message = "板面处理完成，已固化标准板基准，可以标注"
             self._update(
                 job_id,
                 status="succeeded",

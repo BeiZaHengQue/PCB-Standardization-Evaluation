@@ -240,6 +240,29 @@ class KitService:
         # 位号关联时全是 None，不能让它们互相判重。规则与标注确认共用。
         blocking.extend(duplicate_issues(confirmed))
 
+        # 答案必须落在判卷基准上：标准板固化后，标注的坐标系就是矫正图。
+        # 在原图上标的框评测阶段会被整批跳过，必须在发布时拦下来。
+        rectified_image_id = str(
+            (kit.get("standard_template") or {}).get("rectified_image_id") or ""
+        )
+        if rectified_image_id:
+            misplaced = [
+                annotation
+                for annotation in confirmed
+                if str(annotation.get("image_id") or "") != rectified_image_id
+            ]
+            if misplaced:
+                blocking.append(
+                    Issue(
+                        code="annotations_not_in_template_coordinates",
+                        message=(
+                            f"{len(misplaced)} 个已确认标注不在标准板矫正图上，"
+                            "请先完成板面处理再标注"
+                        ),
+                        details={"count": len(misplaced)},
+                    )
+                )
+
         if any(not _is_valid_bbox(annotation.get("bbox_norm")) for annotation in confirmed):
             blocking.append(Issue(code="invalid_bbox", message="存在坐标不合法的标注框"))
 

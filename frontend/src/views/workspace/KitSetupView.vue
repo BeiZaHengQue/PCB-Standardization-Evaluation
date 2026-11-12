@@ -19,11 +19,14 @@ const {
   uploading,
   uploadError,
   uploadNotice,
+  preparing,
+  prepareError,
   standardImage,
   load,
   openCapture,
   onCaptureUploaded,
   uploadPc,
+  prepareStandardImage,
 } = useKitSetup(kitId)
 
 function openDetail() {
@@ -43,8 +46,10 @@ async function handleCaptureUploaded(payload) {
   }
 }
 
-function confirmAndOpen() {
-  if (standardImage.value) openDetail()
+async function confirmAndOpen() {
+  if (!standardImage.value || preparing.value) return
+  const ready = await prepareStandardImage()
+  if (ready) openDetail()
 }
 
 function exitWizard() {
@@ -82,7 +87,7 @@ onMounted(load)
             <div>
               <p class="setup-card__label">上传标准图</p>
               <p class="setup-card__hint">
-                套件创建只上传标准图；上传成功后自动进入套件详情。
+                套件创建只上传标准图；上传后点确认，先完成板面矫正再进入详情。
               </p>
             </div>
 
@@ -121,6 +126,9 @@ onMounted(load)
           <p v-if="uploadError" class="setup-feedback is-error">
             {{ uploadError.message || uploadError }}
           </p>
+          <p v-if="prepareError" class="setup-feedback is-error">
+            {{ prepareError.message || prepareError }}
+          </p>
 
           <div class="setup-pool">
             <p class="setup-pool__head">
@@ -144,13 +152,30 @@ onMounted(load)
           </div>
 
           <div v-if="uploaded && standardImage" class="setup-actions setup-actions--right">
-            <button type="button" class="setup-btn is-primary" @click="confirmAndOpen">
-              确认并进入套件详情
+            <button
+              type="button"
+              class="setup-btn is-primary"
+              :disabled="preparing"
+              @click="confirmAndOpen"
+            >
+              {{ preparing ? '准备中…' : '确认并进入套件详情' }}
             </button>
           </div>
         </section>
       </div>
     </AsyncState>
+
+    <div v-if="preparing" class="setup-progress" role="dialog" aria-modal="true" aria-live="polite">
+      <div class="setup-progress__panel">
+        <p class="setup-progress__kicker">PROCESSING</p>
+        <p class="setup-progress__title">正在处理板面矫正</p>
+        <div class="setup-progress__line">
+          <span class="setup-progress__dot" aria-hidden="true"></span>
+          正在对标准图进行板面矫正
+        </div>
+        <p class="setup-progress__hint">处理可能需要几十秒，请保持页面打开。</p>
+      </div>
+    </div>
 
     <CaptureDialog
       :open="captureOpen"
@@ -483,6 +508,100 @@ onMounted(load)
   color: #8a8f8c;
   font-size: 11px;
   font-weight: 300;
+}
+
+.setup-progress {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(246, 247, 245, 0.74);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.setup-progress__panel {
+  display: grid;
+  gap: 10px;
+  width: min(100%, 360px);
+  padding: 24px;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 24px 64px rgba(17, 20, 19, 0.12);
+}
+
+.setup-progress__kicker {
+  color: #a0a6a2;
+  font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace;
+  font-size: 9px;
+  letter-spacing: 0.2em;
+}
+
+.setup-progress__title {
+  color: #111413;
+  font-size: 20px;
+  font-weight: 300;
+  letter-spacing: 0.06em;
+}
+
+.setup-progress__line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #5d6561;
+  font-size: 12px;
+}
+
+.setup-progress__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #16795f;
+  animation: setup-pulse 1s ease-in-out infinite;
+}
+
+.setup-progress__steps {
+  display: flex;
+  gap: 12px;
+  padding-top: 4px;
+  color: #a0a6a2;
+  font-size: 10px;
+}
+
+.setup-progress__steps .is-active {
+  color: #16795f;
+}
+
+.setup-progress__steps .is-done {
+  color: #5d6561;
+}
+
+.setup-progress__hint {
+  color: #a0a6a2;
+  font-size: 10px;
+  font-weight: 300;
+  line-height: 1.7;
+}
+
+@keyframes setup-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .setup-progress__dot {
+    animation: none;
+  }
 }
 
 @media (max-width: 640px) {

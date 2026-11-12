@@ -1,7 +1,8 @@
 import { computed, ref } from 'vue'
 import { kitDetailViewApi } from '../api/kitdetailview_api.js'
+import { pollJob } from './useJobPolling.js'
 
-/** 创建向导的数据层：套件、标准图上传与扫码会话开关。 */
+/** 创建向导的数据层：套件、标准图上传、扫码会话与标准图预处理。 */
 export function useKitSetup(kitId) {
   const kit = ref(null)
   const loading = ref(false)
@@ -10,6 +11,8 @@ export function useKitSetup(kitId) {
   const uploading = ref(false)
   const uploadError = ref(null)
   const uploadNotice = ref('')
+  const preparing = ref(false)
+  const prepareError = ref(null)
 
   const standardImage = computed(() => kit.value?.standard_image || null)
   const canFinish = computed(() => Boolean(standardImage.value))
@@ -57,6 +60,32 @@ export function useKitSetup(kitId) {
     }
   }
 
+  /** 确认上传后先跑板面矫正；模板冻结留到发布时再补。 */
+  async function prepareStandardImage() {
+    if (!standardImage.value?.id || preparing.value) return false
+    preparing.value = true
+    prepareError.value = null
+    try {
+      const created = await kitDetailViewApi.createProcessingJob(kitId.value, {
+        image_id: standardImage.value.id,
+      })
+      const processing = await pollJob(
+        (jobId) => kitDetailViewApi.getProcessingJob(jobId),
+        created?.data?.job_id,
+      )
+      if (!processing.result?.preparation_id) {
+        throw new Error('板面处理没有返回 preparation_id')
+      }
+      await load()
+      return true
+    } catch (err) {
+      prepareError.value = err
+      return false
+    } finally {
+      preparing.value = false
+    }
+  }
+
   return {
     kit,
     loading,
@@ -65,11 +94,14 @@ export function useKitSetup(kitId) {
     uploading,
     uploadError,
     uploadNotice,
+    preparing,
+    prepareError,
     standardImage,
     canFinish,
     load,
     openCapture,
     onCaptureUploaded,
     uploadPc,
+    prepareStandardImage,
   }
 }

@@ -441,6 +441,16 @@ def test_detection_accepts_preparation_and_image_inputs_with_consistent_reports(
         for warning in report["warnings"]:
             assert set(warning) >= {"code", "message", "stage"}, name
 
+    # 检测记录来源：两条路径各自记录 kind 与来源 id（2026-11-14 改动点）。
+    records = list_detection_records(client, kit["id"])["data"]
+    by_kind = {record["source"]["kind"]: record for record in records}
+    assert set(by_kind) == {"preparation", "image"}
+    assert (
+        by_kind["preparation"]["source"]["preparation_id"]
+        == prepared["result"]["preparation_id"]
+    )
+    assert by_kind["image"]["source"]["image_id"] == moving["image"]["id"]
+
 
 def test_detection_requests_are_validated(detection_client: TestClient) -> None:
     client = detection_client
@@ -1230,6 +1240,44 @@ def test_detection_record_trash_restore_and_purge(
         == 404
     )
     assert list_detection_records(client, kit["id"])["meta"]["total"] == 0
+
+
+def test_restore_conflict_returns_dedicated_code(
+    detection_client: TestClient,
+) -> None:
+    """回收站条目还在、同 id 记录已存在时，还原返回 409 专用错误码。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    moving = upload_moving_scene(
+        client,
+        kit["id"],
+        make_board_scene(angle=9.0, offset=(90, -40))[0],
+        "moving.png",
+    )
+    upload_scene(
+        client, kit["id"], make_board_scene(offset=(-188, 0))[0], "standard.png"
+    )
+    wait_for_detection_job(
+        client,
+        submit_detection_job(client, kit["id"], moving["image"]["id"])["job_id"],
+    )
+    [record] = list_detection_records(client, kit["id"])["data"]
+
+    deleted = client.delete(
+        f"/api/v1/kits/{kit['id']}/detection-records/{record['id']}"
+    )
+    assert deleted.status_code == 200, deleted.text
+    # 模拟记录在回收站期间又被写回（例如同一 job 落了新记录）。
+    store = client.app.state.container.kit_store
+    store.save_detection_records(kit["id"], [record])
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/detection-records/trash/{record['id']}/restore"
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "detection_record_restore_conflict"
 
 
 def test_detection_record_trash_bulk_all_and_clear(

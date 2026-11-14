@@ -125,3 +125,26 @@ def test_duplicate_stems_do_not_overwrite(
     assert code == 0
     assert (output / "board.jpg").is_file()
     assert (output / "board_2.jpg").is_file()
+
+
+def test_rejects_output_equal_to_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """输出目录就是输入目录时必须拒绝，否则会原地覆盖原图。"""
+
+    source = tmp_path / "raw"
+    scene, _ = make_board_scene()
+    write_image(source / "board.jpg", scene)
+
+    with pytest.raises(SystemExit) as exc:
+        run_tool(
+            monkeypatch,
+            "--input",
+            str(source),
+            "--output",
+            str(source),
+            "--quiet",
+        )
+
+    assert "覆盖原图" in str(exc.value)
+    assert (source / "board.jpg").is_file()

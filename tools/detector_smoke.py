@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,9 +23,12 @@ from pathlib import Path
 import cv2
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_WEIGHTS = (
-    PROJECT_ROOT / "models" / "checkpoint" / "YoloV12-Medium-160-FineTuned.pt"
-)
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from backend.config.settings import load_settings
+from backend.vision.detector import first_detector_weights
+
 BEIJING = timezone(timedelta(hours=8))
 CLASS_COLORS = (
     (0, 180, 0),
@@ -38,7 +42,12 @@ CLASS_COLORS = (
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="PCB 检测模型冒烟")
-    parser.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)
+    parser.add_argument(
+        "--weights",
+        type=Path,
+        default=None,
+        help="权重路径；不传时与后端同源，取 settings 的权重候选",
+    )
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--imgsz", type=int, default=1920, help="推理输入边长")
     parser.add_argument("--conf", type=float, default=0.15, help="置信度阈值")
@@ -49,6 +58,13 @@ def main() -> int:
         help="留存根目录（每次自动创建 detector_smoke_<时间> 子目录）",
     )
     args = parser.parse_args()
+
+    if args.weights is None:
+        args.weights = first_detector_weights(
+            load_settings().detector_weight_candidates
+        )
+    if args.weights is None:
+        raise SystemExit("未找到可用检测权重，请用 --weights 指定")
 
     for label, path in (("权重", args.weights), ("图片", args.image)):
         if not path.is_file():

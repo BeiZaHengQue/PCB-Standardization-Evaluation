@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import math
+
 import cv2
 import numpy as np
 
@@ -61,6 +63,8 @@ def _bbox_px(
         box_width = float(bbox["width"])
         box_height = float(bbox["height"])
     except (KeyError, TypeError, ValueError):
+        return None
+    if not all(math.isfinite(value) for value in (x, y, box_width, box_height)):
         return None
     if width <= 0 or height <= 0:
         return None

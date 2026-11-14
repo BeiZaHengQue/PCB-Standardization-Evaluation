@@ -428,13 +428,15 @@ def _segment_board(image: np.ndarray, opts: BoardOptions) -> _BoardCandidate | N
             # 黑色接插件）自己就能凑出一个边边对比强烈的四边形，靠这一项逆袭
             # 成候选。封顶之后，贴边的候选一律拿满分，只惩罚“有边落在同色
             # 区域里”的候选。
+            # 封顶值必须为正；配置/调用方传 0 时按极小值处理，避免除零。
+            contrast_cap = max(float(opts.edge_contrast_cap), 1e-9)
             score = (
                 2.0 * candidate.solidity
                 + candidate.area_ratio
                 + 0.1 * min(candidate.contrast or 0.0, 255.0) / 255.0
                 + opts.edge_contrast_weight
-                * min(candidate.edge_contrast, opts.edge_contrast_cap)
-                / opts.edge_contrast_cap
+                * min(candidate.edge_contrast, contrast_cap)
+                / contrast_cap
             )
             if score > best_score:
                 best = candidate

@@ -240,6 +240,28 @@ def test_publish_requires_standard_preparation(client: TestClient) -> None:
     assert data["standard_template"] is not None
 
 
+def test_publish_returns_500_when_freeze_does_not_persist(
+    client: TestClient, monkeypatch
+) -> None:
+    """冻结没落盘时不能返回 200，套件必须停在可编辑状态。"""
+
+    kit = create_kit(client)
+    image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    mark_standard_prepared(client, kit["id"])
+    add_confirmed_annotation(client, kit["id"], image["id"])
+
+    service = client.app.state.container.kit_service
+    monkeypatch.setattr(service, "freeze_preparation", lambda *args: None)
+
+    response = client.post(f"/api/v1/kits/{kit['id']}/publish")
+
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "internal_error"
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["status"] == "annotating"
+    assert detail["standard_template"] is None
+
+
 def test_publish_requires_confirmed_annotations_and_unpublish_restores_annotating(
     client: TestClient,
 ) -> None:

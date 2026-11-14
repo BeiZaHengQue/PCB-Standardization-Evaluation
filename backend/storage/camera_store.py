@@ -147,7 +147,12 @@ class CameraStore:
             path = directory / "session.json"
             if not directory.is_dir() or not path.is_file():
                 continue
-            data = JsonFile(path).read({})
+            try:
+                data = JsonFile(path).read({})
+            except StorageError:
+                # 坏文件不能让会话索引整体不可用（写/查接口都会 500）。
+                logger.exception("跳过损坏的会话文件 path=%s", path)
+                continue
             session_id = data.get("session_id") if isinstance(data, dict) else None
             if isinstance(session_id, str):
                 names[session_id] = directory.name

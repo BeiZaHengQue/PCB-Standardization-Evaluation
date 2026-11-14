@@ -39,7 +39,7 @@ def create_detection_job(
     container: ContainerDep,
     request_id: RequestIdDep,
 ) -> SingleResponse[JobCreatedData]:
-    """按套件内图片 / 已准备板 / 采集帧建单个检测任务。
+    """按套件内图片 / 已准备板建单个检测任务。
 
     检测页的主入口：前端按 ``image_id`` 逐张提交，全部结束后再汇总。
     """

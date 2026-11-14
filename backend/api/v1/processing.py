@@ -22,7 +22,7 @@ router = APIRouter(tags=["processing"])
     "/kits/{kit_id}/processing-jobs",
     response_model=SingleResponse[JobCreatedData],
     status_code=202,
-    responses=JOB_ERROR_RESPONSES,
+    responses=DETECTION_ERROR_RESPONSES,
 )
 def create_processing_job(
     kit_id: UUID,

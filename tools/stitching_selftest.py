@@ -89,7 +89,7 @@ def format_api_error(exc: ApiError) -> str:
     error = exc.error
     details = error.get("details")
     suffix = f" details={json.dumps(details, ensure_ascii=False)}" if details else ""
-    return f"HTTP {exc.status} {error.get('code', '')}: {exc.message}{suffix}"
+    return f"HTTP {exc.status} {error.get('code', '')}: {error.get('message', '')}{suffix}"
 
 
 def pick_device(base_url: str, requested: int | None) -> tuple[int, str]:
@@ -420,6 +420,10 @@ def main() -> int:
         "--keep-session", action="store_true", help="结束后不关闭相机会话"
     )
     args = parser.parse_args()
+    raise SystemExit(
+        "拼接已从产品流程摘除（2026-11-14），该工具暂不可用；"
+        "恢复步骤见 docs/拼接重新启用_20261114.md。"
+    )
     base_url = args.base_url.rstrip("/")
     beijing = timezone(timedelta(hours=8))
     args.output_dir = args.output_dir / f"stitching_{datetime.now(beijing):%Y%m%d_%H%M%S}"

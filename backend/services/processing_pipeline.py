@@ -84,7 +84,7 @@ class DetectionFlowOutcome:
 
 
 class ProcessingPipeline:
-    """把拼接、板面准备、检测对齐按顺序串起来。
+    """把板面准备与检测对齐按顺序串起来。
 
     该层只负责顺序、进度和失败阶段映射；每一段的实现由独立服务提供，
     服务之间不互相调用。

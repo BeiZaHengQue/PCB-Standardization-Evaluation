@@ -38,6 +38,18 @@ def test_identical_region_passes() -> None:
     assert result.reason is None
 
 
+def test_non_finite_bbox_is_unknown() -> None:
+    """损坏/手改的 JSON 可能带 NaN，不能让它把评估整批打崩。"""
+
+    image = make_pcb_canvas(320, 240)
+    bbox = {"x": float("nan"), "y": 0.1, "width": 0.2, "height": 0.2}
+
+    [result] = evaluate_regions(image, image.copy(), [_annotation(bbox)])
+
+    assert result.status == STATUS_UNKNOWN
+    assert result.reason == "invalid_bbox"
+
+
 def test_shifted_board_is_reported_as_shifted() -> None:
     image = make_pcb_canvas(320, 240)
     matrix = np.float32([[1.0, 0.0, 5.0], [0.0, 1.0, 4.0]])

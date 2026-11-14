@@ -369,6 +369,45 @@ def test_publish_blocks_annotations_outside_rectified_image(
     assert published.json()["data"]["status"] == "ready"
 
 
+def test_auto_annotation_uses_preparation_before_publish(
+    processing_client: TestClient,
+) -> None:
+    """未发布时自动标注必须落在 standard_preparation 的矫正图上。"""
+
+    from backend.tests.test_standard_setup import FakeDetector, make_boxes
+
+    client = processing_client
+    client.app.state.container.annotation_service.detector = FakeDetector(
+        make_boxes(2)
+    )
+    kit = create_kit(client)
+    standard = upload_scene(
+        client, kit["id"], make_board_scene()[0], "standard.png"
+    )
+    processing = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+    assert processing["status"] == "succeeded", processing
+    rectified_image_id = processing["result"]["standard_preparation"][
+        "rectified_image_id"
+    ]
+
+    created = client.post(f"/api/v1/kits/{kit['id']}/annotations/auto", json={})
+    assert created.status_code == 202, created.text
+    annotation = wait_for_job(
+        client, "/api/v1/jobs", created.json()["data"]["job_id"]
+    )
+
+    assert annotation["status"] == "succeeded", annotation
+    assert annotation["result"]["image_id"] == rectified_image_id
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["standard_template"] is None
+
+
 def test_manual_freeze_syncs_standard_preparation(
     processing_client: TestClient,
 ) -> None:
@@ -415,6 +454,50 @@ def test_manual_freeze_syncs_standard_preparation(
     detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
     assert detail["standard_preparation"]["preparation_id"] == first_preparation
     assert detail["standard_template"]["preparation_id"] == first_preparation
+
+
+def test_reprocessing_standard_invalidates_old_template(
+    processing_client: TestClient,
+) -> None:
+    """重新处理标准图后坐标系变了，旧模板必须失效，不能静默复用。"""
+
+    client = processing_client
+    kit = create_kit(client)
+    standard = upload_scene(
+        client, kit["id"], make_board_scene()[0], "standard.png"
+    )
+
+    first = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+    assert first["status"] == "succeeded", first
+    frozen = client.post(
+        f"/api/v1/kits/{kit['id']}/standard-template",
+        json={"preparation_id": first["result"]["preparation_id"]},
+    )
+    assert frozen.status_code == 201, frozen.text
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["standard_template"] is not None
+
+    second = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+    assert second["status"] == "succeeded", second
+
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["standard_template"] is None
+    assert (
+        detail["standard_preparation"]["preparation_id"]
+        == second["result"]["preparation_id"]
+    )
 
 
 def test_published_kit_rejects_standard_reprocessing(

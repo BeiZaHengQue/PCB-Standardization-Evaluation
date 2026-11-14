@@ -211,6 +211,13 @@ class KitService:
         """记录标准图最新的板面处理结果，标注与发布检查都以它为坐标系。"""
 
         kit["standard_preparation"] = preparation
+        template = kit.get("standard_template") or {}
+        if template and str(template.get("preparation_id") or "") != str(
+            preparation.get("preparation_id") or ""
+        ):
+            # 坐标系变了，旧模板失效；发布时会用新 preparation 重新冻结，
+            # 否则检测会静默使用旧标准板、新矫正图上的标注被整批跳过。
+            kit["standard_template"] = None
         if kit.get("status") == "draft":
             kit["status"] = "annotating"
         kit["updated_at"] = now_iso()

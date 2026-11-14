@@ -17,7 +17,6 @@ from backend.core.errors import (
     DETECTION_FAILED,
     DETECTION_JOB_RUNNING,
     FILE_NOT_FOUND,
-    IMAGE_QUALITY_REJECTED,
     INFERENCE_FAILED,
     INTERNAL_ERROR,
     JOB_INTERRUPTED,
@@ -1239,7 +1238,7 @@ class JobService:
 
 
 def _run_kind(job_type: str) -> RunKind:
-    """检测任务写 ``detection/``，其余（拼接、板面处理）都写 ``standard/``。"""
+    """检测任务写 ``detection/``，其余（板面处理）都写 ``standard/``。"""
 
     return "detection" if job_type == "detection" else "standard"
 

@@ -87,7 +87,7 @@ def format_api_error(exc: ApiError) -> str:
     error = exc.error
     details = error.get("details")
     suffix = f" details={json.dumps(details, ensure_ascii=False)}" if details else ""
-    return f"HTTP {exc.status} {error.get('code', '')}: {exc.message}{suffix}"
+    return f"HTTP {exc.status} {error.get('code', '')}: {error.get('message', '')}{suffix}"
 
 
 def upload_image(

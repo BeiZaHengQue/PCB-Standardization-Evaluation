@@ -36,6 +36,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+import math
+
 import cv2
 import numpy as np
 
@@ -153,7 +155,10 @@ def _evaluate_one(
     annotation_id = str(record.get("id") or "")
     bbox = record.get("bbox_norm") or {}
     height, width = reference.shape[:2]
-    x0, y0, x1, y1 = _pixel_box(bbox, width, height)
+    box = _pixel_box(bbox, width, height)
+    if box is None:
+        return _unknown(annotation_id, [0, 0, 0, 0], None, "invalid_bbox")
+    x0, y0, x1, y1 = box
     bbox_px = [x0, y0, x1 - x0, y1 - y0]
 
     if x1 - x0 < options.min_region_px or y1 - y0 < options.min_region_px:
@@ -326,11 +331,17 @@ def _unknown(
 
 def _pixel_box(
     bbox: dict[str, Any], width: int, height: int
-) -> tuple[int, int, int, int]:
-    x = float(bbox.get("x", 0.0))
-    y = float(bbox.get("y", 0.0))
-    box_width = float(bbox.get("width", 0.0))
-    box_height = float(bbox.get("height", 0.0))
+) -> tuple[int, int, int, int] | None:
+    try:
+        x = float(bbox.get("x", 0.0))
+        y = float(bbox.get("y", 0.0))
+        box_width = float(bbox.get("width", 0.0))
+        box_height = float(bbox.get("height", 0.0))
+    except (TypeError, ValueError):
+        return None
+    # 损坏/手改的 JSON 可能带 NaN/inf，int(round(...)) 会直接抛异常。
+    if not all(math.isfinite(value) for value in (x, y, box_width, box_height)):
+        return None
     x0 = int(round(x * width))
     y0 = int(round(y * height))
     x1 = int(round((x + box_width) * width))

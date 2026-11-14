@@ -224,6 +224,11 @@ def main() -> int:
         raise SystemExit(f"没有找到可处理的图片：{args.input}")
 
     output_root = args.output
+    input_root = args.input if args.input.is_dir() else args.input.parent
+    if output_root.resolve() == input_root.resolve():
+        raise SystemExit(
+            "--output 不能与输入目录相同：矫正图会以 JPEG 重新编码覆盖原图"
+        )
     output_root.mkdir(parents=True, exist_ok=True)
     report_path = args.report or (output_root / "metrics.json")
     if args.report is not None:
@@ -238,6 +243,8 @@ def main() -> int:
     for index, source in enumerate(inputs, start=1):
         relative = source.relative_to(base) if source != base else Path(source.name)
         target = unique_target(output_root, relative, taken)
+        if target.resolve() == source.resolve():
+            raise SystemExit(f"输出会覆盖原图，请更换 --output：{source}")
 
         image = load_bgr_image(source)
         if image is None:

@@ -31,6 +31,16 @@ from backend.vision.board import (
 )
 
 
+def test_zero_edge_contrast_cap_does_not_divide_by_zero() -> None:
+    """库级调用把封顶设成 0 时不能抛 ZeroDivisionError。"""
+
+    scene, _ = make_board_scene()
+
+    result = extract_board(scene, BoardOptions(edge_contrast_cap=0.0))
+
+    assert result.quality.passed in (True, False)
+
+
 def mask_iou(actual: np.ndarray, expected: np.ndarray) -> float:
     actual_mask = actual > 0
     expected_mask = expected > 0

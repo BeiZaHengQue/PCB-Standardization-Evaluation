@@ -6,10 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Query
 
 from backend.api.deps import ContainerDep, RequestIdDep
-from backend.api.responses import (
-    ANNOTATION_ERROR_RESPONSES,
-    JOB_ERROR_RESPONSES,
-)
+from backend.api.responses import ANNOTATION_ERROR_RESPONSES
 from backend.core.errors import (
     FILE_NOT_FOUND,
     MODEL_NOT_READY,
@@ -36,7 +33,7 @@ router = APIRouter(prefix="/kits", tags=["annotations"])
     "/{kit_id}/annotations/auto",
     response_model=SingleResponse[JobCreatedData],
     status_code=202,
-    responses=JOB_ERROR_RESPONSES,
+    responses=ANNOTATION_ERROR_RESPONSES,
 )
 def create_auto_annotation_job(
     kit_id: UUID,

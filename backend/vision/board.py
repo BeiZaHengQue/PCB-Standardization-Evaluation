@@ -845,14 +845,16 @@ def _content_mask(
         # 四边形贴着画面边缘（板占满画面）时取不到背景，保持原轮廓。
         return contour_mask
 
-    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
-    background = np.median(lab[ring], axis=0)
-    distance = np.linalg.norm(lab - background[None, None, :], axis=2)
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    background = np.median(lab[ring].astype(np.float32), axis=0)
+    distance = _distance_blocks(lab, background)
     threshold = max(
         opts.background_min_distance,
         float(np.percentile(distance[ring], 50)) * opts.background_distance_factor,
     )
-    background = _background_mask(image, contour_mask, distance, threshold, opts)
+    background = _background_mask(
+        image, contour_mask, distance, threshold, opts, lab=lab
+    )
     content = (distance > threshold) & ~background
     # 分割偶尔会把板边桌面并进轮廓；这些像素与外部桌面连通，由
     # ``_background_mask`` 识别，即使落在轮廓内也必须压黑。
@@ -862,22 +864,70 @@ def _content_mask(
     return _fill_small_gaps(board, quad_mask, outline, opts, background)
 
 
-def _background_wall(image: np.ndarray, opts: BoardOptions) -> np.ndarray:
-    """Lab 相邻像素差与 Canny 边缘构成的“墙”，膨胀后保证连续。"""
+def _distance_blocks(
+    lab: np.ndarray, background: np.ndarray, block: int = 256
+) -> np.ndarray:
+    """分块计算每个像素到背景色的 Lab 距离。
 
-    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
-    diff_h = np.linalg.norm(lab[:, 1:] - lab[:, :-1], axis=2)
-    diff_v = np.linalg.norm(lab[1:] - lab[:-1], axis=2)
-    wall = np.zeros(image.shape[:2], dtype=bool)
-    wall[:, 1:] |= diff_h > opts.background_wall_distance
-    wall[1:] |= diff_v > opts.background_wall_distance
+    原实现一次生成全图 float32 距离，36MP 图单张就要 144MB；分块后临时缓冲
+    只有 ``block`` 行。结果与整图 ``np.linalg.norm`` 逐像素一致。
+    """
+
+    height, width = lab.shape[:2]
+    out = np.empty((height, width), dtype=np.float32)
+    background_color = background.astype(np.float32)
+    for y0 in range(0, height, block):
+        chunk = lab[y0 : y0 + block].astype(np.float32) - background_color
+        out[y0 : y0 + block] = np.sqrt(
+            np.einsum("ijk,ijk->ij", chunk, chunk)
+        )
+    return out
+
+
+def _wall_blocks(
+    lab: np.ndarray, image: np.ndarray, opts: BoardOptions, block: int = 256
+) -> np.ndarray:
+    """分块计算 Lab 相邻像素差 + Canny 边缘构成的墙。
+
+    分块时向前多取一行/一列，保证块边界上的相邻差与整图计算一致。
+    """
+
+    height, width = lab.shape[:2]
+    wall = np.zeros((height, width), dtype=bool)
+    threshold = opts.background_wall_distance
+    for y0 in range(0, height, block):
+        start = max(0, y0 - 1)
+        chunk = lab[start : y0 + block].astype(np.float32)
+        if chunk.shape[0] > 1:
+            diff = np.linalg.norm(chunk[1:] - chunk[:-1], axis=2)
+            wall[start + 1 : y0 + block] |= diff > threshold
+    for x0 in range(0, width, block):
+        start = max(0, x0 - 1)
+        chunk = lab[:, start : x0 + block].astype(np.float32)
+        if chunk.shape[1] > 1:
+            diff = np.linalg.norm(chunk[:, 1:] - chunk[:, :-1], axis=2)
+            wall[:, start + 1 : x0 + block] |= diff > threshold
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     wall |= cv2.Canny(gray, opts.background_edge_low, opts.background_edge_high) > 0
     size = opts.background_wall_dilate * 2 + 1
-    return cv2.dilate(wall.astype(np.uint8), np.ones((size, size), np.uint8)) > 0
+    return (
+        cv2.dilate(wall.astype(np.uint8), np.ones((size, size), np.uint8)) > 0
+    )
 
 
-def _select_background_wall(image: np.ndarray, opts: BoardOptions) -> np.ndarray:
+def _background_wall(
+    image: np.ndarray, opts: BoardOptions, *, lab: np.ndarray | None = None
+) -> np.ndarray:
+    """Lab 相邻像素差与 Canny 边缘构成的“墙”，膨胀后保证连续。"""
+
+    if lab is None:
+        lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    return _wall_blocks(lab, image, opts)
+
+
+def _select_background_wall(
+    image: np.ndarray, opts: BoardOptions, *, lab: np.ndarray | None = None
+) -> np.ndarray:
     """选用于背景生长的墙：桌面噪声打满时改用平滑图的墙。
 
     桌面细纹理会在墙里留下密集成片的小孔，生长顺孔漏进板边，板边留一圈
@@ -885,7 +935,9 @@ def _select_background_wall(image: np.ndarray, opts: BoardOptions) -> np.ndarray
     真实板边被平滑后会残留明显边缘，此时保留原图墙，避免紧裁框跟着变化。
     """
 
-    wall = _background_wall(image, opts)
+    if lab is None:
+        lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    wall = _background_wall(image, opts, lab=lab)
     if opts.background_smooth_size < 3:
         return wall
     ring = _edge_ring(image.shape[:2], opts.background_edge_ring_ratio)
@@ -896,7 +948,9 @@ def _select_background_wall(image: np.ndarray, opts: BoardOptions) -> np.ndarray
     size = min(opts.background_smooth_size, min(image.shape[:2]) | 1)
     if size < 3:
         return wall
-    smooth_wall = _background_wall(cv2.medianBlur(image, size), opts)
+    smooth = cv2.medianBlur(image, size)
+    smooth_lab = cv2.cvtColor(smooth, cv2.COLOR_BGR2LAB)
+    smooth_wall = _background_wall(smooth, opts, lab=smooth_lab)
     if float(smooth_wall[ring].mean()) >= opts.background_noise_smooth_ratio:
         return wall
     return smooth_wall
@@ -921,6 +975,8 @@ def _background_mask(
     distance: np.ndarray,
     threshold: float,
     opts: BoardOptions,
+    *,
+    lab: np.ndarray | None = None,
 ) -> np.ndarray:
     """从画面边缘出发，沿颜色连续的桌面区域生长，标出板外背景。
 
@@ -938,7 +994,7 @@ def _background_mask(
     画面边缘取不到种子（板贴边）时返回空掩码，调用方沿用颜色判据。
     """
 
-    wall = _select_background_wall(image, opts)
+    wall = _select_background_wall(image, opts, lab=lab)
 
     background = _grow_from_edges(~wall)
     contour_area = int(np.count_nonzero(contour_mask))

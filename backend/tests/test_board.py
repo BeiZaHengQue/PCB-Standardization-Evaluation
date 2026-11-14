@@ -22,11 +22,13 @@ from backend.vision.board import (
     BoardOptions,
     _background_mask,
     _background_wall,
+    _distance_blocks,
     _edge_ring,
     _protrusion_mask,
     _quad_axis_aligned,
     _select_background_wall,
     _tighten_rectified,
+    _wall_blocks,
     extract_board,
 )
 
@@ -39,6 +41,51 @@ def test_zero_edge_contrast_cap_does_not_divide_by_zero() -> None:
     result = extract_board(scene, BoardOptions(edge_contrast_cap=0.0))
 
     assert result.quality.passed in (True, False)
+
+
+def test_distance_blocks_match_full_image() -> None:
+    """分块距离必须与整图 norm 一致，块边界不能漏算。"""
+
+    rng = np.random.default_rng(3)
+    lab = rng.integers(0, 256, size=(301, 257, 3), dtype=np.uint8)
+    background = np.array([40.0, 20.0, 130.0], dtype=np.float32)
+
+    full = np.linalg.norm(
+        lab.astype(np.float32) - background[None, None, :], axis=2
+    )
+    blocked = _distance_blocks(lab, background)
+
+    assert np.allclose(blocked, full, atol=1e-5)
+
+
+def test_wall_blocks_match_full_image() -> None:
+    """分块相邻差必须与整图一致，块交界处要看得到上一行/列。"""
+
+    rng = np.random.default_rng(5)
+    image = rng.integers(0, 256, size=(300, 260, 3), dtype=np.uint8)
+    options = BoardOptions()
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
+
+    diff_h = np.linalg.norm(lab[:, 1:] - lab[:, :-1], axis=2)
+    diff_v = np.linalg.norm(lab[1:] - lab[:-1], axis=2)
+    wall = np.zeros(image.shape[:2], dtype=bool)
+    wall[:, 1:] |= diff_h > options.background_wall_distance
+    wall[1:] |= diff_v > options.background_wall_distance
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    wall |= (
+        cv2.Canny(gray, options.background_edge_low, options.background_edge_high)
+        > 0
+    )
+    size = options.background_wall_dilate * 2 + 1
+    expected = (
+        cv2.dilate(wall.astype(np.uint8), np.ones((size, size), np.uint8)) > 0
+    )
+
+    blocked = _wall_blocks(
+        cv2.cvtColor(image, cv2.COLOR_BGR2LAB), image, options
+    )
+
+    assert np.array_equal(blocked, expected)
 
 
 def mask_iou(actual: np.ndarray, expected: np.ndarray) -> float:

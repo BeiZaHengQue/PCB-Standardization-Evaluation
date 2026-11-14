@@ -39,7 +39,7 @@
 - 重复位号校验：发布检查与标注确认（新增、PATCH 转确认/改位号、批量确认）共用同一规则，
   位号未知（`null`/空白）不参与；冲突提示带位号与冲突框定位
 - 确认框位置重叠提示：与同图已确认框 IoU ≥ 0.6 时返回 `warnings`，只警告不拦截
-- pytest 自动化测试（356 个用例，2026-11-09 全量通过）
+- pytest 自动化测试（370 passed / 14 skipped，2026-11-14 全量通过；skip 为拼接保留模块的接口层用例）
 
 **未实现**：BOM 解析、元件类型识别、`archived` 入口。
 面向前端的完整接口说明见
@@ -57,7 +57,9 @@
 ```text
 手机：   扫套件二维码 → 拍照/选图 → 直接上传到目标套件
 电脑：   创建套件（草稿）→ 本地选图上传 / 更换标准图
-草稿：   板面处理 → 冻结标准模板 → 自动标注候选框 → 人工增删/移动/缩放 → 确认标注 → 发布
+草稿：   上传标准图 → 确认后自动板面处理（记 standard_preparation）
+         → 自动标注候选框 → 人工增删/移动/缩放 → 确认标注
+         → 发布（只读检查 + 冻结模板 + 置 ready）
 检测页： 选已发布套件 → 上传待测图 → 逐张提交检测
 检测：   板面处理 → 对齐标准板 → 逐框元件评估 → 报告
 下线：   已发布套件要改标准侧，先从检测页下线（回到 annotating）
@@ -116,6 +118,17 @@
 .\.venv\Scripts\python.exe -m backend.main
 ```
 
+也可以一键启动后端和前端开发服务器（各开一个 PowerShell 窗口，关窗即停）：
+
+```powershell
+.\start.ps1                 # 后端 8765 + 前端 5173
+.\start.ps1 -Target backend # 只启后端
+.\start.ps1 -Restart        # 先停旧进程再启动
+.\start.ps1 -MobilePageUrl "http://192.168.1.5:5173/#/c/{token}"
+```
+
+VS Code 里已绑定 `Ctrl+Shift+B` 调用 `start.ps1`。
+
 启动后会打印本机地址和可用的局域网地址，手机浏览器直接打开局域网地址即可：
 
 ```text
@@ -127,7 +140,8 @@
 装了 `psutil`（`backend/requirements.txt` 已含）时按网卡名排除 VMware/Hyper-V/TUN 等
 虚拟网卡，只列真实局域网地址；**必须用项目 `.venv` 启动**，系统 Python 缺 `psutil`
 会把虚拟网卡地址排到前面，手机扫码连不上。缺 `psutil` 时仍会一并列出，以手机能打开的那个为准。
-端口与监听地址可用 `PCB_PORT`、`PCB_HOST` 覆盖。
+端口与监听地址可用 `PCB_PORT`、`PCB_HOST` 覆盖；完整环境变量清单与默认值见
+`backend/config/settings.py`（字段构造里逐项读取 `PCB_*`）。
 
 > 手机拍的照片必须保持原图上传，不要经过微信等应用的压缩转发，否则板面细节会丢失。
 
@@ -205,7 +219,7 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | ~~POST~~ | ~~`/api/v1/kits/{kit_id}/standard-image/from-stitch`~~（已下线） |
 | POST | `/api/v1/kits/{kit_id}/processing-jobs` |
 | GET | `/api/v1/processing-jobs/{job_id}` |
-| POST | `/api/v1/kits/{kit_id}/standard-template` |
+| POST | `/api/v1/kits/{kit_id}/standard-template`（手动重冻结，deprecated） |
 | POST | `/api/v1/kits/{kit_id}/detection-jobs` |
 | GET | `/api/v1/detection-jobs/{job_id}` |
 | GET | `/api/v1/detection-jobs/{job_id}/report` |
@@ -236,9 +250,9 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 - 接收手机常见图片：JPG/PNG 原样保存不缩放；HEIC/HEIF、MPO（Android/iPhone 多图
   JPEG）、WebP、AVIF、GIF、BMP、TIFF 转 JPEG（质量 95，分辨率不变）。服务端按 EXIF
   方向校正宽高；带透明通道的图合成到白底。
-- 标准图直传**不自动**跑板面处理/冻结模板/自动标注，由前端显式串
-  `processing-jobs` → `standard-template` → `annotations/auto`；待测图不修改标准图
-  或标准模板。
+- 标准图直传**不自动**跑板面处理/自动标注，由前端显式串
+  `processing-jobs` → `annotations/auto`；模板由发布（`publish`）冻结；
+  待测图不修改标准图或标准模板。
 - 同套件同用途重复上传按内容 SHA-256 去重：返回已有图片、`duplicate=true`、HTTP 200
   （新建仍 201）；去重只在套件内、同 `kind` 之间比对。
 - 已发布（`ready`）套件的待测图可以继续上传和删除；标准侧仍锁定。
@@ -282,7 +296,8 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
   调 `processing-jobs` 并轮询，成功即拿到 `result.standard_preparation` 的矫正图
   坐标；模板不在这里冻结，由发布（`POST /kits/{id}/publish`）检查通过后冻结并转
   `ready`。**当前实现**是用户点「确认并进入套件详情」时才触发处理、完成后跳套件
-  详情页，尚未做到会话 `consumed` 后自动处理并直接跳标注页（见 `docs/TODO.md`）。
+  详情页，尚未做到会话 `consumed` 后自动处理并直接跳标注页（改造清单见
+  `docs/前端改动说明_流程修正_20261114.md`）。
   详见 [`docs/扫码直传方案.md`](docs/扫码直传方案.md) 1.1。
 - 二维码内容在创建时固定为局域网地址：请求 Host 只有确实挂在本机网卡上才采信，
   否则回退到默认路由网卡 IP（换网络后浏览器仍带旧网段地址时，不会生成手机打不开
@@ -314,8 +329,9 @@ Invoke-RestMethod http://127.0.0.1:8765/api/v1/system/capabilities | ConvertTo-J
 - `runtime`：Python 版本、PyTorch 是否可导入、CUDA 是否可用、GPU 名称。
 - `dependencies`：把已安装包版本与 `backend/requirements.txt` 的 `==` 固定版本逐项对照，
   返回 `missing` / `version_mismatch` 明细；`status` 为 `ok`、`mismatch` 或 `unavailable`。
-- `detector`、`camera`、`stitching`、`checks`：分别探测模型权重、相机设备、SIFT 和评估器；
+- `detector`、`camera`、`checks`：分别探测模型权重、相机设备和评估器；
   未实现或缺少硬件时明确返回 `not_ready` / `failed`，不会假装可用。
+  （拼接能力字段已于 2026-11-14 移除。）
 
 服务启动时也会执行同一份依赖检查，不一致时直接写警告日志。安装依赖只以
 `backend/requirements.txt` 为准。
@@ -347,7 +363,7 @@ DELETE /api/v1/camera/sessions/{session_id}/captures/{capture_id}
 - 打开中或已关闭的会话都可以删除；同时删除元数据、文件登记和 JPEG 文件。
 - 剩余帧的 `sequence` 重新连续编号为 `1..N`，后续新拍摄从 `N+1` 继续。
 - 未知会话返回 `404 camera_session_not_found`；未知帧返回 `404 file_not_found`。
-- 删除正在被排队/运行拼接任务引用的帧，会让该任务以 `stitching_failed` / `details.reason=capture_missing` 失败，需重新提交任务。
+- 删除正在被排队/运行拼接任务引用的帧，会让该任务以 `stitching_failed` / `details.reason=capture_missing` 失败（拼接已下线，仅保留模块行为）。
 
 ## 图像拼接
 
@@ -370,60 +386,23 @@ DELETE /api/v1/camera/sessions/{session_id}/captures/{capture_id}
 - 已用 18 组真实采集会话复调：15 组通过；剩余 3 组为拍摄本身的问题
   （相邻帧重叠约 5% 漏拍，或相邻两帧几何关系不一致），不是阈值问题。
 
-### 拼接任务接口
+### 拼接接口（已下线，实现保留）
 
-```text
-POST /api/v1/kits/{kit_id}/stitching-jobs
-GET  /api/v1/stitching-jobs/{job_id}
-GET  /api/v1/jobs/{job_id}
-POST /api/v1/kits/{kit_id}/standard-image/from-stitch
-```
+拼接自 2026-11-14 起已从产品流程摘除：
 
-- 创建请求：`{"capture_ids": ["uuid", "..."], "set_as_standard": false}`，返回 `202`。
-- `capture_ids` 的顺序就是拍摄顺序；相邻拍摄必须在空间上连续且有重叠。引擎会在此基础上
-  自动补配预测重叠 ≥15% 的非相邻帧对，额外帧对配准失败只丢弃该边。
-- 至少 2 张；重复、非 UUID、不属于任何采集会话的 `capture_id` 返回 `422`。
-- 任务在单工作线程中串行执行，避免与相机抓帧线程抢满 CPU；状态和进度写入 `data/jobs/{job_id}.json`。
-- 轮询 `GET /api/v1/stitching-jobs/{job_id}`，状态为 `queued`、`running`、`succeeded`、`failed`。
-  `POST /api/v1/jobs/{job_id}/cancel` 会直接删除任务记录与 run 目录（运行中的任务在阶段检查点删除），
-  因此不会产生 `cancelled` 终态；轮询收到 `404` 即表示任务已取消。
-- 失败时 `error.code` 为 `stitching_failed`，`error.details.reason` 给出具体原因，`error.details.quality` 给出数值指标，失败诊断图 URL 在 `error.details.diagnostic_image_url`。
-- 成功时 `result` 包含 `image_id`、尺寸、`relative_url`、质量摘要和诊断图 URL；拼接图会追加到套件图片列表，`kind=standard_stitched`。
-- 无论成功还是失败，逐帧/逐对指标都会写成质量 JSON：
-  `data/kits/{kit_id}/standard/runs/{时间}_{任务短ID}/stitched/stitching_quality_*.json`，
-  接口通过 `result.quality_report_url`（成功）或 `error.details.quality_report_url`（失败）返回。
-  内容包括 `capture_ids`、本次生效的 `options`、每帧清晰度/亮度，以及每对的
-  `matches`、`inliers`、`inlier_ratio`、`overlap_ratio`、`overlap_correlation`、`reprojection_error`，
-  可直接用于记录成功率和复调阈值。该 JSON 不进入套件图片列表。
-- `from-stitch` 只接受“本套件中已成功的拼接任务产出的图片”；其他图片返回 `422 image_quality_rejected`，避免把任意图片冒充拼接结果。
-- 服务重启时，遗留的 `queued`/`running` 任务统一标记为 `failed`，错误码 `job_interrupted`；需重新提交。
-- 拼接质量门槛不能自动证明“PCB 已拍全”；前端仍需展示拼接结果供人工确认，必要时补拍重拼。
+- `POST /kits/{id}/stitching-jobs`、`GET /stitching-jobs/{id}`、
+  `POST /kits/{id}/standard-image/from-stitch` 三个路由**不再注册**，调用返回 `404`
+- 板面处理与检测任务不再接受 `capture_ids`
+- 实现完整保留在 `backend/vision/stitcher.py`、`backend/services/stitching_service.py`、
+  `backend/services/stitching_jobs.py`、`backend/api/v1/stitching.py`，
+  重新启用步骤见 `docs/拼接重新启用_20261114.md`
 
-### 手动测试拼接（当前没有前端时）
+上一节「拼接引擎」描述的是保留实现的算法与质量口径，当前产品流程不调用。
 
-用 `tools/stitching_selftest.py` 直接驱动相机与拼接接口。终端 1 启动后端：
+### 手动测试拼接（当前不可用）
 
-```powershell
-.\.venv\Scripts\python.exe -m backend.main
-```
-
-终端 2 运行自测（脚本默认请求 1280×720；本机显微镜是 `USB Camera`，即 index 1）：
-
-```powershell
-.\.venv\Scripts\python.exe tools\stitching_selftest.py --device 1 --process
-```
-
-> 不要用 `--width 640 --height 480` 采集拼接素材：部分 16:9 相机在 4:3 模式下会把画面非等比压缩，采集图本身就会纵向拉长，拼接只是如实保留。若相机不接受 1280×720，脚本会打印提示。
-
-1. 脚本打开相机会话，并用浏览器打开实时预览页；先固定曝光和对焦。
-2. 脚本打印驱动报告帧率、像素格式和实测读取帧率。预览页约 15 FPS；若实测读取明显更高而预览仍卡，瓶颈在预览页；若实测也低，瓶颈在相机模式或驱动。
-3. 按蛇形顺序移动 PCB，相邻两张保留约 30%–50% 重叠；低于 15% 会直接以 `overlap_insufficient` 失败，移动幅度过大也会表现为 `geometry_inconsistent`，这是拍摄重叠问题，不应通过放宽门槛绕开。
-4. 每移动一次按 Enter 拍摄；拍错输入 `d` 删除上一张；输入 `q` 结束拍摄并自动创建套件、提交拼接任务。
-5. 成功后脚本把拼接图、诊断图和拼接质量 JSON（含逐帧/逐对指标）下载到 `data/selftest/` 并打开；失败时打印 `reason`、每对相邻帧的匹配指标，并下载诊断图与质量 JSON。
-6. 加 `--process` 时，拼接成功后会继续提交板面处理任务，下载矫正图并打印板面质量与告警，可直接验证“拼接 → 提取矫正”链路。
-7. 退出时关闭相机会话，采集帧保留。`--keep-session` 保留会话，`--no-browser` 不自动打开图片，`--help` 查看全部参数。
-
-脚本不会自动把拼接图设为标准图；需要时再调用 `from-stitch`。
+拼接接口不注册，`tools/stitching_selftest.py` 暂时跑不通；按
+`docs/拼接重新启用_20261114.md` 恢复后再使用。
 
 ## 板面处理、标准模板与检测报告
 
@@ -435,36 +414,37 @@ GET  /api/v1/processing-jobs/{job_id}
 GET  /api/v1/jobs/{job_id}
 ```
 
-创建请求二选一：
+创建请求只接受单张图片：
 
 ```json
 {"image_id": "uuid"}
-{"capture_ids": ["uuid", "uuid"]}
 ```
 
-- `image_id` 必须是本套件图片列表中的图片；`capture_ids` 至少 2 帧，顺序即拍摄顺序。
-- 多帧输入先拼接，再对拼接图提取/矫正板面；单张输入直接提取/矫正。
-- 成功结果包含 `preparation_id`、`rectified_image_url`、来源图片/拼接图、板面质量与告警；
-  输入为 `capture_ids` 时另有 `stitching_quality_report_url`，指向与拼接任务相同的质量 JSON。
+- `image_id` 必须是本套件图片列表中的图片；`capture_ids` 已不再接受。
+- 成功结果包含 `preparation_id`、`standard_preparation`、`rectified_image_url`、
+  来源图片、板面质量与告警。
 - 矫正图按板面真实外轮廓保留形状（圆角、缺口、圆形等），默认紧裁到板面四边、板外像素填白；`board.quad` 只是矫正坐标系，`board.contour` 是真实轮廓。板内贴近板边、被分割误判成背景的深色元件（蜂鸣器、黑色接插件）会按四边形外侧估出的背景色补回；与背景同色的隔离柱、白色按键帽按缺口面积补回（单个缺口 ≤ 四边形面积 9%，圆形板按圆度排除），都不会被当成背景填掉。
 - 矫正图和拼接图、诊断图分别登记；矫正图不追加到套件图片列表。
 - 处理结果持久化在套件 `preparations.json`，可被标准模板冻结复用。
 
 ### 冻结标准模板
 
+**2026-11-12 起冻结只在发布时发生**：处理标准图只写套件 `standard_preparation`；
+`POST /kits/{kit_id}/publish` 检查通过后用该 preparation 冻结模板并置 `ready`。
+
+手动接口保留但已标 `deprecated=true`，只用于诊断：
+
 ```text
 POST /api/v1/kits/{kit_id}/standard-template
-```
-
-```json
 {"preparation_id": "uuid"}
 ```
 
-- 从板面处理结果生成带版本的 `standard_template`，并让标准图指向模板来源图。
-- 冻结后套件状态变为 `annotating`；再次冻结同一套件版本号递增。
-- 已发布（`ready`）的套件需先 `POST /kits/{kit_id}/unpublish` 才能冻结/更换模板。
-- 重新上传/更换标准图会清空旧模板，避免检测继续使用失效坐标基准。
-- 返回 `template`、`image` 和告警。来源图片已不在套件列表时返回 `standard_source_image_missing` 告警。
+- 冻结后模板版本递增，套件标准图指向模板来源图，`standard_preparation`
+  同步为被冻结的 preparation。
+- 已发布（`ready`）的套件需先 `POST /kits/{kit_id}/unpublish` 才能冻结。
+- 重新上传/更换标准图会清空旧模板与 `standard_preparation`。
+- 返回 `template`、`image` 和告警。来源图片已不在套件列表时返回
+  `standard_source_image_missing` 告警。
 
 ### 检测任务
 
@@ -475,18 +455,17 @@ GET  /api/v1/detection-jobs/{job_id}/report
 GET  /api/v1/jobs/{job_id}
 ```
 
-创建请求三选一：
+创建请求二选一：
 
 ```json
 {"preparation_id": "uuid"}
 {"image_id": "uuid"}
-{"capture_ids": ["uuid", "uuid"]}
 ```
 
 - 套件尚未冻结模板且没有旧标准图时返回 `409 kit_not_ready`。
 - 检测先加载已冻结模板，再处理待测板；模板特征在进程内按模板 ID 缓存。
-- 成功结果包含模板/准备/来源 ID、`rectified_image_url`、`stitched_image_url`、
-  对齐图、叠加图、`report_file_id`/`report_url`、`evaluation` 与各阶段质量。
+- 成功结果包含模板/准备/来源 ID、`rectified_image_url`、对齐图、叠加图、
+  `report_file_id`/`report_url`、`evaluation` 与各阶段质量。
 - 失败时保留阶段码 `normalize_reference_board_failed` /
   `normalize_moving_board_failed` / `normalize_alignment_failed`，
   `details.reason` 指明阶段，`details.quality` 给出完整指标和已生成产物 URL。
@@ -526,7 +505,7 @@ GET /api/v1/kits/{kit_id}/detection-records/{record_id}
 - 报告记录套件、模板版本、检测来源、各阶段质量、产物 URL 与告警。
 - `evaluation.status=available` 时 `items` 给出逐框结论（`pass`/`shifted`/`changed`/
   `unknown`）、归一化互相关分数、180° 匹配分与偏移量；`scoring` 给出四维分数、
-  缺陷列表与总分（口径见 `docs/plans/评分规则评审_20261111.md` 第 7 节）。
+  缺陷列表与总分（口径见 `docs/评分规则评审_20261111.md` 第 7 节）。
   出现 `unknown` 时 `scoring.score=null`，必须先人工复核。
 - `evaluation.status=no_annotations`：没有 `confirmed` 标注可评估，先补齐标注。
   标注不在模板坐标系时 `reason=annotations_not_in_template_coordinates`。
@@ -604,7 +583,7 @@ if result.quality.passed:
     aligned = result.aligned_image      # 待测板，与标准板同高宽
 ```
 
-- 两张输入都应是包含完整 PCB 板及周围背景的图（标准图或拼接图）。
+- 两张输入都应是包含完整 PCB 板及周围背景的图（标准图；历史拼接图按普通图片处理）。
 - 成功时 `aligned_image` 与 `reference_image` 同尺寸，可直接交给 `RegionEvaluator`。
 - 失败时 `quality.stage` 指明阶段（`reference_board` / `moving_board` / `alignment`），
   `quality.cause_code` 保留板提取/对齐的原始失败码；不返回半成品图像。
@@ -697,13 +676,19 @@ models/
 └── checkpoint/          # 检测权重，Git LFS 跟踪（*.pt 等）
 docs/
 ├── 前端接口文档.md        # 面向前端同事的唯一接口文档
+├── 前端接口需求.md
+├── 扫码直传方案.md
+├── 前端改动说明_流程修正_20261114.md  # 给前端同事的 6 处流程改法
+├── 拼接重新启用_20261114.md          # 拼接保留模块的恢复步骤
+├── 评分规则评审_20261111.md          # 装配质量评分口径（第 7 节为确认稿）
+├── 审计报告_20261114.md              # 全量代码/文档审计（2026-11-14）
 └── ARCHITECTURE.md
 tools/
 ├── run_tests.py                    # 统一测试入口，留存 data/test_runs 记录
-├── stitching_selftest.py           # 手动拼接自测（相机）
+├── stitching_selftest.py           # 手动拼接自测（拼接已下线，当前不可用）
 ├── detection_selftest.py           # 手动检测自测（不需要相机）
 ├── board_selftest.py               # 板面提取/矫正自测
-├── product_flow_selftest.py        # 真实 HTTP 单图全流程自测（拼接需显式 --sessions）
+├── product_flow_selftest.py        # 真实 HTTP 单图全流程自测（--sessions 拼接模式暂不可用）
 ├── eval_generalization_selftest.py # 多板型泛化对比（网格标注）
 ├── stage_c_selftest.py             # 两条输入路径一致性
 └── detector_smoke.py               # 权重加载冒烟检查
@@ -721,14 +706,15 @@ tools/
 - 后端默认不托管静态文件；`frontend/src` 的 Vue 工程需独立 `npm run dev`，
   需要同源托管构建产物时用 `PCB_FRONTEND_DIR` 指向它（未设置或目录不存在则不挂载）。
   联调时的跨域白名单只覆盖 `127.0.0.1` / `localhost`。
-- 拼接质量门槛已用 18 组真实 PCB 采集会话复调（15 组通过），但样本仍只有两块板；
+- 拼接已从产品流程摘除（2026-11-14），以下三条仅描述保留的实现与历史验证结果：
+  拼接质量门槛已用 18 组真实 PCB 采集会话复调（15 组通过），但样本仍只有两块板；
   换板、换镜头或改变拍摄距离后需重新验证。
 - 任务默认由单工作线程串行执行（`PCB_JOB_WORKER_COUNT`，默认 1，多线程未实测）；
   没有优先级调度；取消运行中任务只在阶段检查点生效（`detect_prepared` 内部无法打断），
   真实生效延迟待真实相机实测。
-- “拍全 PCB”不能仅凭拼接自动保证；当前依赖质量门槛、拼接结果预览和人工确认。
+- “拍全 PCB”不能仅凭拼接自动保证；当前产品流程依赖上传前人工确认整板完整。
 - 相机采集只支持当前机器的普通 UVC 摄像头；不保证所有相机都支持分辨率、曝光/对焦锁定。
-- 不要再以 640×480 采集拼接素材：16:9 相机可能非等比压缩画面，导致拼接结果纵向拉长；后端默认请求 1280×720，必要时用 `PCB_CAMERA_WIDTH`/`PCB_CAMERA_HEIGHT` 覆盖。
+- 历史拼接素材不要用 640×480：16:9 相机可能非等比压缩画面，导致拼接结果纵向拉长；后端默认请求 1280×720，必要时用 `PCB_CAMERA_WIDTH`/`PCB_CAMERA_HEIGHT` 覆盖。
 - OpenCV 不提供设备友好名称，`name` 返回 `null`，不伪造设备名。
 - 没有 BOM 解析；标注的 `bom_match` 字段保留但始终为空，不伪造位号匹配。
 - 检测报告已接入元件评估（归一化互相关 + 分类别阈值），但 `SolderJoint` 在跨板上

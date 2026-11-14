@@ -68,7 +68,7 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/api/v1/jobs.py` | 通用任务查询、任务列表、取消排队任务 |
 | `backend/services/stitching_jobs.py` | 拼接任务与 from-stitch 入口；**2026-11-14 起保留模块，产品不引用**，重新启用见 `docs/拼接重新启用_20261114.md` |
 | `backend/api/v1/stitching.py` | 创建/查询拼接任务、把拼接图设为标准图；**路由已不注册**，保留待重新启用 |
-| `backend/api/v1/processing.py` | 创建/查询板面处理任务、冻结标准模板 |
+| `backend/api/v1/processing.py` | 创建/查询板面处理任务、手动冻结标准模板（deprecated） |
 | `backend/api/v1/detection.py` | 创建/查询检测任务、读取检测报告 |
 
 ## 请求生命周期
@@ -115,6 +115,7 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
 
 - 每次任务产出一个独立目录：`{标准|待测}/runs/{时间}_{任务短ID}/`，时间前缀保证按时间排序，
   短 ID 对应 `data/jobs/{job_id}.json`，人工浏览时无需再对照 UUID。
+- 拼接已从产品流程摘除（2026-11-14），新任务不再产生 `stitched/` 目录；历史拼接数据仍可读取。
 - 旧版目录（`kits/{kit}/images/*`、`camera/sessions/{session_id}/captures/*`）仍可读取；
   文件实际位置以 `file_registry` 的 `relative_path` 为准，因此目录调整不影响既有数据。
 - `run.json` 只供人工排查，不登记 `file_registry`，也不通过 API 暴露；写失败只记日志，不影响任务结果。
@@ -122,6 +123,8 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
 - `file_registry.json` 只保存相对 `data/` 的路径；访问时 `resolve()` 并校验仍在 `data/` 内。
 - JSON 写入使用同目录临时文件 + `os.replace`，避免读到半截文件。
 - 写入失败不静默返回空数据：损坏 JSON 会抛 `StorageError`，最终表现为 500 并记录日志。
+  列表扫描（`kit_store.list_all`、`camera_store.list_sessions`、`job_store.list_jobs`）
+  会跳过损坏文件并记日志，避免单个坏文件拖垮整体列表或启动。
 - 图片上传失败时回滚：登记表、`images.json`、物理文件按顺序清理。
 - 套件删图（2026-11-06 一期起）走「图片回收站」：待测图连同标注、处理记录、派生矫正图
   与模型结果快照移入 `data/trash/images/{kit_id}/{entry_id}/`（含 `meta.json`、

@@ -58,6 +58,7 @@ def get_processing_job(
     response_model=SingleResponse[StandardTemplateData],
     status_code=201,
     responses=DETECTION_ERROR_RESPONSES,
+    deprecated=True,
 )
 def freeze_standard_template(
     kit_id: UUID,
@@ -65,6 +66,12 @@ def freeze_standard_template(
     container: ContainerDep,
     request_id: RequestIdDep,
 ) -> SingleResponse[StandardTemplateData]:
+    """手动重冻结标准模板（诊断用途）。
+
+    产品流程只在 ``POST /kits/{id}/publish`` 里冻结模板；这个接口保留给排查与
+    工具使用，前端发布不再调用，计划在前端流程修正验收后下线。
+    """
+
     result = container.job_service.freeze_standard_template(
         str(kit_id), payload.preparation_id
     )

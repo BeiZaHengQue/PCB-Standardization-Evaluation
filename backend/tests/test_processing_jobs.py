@@ -369,6 +369,54 @@ def test_publish_blocks_annotations_outside_rectified_image(
     assert published.json()["data"]["status"] == "ready"
 
 
+def test_manual_freeze_syncs_standard_preparation(
+    processing_client: TestClient,
+) -> None:
+    """手动重冻结后，套件坐标系必须跟模板一致，不能留着旧的 preparation。"""
+
+    client = processing_client
+    kit = create_kit(client)
+    standard = upload_scene(
+        client, kit["id"], make_board_scene()[0], "standard.png"
+    )
+
+    first = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+    assert first["status"] == "succeeded", first
+    first_preparation = first["result"]["preparation_id"]
+    frozen = client.post(
+        f"/api/v1/kits/{kit['id']}/standard-template",
+        json={"preparation_id": first_preparation},
+    )
+    assert frozen.status_code == 201, frozen.text
+
+    second = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+    assert second["status"] == "succeeded", second
+    second_preparation = second["result"]["preparation_id"]
+    assert second_preparation != first_preparation
+
+    # 手动切回第一份 preparation，套件坐标系必须跟着回退。
+    back = client.post(
+        f"/api/v1/kits/{kit['id']}/standard-template",
+        json={"preparation_id": first_preparation},
+    )
+    assert back.status_code == 201, back.text
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["standard_preparation"]["preparation_id"] == first_preparation
+    assert detail["standard_template"]["preparation_id"] == first_preparation
+
+
 def test_published_kit_rejects_standard_reprocessing(
     processing_client: TestClient,
 ) -> None:

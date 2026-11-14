@@ -609,6 +609,12 @@ class JobService:
         self.assert_kit_idle(kit["id"])
         template = self.template_service.freeze(kit_id, preparation_id)
         source_image_id = template.get("source_image_id")
+        # 手动重冻结同样要把套件坐标系同步到这份 preparation，避免发布检查
+        # 继续拿旧的 standard_preparation 校验标注（模板与套件字段不一致）。
+        if source_image_id:
+            self._record_standard_preparation(
+                kit["id"], str(source_image_id), preparation_id
+            )
         image = (
             self.image_service.get_image_asset(kit["id"], str(source_image_id))
             if source_image_id

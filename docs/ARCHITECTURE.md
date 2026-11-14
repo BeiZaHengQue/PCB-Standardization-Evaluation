@@ -286,7 +286,9 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
   并把 `standard_image` 指向来源图。模板是检测的坐标基准。
 - **2026-11-12 起冻结只在发布时发生**：处理标准图只写 `standard_preparation`，
   `KitService.publish` 检查通过后把该 preparation 冻结成模板（`preparation_id`
-  未变则跳过）；`POST /kits/{id}/standard-template` 只作为手动重冻结入口保留。
+  未变则跳过）；`POST /kits/{id}/standard-template` 只作为手动重冻结入口保留，
+  OpenAPI 已标 `deprecated=true`，冻结后同步 `standard_preparation`，计划在前端
+  流程修正验收后下线。
   标注坐标系的判定顺序是 `standard_preparation` → `standard_template`
   （`KitService._answer_rectified_image_id`），发布检查用它拦错位标注。
 - 检测创建前校验套件有模板或旧标准图，来源二选一：

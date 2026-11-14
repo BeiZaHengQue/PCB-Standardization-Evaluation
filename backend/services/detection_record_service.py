@@ -459,10 +459,13 @@ class DetectionRecordService:
 def _source_summary(
     payload: dict[str, Any], image_id: str | None
 ) -> dict[str, Any]:
-    captures = list(payload.get("capture_ids") or [])
-    if captures:
-        kind = "captures"
-    elif payload.get("preparation_id"):
+    """本次检测的来源摘要。
+
+    2026-11-14 起拼接已从产品流程摘除，新记录只会是 image / preparation；
+    ``kind=captures`` 与 ``capture_count`` 只为读取历史记录保留。
+    """
+
+    if payload.get("preparation_id"):
         kind = "preparation"
     else:
         kind = "image"
@@ -470,5 +473,5 @@ def _source_summary(
         "kind": kind,
         "image_id": image_id or payload.get("image_id"),
         "preparation_id": payload.get("preparation_id"),
-        "capture_count": len(captures),
+        "capture_count": 0,
     }

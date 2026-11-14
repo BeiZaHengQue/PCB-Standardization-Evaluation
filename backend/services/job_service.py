@@ -118,6 +118,10 @@ class JobService:
         canonical_kit = self.stitching_service.validate_captures(
             kit_id, capture_ids
         )
+        if set_as_standard:
+            # 设标准图会清空模板与标准侧标注，已发布套件必须先下线。
+            kit = self.kit_service.get(canonical_kit)
+            self.kit_service.assert_editable(kit, action="设置标准图")
         created = self._create_job(
             job_type="stitching",
             kit_id=canonical_kit,
@@ -161,6 +165,9 @@ class JobService:
             if asset is None:
                 raise AppError(404, FILE_NOT_FOUND, "未找到该套件的图片")
             self.image_service.resolve_file(canonical_image)
+            if str((kit.get("standard_image") or {}).get("id") or "") == canonical_image:
+                # 重新处理标准图会改写标注坐标系，已发布套件必须先下线。
+                self.kit_service.assert_editable(kit, action="重新处理标准板")
             image_id = canonical_image
 
         created = self._create_job(
@@ -806,6 +813,8 @@ class JobService:
             if job["payload"].get("set_as_standard"):
                 try:
                     kit = self.kit_service.get(job["kit_id"])
+                    # 任务排队期间套件可能已被发布，执行前再校验一次。
+                    self.kit_service.assert_editable(kit, action="设置标准图")
                     self.image_service.replace_standard_image(kit, stitched.asset)
                 except Exception:
                     logger.exception(
@@ -847,6 +856,9 @@ class JobService:
                     },
                 error=None,
             )
+        except _JobCancelled:
+            logger.info("拼接任务被取消，删除任务与产物 job_id=%s", job_id)
+            self._discard_job(job_id)
         except PipelineError as exc:
             self._fail(job_id, exc.code, exc.message, exc.details)
         except AppError as exc:
@@ -940,6 +952,9 @@ class JobService:
                 result=result,
                 error=None,
             )
+        except _JobCancelled:
+            logger.info("板面处理任务被取消，删除任务与产物 job_id=%s", job_id)
+            self._discard_job(job_id)
         except PipelineError as exc:
             self._fail(job_id, exc.code, exc.message, exc.details)
         except AppError as exc:
@@ -1187,6 +1202,8 @@ class JobService:
                     job["payload"].get("replace_existing_candidates")
                 ),
             )
+            # 推理是同步长操作，至少返回后补一次取消检查，别把结果落成任务。
+            self._raise_if_cancelled(job_id)
             self._update(
                 job_id,
                 status="succeeded",
@@ -1207,6 +1224,9 @@ class JobService:
                 result["reused"],
                 result["replaced"],
             )
+        except _JobCancelled:
+            logger.info("自动标注任务被取消，删除任务与产物 job_id=%s", job_id)
+            self._discard_job(job_id)
         except AppError as exc:
             self._fail(job_id, exc.code, exc.message, exc.details)
         except Exception:

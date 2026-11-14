@@ -466,3 +466,29 @@ def test_stitching_warnings_are_tagged_with_stage(
     warnings = job["result"]["quality"]["warnings"]
     assert any(warning["code"] == "duplicate_capture" for warning in warnings)
     assert all(warning["stage"] == "stitching" for warning in warnings)
+
+
+def test_stitching_set_standard_rejected_for_published_kit(
+    stitching_client: TestClient, camera_backend: FakeCameraBackend
+) -> None:
+    """已发布套件带 set_as_standard 的拼接任务在创建时就拒绝，不白跑拼接。"""
+
+    client = stitching_client
+    kit = create_kit(client)
+    session_id = open_session(client)["session_id"]
+    capture_ids = capture_tiles(
+        client, camera_backend, session_id, make_serpentine_tiles(make_pcb_canvas())
+    )
+    # 直接构造已发布状态：这里只验证发布保护分支，不重复走发布流程。
+    store = client.app.state.container.kit_store
+    stored = store.require(kit["id"])
+    stored["status"] = "ready"
+    store.save(stored)
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/stitching-jobs",
+        json={"capture_ids": capture_ids, "set_as_standard": True},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "kit_published_locked"

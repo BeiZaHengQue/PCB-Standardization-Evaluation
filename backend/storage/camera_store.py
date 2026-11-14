@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import threading
 from pathlib import Path
@@ -10,6 +11,8 @@ from backend.config.settings import Settings
 from backend.core.errors import StorageError
 from backend.storage.json_store import JsonFile
 from backend.utils.time import timestamp_slug
+
+logger = logging.getLogger(__name__)
 
 
 class CameraStore:
@@ -63,7 +66,12 @@ class CameraStore:
                 path = directory / "session.json"
                 if not path.is_file():
                     continue
-                data = JsonFile(path).read({})
+                try:
+                    data = JsonFile(path).read({})
+                except StorageError:
+                    # 单个会话文件损坏不能让相机服务起不来，跳过它。
+                    logger.exception("跳过损坏的会话文件 path=%s", path)
+                    continue
                 if isinstance(data, dict) and data:
                     sessions.append(data)
         return sessions

@@ -1,13 +1,21 @@
 from __future__ import annotations
 
+import logging
 import shutil
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from backend.config.settings import Settings
-from backend.core.errors import KIT_NOT_FOUND, VALIDATION_ERROR, AppError
+from backend.core.errors import (
+    KIT_NOT_FOUND,
+    VALIDATION_ERROR,
+    AppError,
+    StorageError,
+)
 from backend.storage.json_store import JsonFile
+
+logger = logging.getLogger(__name__)
 
 
 class KitStore:
@@ -94,7 +102,12 @@ class KitStore:
             kit_file = entry / "kit.json"
             if not kit_file.exists():
                 continue
-            kit = JsonFile(kit_file).read({})
+            try:
+                kit = JsonFile(kit_file).read({})
+            except StorageError:
+                # 单个套件文件损坏不能拖垮整个列表，记日志后跳过。
+                logger.exception("跳过损坏的套件文件 path=%s", kit_file)
+                continue
             if isinstance(kit, dict) and kit.get("id"):
                 kits.append(kit)
         return kits

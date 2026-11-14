@@ -10,6 +10,8 @@ from uuid import UUID, uuid4
 from backend.config.settings import Settings
 from backend.core.errors import (
     DETECTION_RECORD_NOT_FOUND,
+    DETECTION_RECORD_RESTORE_CONFLICT,
+    TRASH_RECORD_NOT_FOUND,
     VALIDATION_ERROR,
     AppError,
     StorageError,
@@ -22,8 +24,6 @@ from backend.storage.trash_store import TrashStore
 from backend.utils.time import now_iso
 
 logger = logging.getLogger(__name__)
-
-TRASH_RECORD_NOT_FOUND = "trash_record_not_found"
 
 
 class DetectionRecordService:
@@ -251,7 +251,7 @@ class DetectionRecordService:
             if any(item.get("id") == canonical for item in records):
                 raise AppError(
                     409,
-                    TRASH_RECORD_NOT_FOUND,
+                    DETECTION_RECORD_RESTORE_CONFLICT,
                     "该记录已存在，无需还原",
                 )
             # 先移 run 目录：目标冲突会在这里失败，避免后续登记写脏。

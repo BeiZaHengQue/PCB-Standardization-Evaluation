@@ -136,6 +136,13 @@ class KitService:
         self._freeze_answer_for_publish(kit)
         # 冻结会补写模板与标准图，重新读盘再置发布态，避免用旧快照覆盖。
         kit = self.store.require(kit_id)
+        if not kit.get("standard_template"):
+            # publish_check 已保证有坐标系，走到这里说明冻结没有落盘，不能放过。
+            raise AppError(
+                500,
+                INTERNAL_ERROR,
+                "发布冻结标准模板失败，请重试",
+            )
         kit["status"] = "ready"
         kit["updated_at"] = now_iso()
         self.store.save(kit)
@@ -271,6 +278,17 @@ class KitService:
         if not kit.get("standard_image"):
             blocking.append(Issue(code="standard_image_missing", message="套件尚未设置标准图"))
 
+        # 发布态必须带可判卷的坐标系：标准图最近一次矫正结果，或已冻结模板。
+        # 两者都没有时，检测只能退回原图坐标系，评分会恒为空，所以发布前拦下。
+        rectified_image_id = _answer_rectified_image_id(kit)
+        if kit.get("standard_image") and not rectified_image_id:
+            blocking.append(
+                Issue(
+                    code="standard_preparation_missing",
+                    message="标准图还没有完成板面矫正，请先确认图片并等待处理完成",
+                )
+            )
+
         confirmed = [
             annotation
             for annotation in annotations
@@ -290,7 +308,6 @@ class KitService:
 
         # 答案必须落在判卷基准上：标注的坐标系就是标准图最近一次矫正的结果。
         # 在原图上标的框评测阶段会被整批跳过，必须在发布时拦下来。
-        rectified_image_id = _answer_rectified_image_id(kit)
         if rectified_image_id:
             misplaced = [
                 annotation

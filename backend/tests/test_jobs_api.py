@@ -198,6 +198,26 @@ def test_deleted_job_is_skipped_when_worker_starts(client: TestClient) -> None:
     assert client.get(f"/api/v1/jobs/{job['id']}").status_code == 404
 
 
+def test_cancelled_running_job_is_discarded_not_failed(
+    client: TestClient, monkeypatch
+) -> None:
+    """运行中取消：runner 抛取消信号后任务与产物一起删除，不标成 failed。"""
+
+    from backend.services.job_service import _JobCancelled
+
+    kit = create_kit(client)
+    job = _seed_job(client, kit["id"], job_type="processing", status="running")
+    service = client.app.state.container.job_service
+
+    def raise_cancelled(*_args, **_kwargs):
+        raise _JobCancelled()
+
+    monkeypatch.setattr(service.pipeline, "run_standard", raise_cancelled)
+    service._run_processing(job["id"])
+
+    assert client.get(f"/api/v1/jobs/{job['id']}").status_code == 404
+
+
 def test_delete_kit_blocked_by_active_jobs(client: TestClient) -> None:
     kit = create_kit(client)
     job = _seed_job(client, kit["id"], status="running")

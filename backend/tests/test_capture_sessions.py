@@ -13,6 +13,7 @@ from backend.tests.helpers import (
     add_confirmed_annotation,
     create_kit,
     make_image,
+    mark_standard_prepared,
     upload_standard_image,
 )
 
@@ -245,6 +246,7 @@ def test_published_kit_capture_allows_detection_only(
     image = upload_standard_image(
         client, kit["id"], auto_annotate=False
     )["image"]
+    mark_standard_prepared(client, kit["id"])
     add_confirmed_annotation(client, kit["id"], image["id"])
 
     # 待测图码在发布前生成，发布后仍能继续上传（检测页补图）。

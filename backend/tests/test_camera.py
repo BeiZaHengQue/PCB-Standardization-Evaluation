@@ -527,6 +527,24 @@ def test_open_session_left_by_crash_is_marked_closed_on_startup(
     assert session["last_error"] == "server_restarted"
 
 
+def test_corrupted_session_file_does_not_block_startup(
+    settings: Settings,
+) -> None:
+    """单个 session.json 损坏时相机服务仍能启动，列表跳过坏会话。"""
+
+    broken = settings.camera_sessions_dir / "broken-session"
+    broken.mkdir(parents=True)
+    (broken / "session.json").write_text("{not json", encoding="utf-8")
+
+    with TestClient(
+        create_app(settings, camera_backend=FakeCameraBackend(make_frame()))
+    ):
+        pass
+
+    # 服务启动过程中会扫描会话目录；坏文件被跳过，不阻止启动。
+    assert CameraStore(settings).list_sessions() == []
+
+
 def test_unknown_session_and_validation_errors(camera_client: TestClient) -> None:
     missing = camera_client.get(
         "/api/v1/camera/sessions/00000000-0000-0000-0000-000000000000"

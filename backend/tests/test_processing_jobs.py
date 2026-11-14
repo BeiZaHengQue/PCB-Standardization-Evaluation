@@ -370,6 +370,38 @@ def test_publish_blocks_annotations_outside_rectified_image(
     assert published.json()["data"]["status"] == "ready"
 
 
+def test_published_kit_rejects_standard_reprocessing(
+    processing_client: TestClient,
+) -> None:
+    """已发布套件不能重新处理标准图：会改写标注坐标系，必须先下线。"""
+
+    client = processing_client
+    kit = create_kit(client)
+    standard = upload_scene(
+        client, kit["id"], make_board_scene()[0], "standard.png"
+    )
+    processing = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+    assert processing["status"] == "succeeded", processing
+    add_confirmed_annotation(
+        client, kit["id"], processing["result"]["rectified_image_id"]
+    )
+    assert client.post(f"/api/v1/kits/{kit['id']}/publish").status_code == 200
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/processing-jobs",
+        json={"image_id": standard["image"]["id"]},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "kit_published_locked"
+
+
 def test_processing_from_captures_stitches_before_extracting(
     tmp_path,
 ) -> None:

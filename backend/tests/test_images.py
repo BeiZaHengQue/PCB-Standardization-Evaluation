@@ -13,6 +13,7 @@ from backend.tests.helpers import (
     add_confirmed_annotation,
     create_kit,
     make_image,
+    mark_standard_prepared,
     upload_detection_image,
     upload_standard_image,
 )
@@ -617,6 +618,7 @@ def test_published_kit_allows_detection_image_changes(
 
     kit = create_kit(client)
     image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    mark_standard_prepared(client, kit["id"])
     add_confirmed_annotation(client, kit["id"], image["id"])
     published = client.post(f"/api/v1/kits/{kit['id']}/publish")
     assert published.status_code == 200, published.text
@@ -667,6 +669,7 @@ def test_published_kit_rejects_restoring_standard_image(
     current = upload_standard_image(
         client, kit["id"], data=make_image(color=(90, 90, 90)), auto_annotate=False
     )["image"]
+    mark_standard_prepared(client, kit["id"])
     add_confirmed_annotation(client, kit["id"], current["id"])
     assert client.post(f"/api/v1/kits/{kit['id']}/publish").status_code == 200
 

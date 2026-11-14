@@ -66,6 +66,9 @@ PROCESSING_FAILED = "processing_failed"
 PROCESSING_BOARD_FAILED = "processing_board_failed"
 REPORT_NOT_FOUND = "report_not_found"
 DETECTION_RECORD_NOT_FOUND = "detection_record_not_found"
+# 回收站里的检测记录：条目不存在，或还原时同 id 记录已存在（冲突）。
+TRASH_RECORD_NOT_FOUND = "trash_record_not_found"
+DETECTION_RECORD_RESTORE_CONFLICT = "detection_record_restore_conflict"
 DETECTION_FAILED = "detection_failed"
 ANNOTATION_NOT_FOUND = "annotation_not_found"
 # 已确认标注的位置冻结；要移动先取消确认（status 改为 candidate）。

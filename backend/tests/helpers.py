@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import io
+from uuid import uuid4
 
 import cv2
 import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
+
+from backend.utils.time import now_iso
 
 
 def make_pcb_canvas(width: int = 900, height: int = 700, seed: int = 7) -> np.ndarray:
@@ -524,3 +527,42 @@ def upload_detection_image(
     )
     assert response.status_code == 201, response.text
     return response.json()["data"]
+
+
+def mark_standard_prepared(client: TestClient, kit_id: str) -> dict:
+    """登记一条标准图板面处理结果，供发布流程用例免跑真实视觉处理。
+
+    ``rectified_image_id`` 复用标准图自身：标注坐标系只比较图片 id，
+    标注仍可建在标准图上。真实处理链路由 ``test_processing_jobs`` 覆盖。
+    """
+
+    container = client.app.state.container
+    kit = container.kit_service.get(kit_id)
+    standard = kit["standard_image"]
+    record = {
+        "id": str(uuid4()),
+        "kit_id": kit["id"],
+        "source_image_id": standard["id"],
+        "source_kind": standard.get("kind", "standard_uploaded"),
+        "rectified_image_id": standard["id"],
+        "rectified_image_url": standard["relative_url"],
+        "width": standard.get("width"),
+        "height": standard.get("height"),
+        "board": {},
+        "options": {},
+        "created_at": now_iso(),
+    }
+    container.kit_store.add_preparation(kit["id"], record)
+    container.kit_service.set_standard_preparation(
+        kit,
+        {
+            "preparation_id": record["id"],
+            "source_image_id": record["source_image_id"],
+            "rectified_image_id": record["rectified_image_id"],
+            "rectified_image_url": record["rectified_image_url"],
+            "width": record["width"],
+            "height": record["height"],
+            "created_at": record["created_at"],
+        },
+    )
+    return record

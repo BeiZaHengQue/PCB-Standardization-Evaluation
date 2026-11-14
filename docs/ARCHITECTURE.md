@@ -153,7 +153,7 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
 - 处理标准图（板面矫正）：`draft` / `annotating` 时把结果写进 `standard_preparation`
   （`draft` → `annotating`），**不冻结模板**；`ready` 套件被 `assert_editable` 拦下
 - 冻结标准模板：仅 `draft` / `annotating` → `annotating`；模板版本递增
-- **发布 = 检查 + 冻结**（2026-11-12）：`publish` 先跑 `publish_check`（5 条阻断 +
+- **发布 = 检查 + 冻结**（2026-11-12）：`publish` 先跑 `publish_check`（6 条阻断 +
   1 条警告，见 `KitService.publish_check`），通过后用 `standard_preparation` 冻结
   模板再置 `ready`；发布后标准图、模板、标注锁定，要改先下线。下线只改状态回
   `annotating`，标准图/模板/标注/待测图都保留
@@ -165,6 +165,8 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
 `publish_check` 是详情响应中的只读计算结果，当前规则：
 
 - 无标准图 → `standard_image_missing`
+- 有标准图但没有板面矫正结果（`standard_preparation` 与 `standard_template` 都为空）
+  → `standard_preparation_missing`：发布态必须带可判卷的坐标系
 - 无 `confirmed` 标注 → `no_confirmed_annotations`
 - 已确认标注位号重复 → `duplicate_reference_designator`（位号未知/空位号不参与；
   每个重复位号一条，`details` 带位号与冲突框的 `annotation_id`/`image_id`/`bbox_norm`）。
@@ -318,7 +320,8 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
   被摘除的 `file_registry` 登记项和关联的 `preparations.json` 记录；
   `file_id` 保持不变，还原时按反向顺序写回。
 - 还原先移回 run 目录，再写回登记、任务、处理记录与记录条目；目标已存在时
-  直接失败，避免写脏。条目损坏或记录已存在时返回 `trash_record_not_found`。
+  直接失败，避免写脏。条目不存在返回 `trash_record_not_found`；还原时记录已存在
+  返回 `detection_record_restore_conflict`。
 - 过期清理（`PCB_TRASH_RETENTION_DAYS`，默认 7 天）在启动时与每次删除/还原后
   各跑一次；`list`、`restore`、彻底删、清空都按套件隔离。
 - 套件删除不走回收站：套件目录与任务 JSON 直接物理删除，该套件已进回收站的

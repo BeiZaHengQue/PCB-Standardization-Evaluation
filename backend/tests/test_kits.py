@@ -3,9 +3,11 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.config.settings import Settings
 from backend.tests.helpers import (
     add_confirmed_annotation,
     create_kit,
+    mark_standard_prepared,
     upload_standard_image,
 )
 
@@ -175,6 +177,23 @@ def test_kits_survive_app_restart(client: TestClient, client_factory) -> None:
     assert response.json()["data"]["name"] == "持久化套件"
 
 
+def test_list_kits_skips_corrupted_kit_file(
+    client: TestClient, settings: Settings
+) -> None:
+    """单个 kit.json 损坏时套件列表仍然可用，坏套件被跳过。"""
+
+    create_kit(client, "正常套件")
+    broken_dir = settings.kits_dir / "broken-kit"
+    broken_dir.mkdir(parents=True)
+    (broken_dir / "kit.json").write_text("{not json", encoding="utf-8")
+
+    response = client.get("/api/v1/kits")
+
+    assert response.status_code == 200
+    names = [kit["name"] for kit in response.json()["data"]]
+    assert names == ["正常套件"]
+
+
 def test_standard_image_updates_kit_state_and_publish_check(client: TestClient) -> None:
     kit = create_kit(client)
 
@@ -187,7 +206,38 @@ def test_standard_image_updates_kit_state_and_publish_check(client: TestClient) 
     blocking_codes = {
         issue["code"] for issue in detail["publish_check"]["blocking_issues"]
     }
+    assert blocking_codes == {"no_confirmed_annotations", "standard_preparation_missing"}
+
+    # 完成板面矫正后坐标系就位，只剩缺少确认标注。
+    mark_standard_prepared(client, kit["id"])
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    blocking_codes = {
+        issue["code"] for issue in detail["publish_check"]["blocking_issues"]
+    }
     assert blocking_codes == {"no_confirmed_annotations"}
+
+
+def test_publish_requires_standard_preparation(client: TestClient) -> None:
+    """没有板面矫正结果时不能发布：否则检测退回原图坐标系、评分恒空。"""
+
+    kit = create_kit(client)
+    image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    add_confirmed_annotation(client, kit["id"], image["id"])
+
+    blocked = client.post(f"/api/v1/kits/{kit['id']}/publish")
+    assert blocked.status_code == 409
+    codes = {
+        issue["code"]
+        for issue in blocked.json()["error"]["details"]["blocking_issues"]
+    }
+    assert codes == {"standard_preparation_missing"}
+
+    mark_standard_prepared(client, kit["id"])
+    published = client.post(f"/api/v1/kits/{kit['id']}/publish")
+    assert published.status_code == 200, published.text
+    data = published.json()["data"]
+    assert data["status"] == "ready"
+    assert data["standard_template"] is not None
 
 
 def test_publish_requires_confirmed_annotations_and_unpublish_restores_annotating(
@@ -195,6 +245,7 @@ def test_publish_requires_confirmed_annotations_and_unpublish_restores_annotatin
 ) -> None:
     kit = create_kit(client)
     image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    mark_standard_prepared(client, kit["id"])
 
     blocked = client.post(f"/api/v1/kits/{kit['id']}/publish")
     assert blocked.status_code == 409
@@ -233,6 +284,7 @@ def test_publish_rejects_duplicate_reference_designators(
 ) -> None:
     kit = create_kit(client)
     image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    mark_standard_prepared(client, kit["id"])
     add_confirmed_annotation(
         client, kit["id"], image["id"], reference_designator="R1"
     )
@@ -266,6 +318,7 @@ def test_publish_check_ignores_annotations_without_designator(
 
     kit = create_kit(client)
     image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    mark_standard_prepared(client, kit["id"])
     add_confirmed_annotation(client, kit["id"], image["id"])
     add_confirmed_annotation(
         client,
@@ -296,6 +349,7 @@ def test_duplicate_designator_reports_conflicting_boxes(
 
     kit = create_kit(client)
     image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    mark_standard_prepared(client, kit["id"])
     first = add_confirmed_annotation(
         client, kit["id"], image["id"], reference_designator="R1"
     )
@@ -338,6 +392,7 @@ def test_published_kit_rejects_standard_image_replacement(
 ) -> None:
     kit = create_kit(client)
     image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    mark_standard_prepared(client, kit["id"])
     add_confirmed_annotation(client, kit["id"], image["id"])
     assert client.post(f"/api/v1/kits/{kit['id']}/publish").status_code == 200
 
@@ -356,6 +411,7 @@ def test_published_kit_rejects_metadata_and_annotation_changes(
 ) -> None:
     kit = create_kit(client)
     image = upload_standard_image(client, kit["id"], auto_annotate=False)["image"]
+    mark_standard_prepared(client, kit["id"])
     annotation = add_confirmed_annotation(client, kit["id"], image["id"])
     assert client.post(f"/api/v1/kits/{kit['id']}/publish").status_code == 200
 

@@ -32,7 +32,7 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/main.py` | `create_app()` 工厂；唯一 Web 启动入口 |
 | `backend/api/middleware.py` | CORS、每请求 UUID、`X-Request-ID`、日志上下文 |
 | `backend/api/errors.py` | `AppError`、校验错误、HTTP 错误、未预期异常的统一定制 |
-| `backend/api/v1/system.py` | 能力自检（Python/torch/CUDA、依赖、相机、拼接、检测器） |
+| `backend/api/v1/system.py` | 能力自检（Python/torch/CUDA、依赖、相机、检测器） |
 | `backend/api/v1/kits.py` | 套件 CRUD |
 | `backend/api/v1/images.py` | 标准图/待测图上传、图片列表、上传限流读取 |
 | `backend/api/v1/files.py` | 按 `file_id` 返回已登记文件 |
@@ -40,11 +40,11 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/services/kit_service.py` | 套件状态、视图组装、标准图/标准模板切换、发布前检查（只读计算） |
 | `backend/services/image_service.py` | 图片校验、落盘、登记、回滚、按文件 ID 解码 |
 | `backend/services/artifact_service.py` | 派生图/来源图/JSON 报告统一写盘、登记与回滚 |
-| `backend/services/stitching_service.py` | 采集帧校验、读取、拼接、保存拼接图与诊断图 |
+| `backend/services/stitching_service.py` | 采集帧校验、读取、拼接、保存拼接图与诊断图；**2026-11-14 起保留但不被产品代码引用** |
 | `backend/services/preparation_service.py` | 板面提取/矫正、保存矫正图与 `preparations.json` 记录 |
 | `backend/services/template_service.py` | 冻结/读取标准模板，按模板 ID 缓存标准板特征，兼容旧标准图 |
 | `backend/services/detection_service.py` | 已准备待测板对齐到标准模板，输出对齐图/叠加图/质量 |
-| `backend/services/processing_pipeline.py` | 顺序编排拼接、板面准备、检测对齐；只负责进度与失败阶段映射 |
+| `backend/services/processing_pipeline.py` | 顺序编排板面准备与检测对齐；只负责进度与失败阶段映射 |
 | `backend/services/quality_review.py` | `review_required` 判定：质量未通过、命中配置的风险告警码，或闭环残差超阈值 |
 | `backend/services/warning_tags.py` | 告警统一补来源阶段，保留上游更具体标记 |
 | `backend/services/report_service.py` | 生成并保存带溯源信息的检测报告 JSON |
@@ -62,11 +62,12 @@ vision/     纯图像算法（独立于 Web 与存储）
 | `backend/services/camera_service.py` | 采集会话、后台抓帧线程、单帧保存、预览、关闭与重启恢复 |
 | `backend/storage/camera_store.py` | 会话 JSON、采集帧 JPEG 的原子落盘 |
 | `backend/api/v1/camera.py` | 相机设备、会话、拍摄、帧列表、预览、关闭路由 |
-| `backend/services/job_service.py` | 单工作线程任务执行（拼接/板面处理/检测/自动标注）、输入校验、结果落盘、进度持久化、任务列表与排队任务取消、重启中断恢复 |
+| `backend/services/job_service.py` | 单工作线程任务执行（板面处理/检测/自动标注）、输入校验、结果落盘、进度持久化、任务列表与排队任务取消、重启中断恢复 |
 | `backend/services/container.py` | 组合根：按依赖顺序装配存储、基础服务、流水线与任务层 |
 | `backend/storage/job_store.py` | `data/jobs/{job_id}.json` 的原子读写 |
 | `backend/api/v1/jobs.py` | 通用任务查询、任务列表、取消排队任务 |
-| `backend/api/v1/stitching.py` | 创建/查询拼接任务、把拼接图设为标准图 |
+| `backend/services/stitching_jobs.py` | 拼接任务与 from-stitch 入口；**2026-11-14 起保留模块，产品不引用**，重新启用见 `docs/拼接重新启用_20261114.md` |
+| `backend/api/v1/stitching.py` | 创建/查询拼接任务、把拼接图设为标准图；**路由已不注册**，保留待重新启用 |
 | `backend/api/v1/processing.py` | 创建/查询板面处理任务、冻结标准模板 |
 | `backend/api/v1/detection.py` | 创建/查询检测任务、读取检测报告 |
 
@@ -202,7 +203,11 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
 - 连续读帧失败达到阈值时，会话标记 `closed`，`last_error` 记录原因，后续拍摄/预览返回 409。
 - 进程重启时，持久化为 `open` 的会话统一改为 `closed`、`last_error=server_restarted`；已拍帧仍可读取和用于后续拼接。
 
-## 拼接引擎
+## 拼接引擎（保留模块）
+
+> 2026-11-14 起拼接已从产品流程摘除：本节与下一节描述的实现保留在仓库中，
+> 但不被产品代码引用，路由不注册。重新启用见
+> `docs/拼接重新启用_20261114.md`。
 
 - 输入是按拍摄顺序排列的图像列表；相邻拍摄必须在空间上连续且有重叠。引擎先配准相邻帧，
   再用顺序链预测的非相邻帧对补成帧对图；只要相邻帧配准成功，图就必然连通。
@@ -242,7 +247,7 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
 - 任一对相邻帧失败则整体失败，保留诊断图、匹配数、内点数、重叠率、重投影误差和明确失败原因。
   匹配诊断图只在最后一对成功帧或失败帧上渲染，避免为每个帧对都做一次 `drawMatches`。
 
-## 拼接任务
+## 拼接任务（保留模块）
 
 - HTTP 层只做参数校验和任务创建；实际拼接在 `ThreadPoolExecutor(max_workers=job_worker_count)` 中执行，默认 1 个工作线程，避免与相机抓帧线程争抢 CPU。
 - 创建任务时先校验套件、`capture_ids` 数量/重复/归属和采集帧文件存在，再写 `data/jobs/{job_id}.json`，最后提交执行器；只有已持久化的任务才会执行。
@@ -264,16 +269,15 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
 
 ## 板面处理流水线
 
-- 输入二选一：单张套件图片，或至少 2 帧采集帧；多帧先调用 `StitchingService` 拼接。
+- 输入：单张套件图片（2026-11-14 起拼接已从产品流程摘除，不再接受采集帧）。
 - `PreparationService` 只接收图像，调用 `extract_board` 得到矫正板、真实外轮廓、
   四边形/外接框、旋转角、单应矩阵和质量；失败时抛 `PreparationError`，由流水线映射阶段码。
 - 矫正图按真实外轮廓压暗板外像素（缺口、圆角、异形边都保留），`quad` 只用于
   确定旋转/透视坐标系；`mask` 按外轮廓填充，`contour` 随 `preparations.json` 持久化。
 - 矫正图以 JPEG 95 写入本次任务的 `runs/{运行目录}/processed/` 并登记文件表，但不追加 `images.json`；
   处理记录写入 `preparations.json`，包含 `preparation_id`、来源、板面几何和选项。
-- 单张输入和多帧输入共用同一条准备路径；拼接产物本身仍会进入套件图片列表。
-- 标准板处理失败码为 `processing_board_failed`，阶段 `preparing`；
-  多帧拼接失败沿用 `stitching_failed`。
+- 板面准备路径只处理单张输入；拼接产物（历史数据）可按普通图片进入处理。
+- 标准板处理失败码为 `processing_board_failed`，阶段 `preparing`。
 
 ## 标准模板与检测
 
@@ -285,10 +289,10 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
   未变则跳过）；`POST /kits/{id}/standard-template` 只作为手动重冻结入口保留。
   标注坐标系的判定顺序是 `standard_preparation` → `standard_template`
   （`KitService._answer_rectified_image_id`），发布检查用它拦错位标注。
-- 检测创建前校验套件有模板或旧标准图，来源三选一：
-  `preparation_id`（复用已准备板）、`image_id`（套件图片）、`capture_ids`（多帧先拼接）。
+- 检测创建前校验套件有模板或旧标准图，来源二选一：
+  `preparation_id`（复用已准备板）、`image_id`（套件图片）。
 - `ProcessingPipeline.run_detection` 只做顺序与阶段映射：
-  加载模板 →（可选拼接）→ 板面准备 → `DetectionService.detect_prepared`。
+  加载模板 → 板面准备 → `DetectionService.detect_prepared`。
   服务之间不互相调用；流水线把板面失败映射为 `normalize_moving_board_failed`，
   对齐失败映射为 `normalize_alignment_failed`。
 - `TemplateService` 按 `(template_id, AlignOptions)` 缓存模板矫正图与 SIFT 特征，
@@ -337,7 +341,7 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
 ## 能力自检
 
 - `GET /api/v1/system/capabilities` 不返回静态配置：Python/torch/CUDA 由当前进程探测，
-  相机调用 `CameraService.list_devices()`，拼接检查 `cv2.SIFT_create()`，模型权重扫描 `models/`。
+  相机调用 `CameraService.list_devices()`，模型权重扫描 `models/`。
 - 依赖对照读取 `backend/requirements.txt` 的 `package==version`，与
   `importlib.metadata.version()` 比较；缺失和版本不一致都进入 `issues`。
 - 启动时执行同一份依赖检查并写警告日志；接口探测失败只影响对应字段，不抛 500。

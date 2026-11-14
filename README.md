@@ -17,13 +17,12 @@
 - 套件图片列表、已登记文件访问
 - 本地 JSON + 目录持久化，重启后数据仍在
 - 相机设备枚举、采集会话、JPEG 快照预览、逐帧保存、单帧删除与关闭释放
-- 离线图像拼接引擎（SIFT/FLANN/RANSAC 帧对图、最大生成树定位、按帧选区合成、质量门槛、失败诊断）
-- 异步拼接任务：持久化、进度查询、重启中断恢复、失败原因与诊断图
-- 把成功拼接结果设为套件标准图
-- 系统能力与依赖自检（真实探测 Python/PyTorch/CUDA、相机、SIFT、模型权重）
+- 离线图像拼接引擎（SIFT/FLANN/RANSAC 帧对图、最大生成树定位、按帧选区合成、质量门槛、失败诊断）——**保留模块，2026-11-14 起不在产品流程中**
+- 异步拼接任务与「把拼接图设为标准图」——保留实现，路由已不注册
+- 系统能力与依赖自检（真实探测 Python/PyTorch/CUDA、相机、模型权重）
 - 测试图对齐到标准图坐标系（SIFT/FLANN/RANSAC、质量指标、双色叠加图）
 - PCB 板提取与旋转/透视矫正
-- 板面处理任务：单张图片或多帧采集 → 可选拼接 → 提取/矫正板面，保存可复用准备结果
+- 板面处理任务：单张图片 → 提取/矫正板面，保存可复用准备结果
 - 标准模板冻结：从板面准备结果生成带版本的模板，检测只消费已冻结模板
 - 异步检测任务：加载标准模板 → 处理待测板 → 对齐，输出对齐图、叠加图与 JSON 报告
 - 检测报告：记录来源、模板版本、各阶段质量、产物与逐框元件评估结论
@@ -51,7 +50,9 @@
 
 ### 业务流程（当前实现）
 
-拼接能力保留，但当前流程不再使用它。图片直接传进目标套件：
+相机采集与拼接的实现都保留在仓库里，但当前流程不使用；拼接自 2026-11-14 起
+已从产品代码中断开关联（路由不注册、请求不再收 `capture_ids`），重新启用见
+`docs/拼接重新启用_20261114.md`。图片直接传进目标套件：
 
 ```text
 手机：   扫套件二维码 → 拍照/选图 → 直接上传到目标套件
@@ -76,8 +77,9 @@
 
 当前边界：
 
-- 拼接任务只负责“多帧拼成一张完整图”，板面处理是独立的 `processing-job`；
-- 单张图片若已覆盖整块板，直接提交板面处理，不需要拼接；
+- 拼接实现保留在 `backend/vision/stitcher.py`、`backend/services/stitching_service.py`
+  与 `backend/services/stitching_jobs.py`，产品代码不引用；
+- 单张图片若已覆盖整块板，直接提交板面处理；
 - 标准模板是检测的坐标基准，检测不会重新提取标准图；
 - 自动标注产出元件类别候选框（默认权重为 14 类：色环电阻、LED灯、电容、芯片、蜂鸣器、
   开关、引脚、三极管、贴片电阻、发光二极管、电源接口、数码屏幕、接口、二极管），
@@ -198,9 +200,9 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | GET | `/api/v1/jobs` |
 | GET | `/api/v1/jobs/{job_id}` |
 | POST | `/api/v1/jobs/{job_id}/cancel` |
-| POST | `/api/v1/kits/{kit_id}/stitching-jobs` |
-| GET | `/api/v1/stitching-jobs/{job_id}` |
-| POST | `/api/v1/kits/{kit_id}/standard-image/from-stitch` |
+| ~~POST~~ | ~~`/api/v1/kits/{kit_id}/stitching-jobs`~~（已下线） |
+| ~~GET~~ | ~~`/api/v1/stitching-jobs/{job_id}`~~（已下线） |
+| ~~POST~~ | ~~`/api/v1/kits/{kit_id}/standard-image/from-stitch`~~（已下线） |
 | POST | `/api/v1/kits/{kit_id}/processing-jobs` |
 | GET | `/api/v1/processing-jobs/{job_id}` |
 | POST | `/api/v1/kits/{kit_id}/standard-template` |
@@ -223,7 +225,8 @@ Python、命令、耗时、退出码）、`stdout.log`、`junit.xml`。`--` 之�
 | POST | `/api/v1/kits/{kit_id}/annotations/bulk-review` |
 | GET | `/api/v1/kits/{kit_id}/model-result` |
 
-相机与拼接接口后端保留，但当前业务流程不使用，前端不再加入口。
+相机接口后端保留，但当前业务流程不使用，前端不再加入口。拼接接口自 2026-11-14
+起已不注册，调用返回 404。
 
 ### 图片上传（直接进套件）
 

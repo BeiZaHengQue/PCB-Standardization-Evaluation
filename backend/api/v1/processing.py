@@ -32,7 +32,6 @@ def create_processing_job(
 ) -> SingleResponse[JobCreatedData]:
     created = container.job_service.create_processing_job(
         str(kit_id),
-        capture_ids=payload.capture_ids or None,
         image_id=payload.image_id,
     )
     return SingleResponse[JobCreatedData](

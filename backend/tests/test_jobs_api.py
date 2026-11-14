@@ -337,7 +337,7 @@ def test_processing_job_submission_reuses_active_job(client: TestClient) -> None
         client,
         kit["id"],
         job_type="processing",
-        payload={"capture_ids": [], "image_id": image_id},
+        payload={"image_id": image_id},
     )
 
     response = client.post(

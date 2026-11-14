@@ -193,6 +193,9 @@ def test_detection_job_normalizes_and_reuses_standard_cache(
     assert generic.json()["data"]["type"] == "detection"
 
 
+@pytest.mark.skip(
+    reason="拼接已从产品流程摘除（2026-11-14），capture_ids 路径不再可用"
+)
 def test_detection_accepts_three_inputs_with_consistent_reports(tmp_path) -> None:
     """阶段 D：三条检测输入结果一致，报告同构。
 
@@ -335,6 +338,108 @@ def test_detection_accepts_three_inputs_with_consistent_reports(tmp_path) -> Non
             }, name
             for warning in report["warnings"]:
                 assert set(warning) >= {"code", "message", "stage"}, name
+
+
+def test_detection_accepts_preparation_and_image_inputs_with_consistent_reports(
+    detection_client: TestClient,
+) -> None:
+    """阶段 D（拼接摘除后）：准备板与单图两条检测输入结果一致，报告同构。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    standard = upload_scene(
+        client, kit["id"], make_board_scene()[0], "standard.png"
+    )
+    standard_job = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+    assert standard_job["status"] == "succeeded", standard_job
+    freeze_template(client, kit["id"], standard_job["result"]["preparation_id"])
+
+    moving = upload_moving_scene(
+        client,
+        kit["id"],
+        make_board_scene(offset=(20, 10))[0],
+        "moving.png",
+    )
+    prepared = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": moving["image"]["id"]}
+        )["job_id"],
+    )
+    assert prepared["status"] == "succeeded", prepared
+
+    jobs: dict[str, dict] = {}
+    jobs["preparation"] = wait_for_detection_job(
+        client,
+        submit_detection_payload(
+            client,
+            kit["id"],
+            {"preparation_id": prepared["result"]["preparation_id"]},
+        )["job_id"],
+    )
+    jobs["image"] = wait_for_detection_job(
+        client,
+        submit_detection_job(client, kit["id"], moving["image"]["id"])["job_id"],
+    )
+
+    for name, job in jobs.items():
+        assert job["status"] == "succeeded", (name, job)
+        assert job["result"]["quality"]["alignment"]["passed"] is True
+
+    # 对齐画布由标准模板决定：两条路径尺寸必须完全一致。
+    dimensions = {
+        (job["result"]["width"], job["result"]["height"])
+        for job in jobs.values()
+    }
+    assert len(dimensions) == 1, dimensions
+
+    aligned: dict[str, np.ndarray] = {}
+    for name, job in jobs.items():
+        response = client.get(job["result"]["aligned_image_url"])
+        assert response.status_code == 200
+        image = cv2.imdecode(
+            np.frombuffer(response.content, np.uint8), cv2.IMREAD_COLOR
+        )
+        assert image is not None
+        aligned[name] = image
+
+    baseline = aligned["preparation"]
+    for name, image in aligned.items():
+        assert image.shape == baseline.shape, (name, image.shape)
+        mean_abs = float(
+            np.abs(image.astype(np.int16) - baseline.astype(np.int16)).mean()
+        )
+        # 阶段 C 实测 JPEG 往返 mean_abs ≤3.27/255；留余量。
+        assert mean_abs <= 5.0, (name, mean_abs)
+
+    reports: dict[str, dict] = {}
+    for name, job in jobs.items():
+        response = client.get(f"/api/v1/detection-jobs/{job['id']}/report")
+        assert response.status_code == 200, response.text
+        reports[name] = response.json()["data"]["report"]
+
+    key_sets = {frozenset(report) for report in reports.values()}
+    assert len(key_sets) == 1, key_sets
+    for name, report in reports.items():
+        assert report["report_version"] == 1, name
+        assert report["evaluation"]["status"] == "no_annotations", name
+        assert report["evaluation"]["items"] == [], name
+        assert set(report["stages"]) == {"preparation", "alignment"}, name
+        assert set(report["artifacts"]) == {
+            "source_image_url",
+            "rectified_image_url",
+            "aligned_image_url",
+            "overlay_image_url",
+        }, name
+        for warning in report["warnings"]:
+            assert set(warning) >= {"code", "message", "stage"}, name
 
 
 def test_detection_requests_are_validated(detection_client: TestClient) -> None:

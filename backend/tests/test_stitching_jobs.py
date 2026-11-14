@@ -19,6 +19,14 @@ from backend.tests.test_camera import (
 from backend.tests.test_stitcher import make_pcb_canvas, make_serpentine_tiles
 from backend.utils.time import now_iso
 
+pytestmark = pytest.mark.skip(
+    reason=(
+        "拼接已从产品流程摘除（2026-11-14），实现保留在 "
+        "backend/services/stitching_jobs.py 与 backend/api/v1/stitching.py；"
+        "重新启用后移除本标记"
+    )
+)
+
 
 @pytest.fixture()
 def camera_backend() -> FakeCameraBackend:

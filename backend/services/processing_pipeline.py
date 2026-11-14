@@ -28,7 +28,6 @@ from backend.services.preparation_service import (
     PreparationService,
 )
 from backend.services.run_workspace import RunWorkspace
-from backend.services.stitching_service import StitchArtifact, StitchingService
 from backend.services.template_service import PreparedTemplate
 from backend.services.warning_tags import with_stage
 
@@ -43,21 +42,20 @@ RECORD_SOURCE_KIND = "detection_record_source"
 
 @dataclass(frozen=True, slots=True)
 class ProcessingSource:
-    """一次流程的输入来源；四选一。
+    """一次流程的输入来源；三选一。
 
     ``file_id`` 用于检测入口从未分配池进图：图片先复制进记录目录再登记成
     文件，不挂到套件 ``images.json``，所以只能按文件表加载。
+
+    2026-11-14 起拼接已从产品流程摘除，不再支持 ``capture_ids``。
     """
 
-    capture_ids: tuple[str, ...] = ()
     image_id: str | None = None
     preparation_id: str | None = None
     file_id: str | None = None
 
     @property
     def kind(self) -> str:
-        if self.capture_ids:
-            return "captures"
         if self.preparation_id:
             return "preparation"
         if self.file_id:
@@ -70,7 +68,6 @@ class StandardProcessingOutcome:
     kit_id: str
     source_image: dict[str, Any]
     preparation: PreparationArtifact
-    stitched: StitchArtifact | None = None
 
     @property
     def source_image_id(self) -> str:
@@ -83,7 +80,6 @@ class DetectionFlowOutcome:
     source_image: dict[str, Any] | None
     preparation: PreparationArtifact
     detection: DetectionOutcome
-    stitched: StitchArtifact | None = None
     template: PreparedTemplate | None = None
 
 
@@ -98,13 +94,11 @@ class ProcessingPipeline:
         self,
         kit_service: KitService,
         image_service: ImageService,
-        stitching_service: StitchingService,
         preparation_service: PreparationService,
         detection_service: DetectionService,
     ) -> None:
         self.kit_service = kit_service
         self.image_service = image_service
-        self.stitching_service = stitching_service
         self.preparation_service = preparation_service
         self.detection_service = detection_service
 
@@ -121,16 +115,10 @@ class ProcessingPipeline:
             raise AppError(
                 422,
                 VALIDATION_ERROR,
-                "标准板处理需要原始图片或采集帧，不能直接使用已准备结果",
+                "标准板处理需要原始图片，不能直接使用已准备结果",
             )
 
-        source_image, image, stitched = self._load_source(
-            kit["id"],
-            source,
-            run=run,
-            progress=progress,
-            stitch_fraction=0.55,
-        )
+        source_image, image = self._load_source(kit["id"], source)
         self._report(progress, 0.60, "preparing", "提取并矫正 PCB 板面")
         preparation = self._prepare(
             kit["id"],
@@ -139,7 +127,6 @@ class ProcessingPipeline:
             source_kind=str(source_image.get("kind") or source.kind),
             failure_code=PROCESSING_BOARD_FAILED,
             failure_message="标准图板面提取失败",
-            stitched=stitched,
             run=run,
         )
         self._report(progress, 0.95, "saving", "保存板面处理结果")
@@ -147,7 +134,6 @@ class ProcessingPipeline:
             kit_id=kit["id"],
             source_image=source_image,
             preparation=preparation,
-            stitched=stitched,
         )
 
     def run_detection(
@@ -164,7 +150,6 @@ class ProcessingPipeline:
         # 先准备标准模板：待测板失败时仍然可以返回标准侧质量。
         _, template = self.detection_service.load_template(kit["id"])
 
-        stitched: StitchArtifact | None = None
         source_image: dict[str, Any] | None
         if source.kind == "preparation":
             preparation = self.preparation_service.load(
@@ -173,13 +158,7 @@ class ProcessingPipeline:
             source_image = self._image_asset(kit["id"], preparation.source_image_id)
             self._report(progress, 0.35, "aligning", "配准到标准模板")
         else:
-            source_image, image, stitched = self._load_source(
-                kit["id"],
-                source,
-                run=run,
-                progress=progress,
-                stitch_fraction=0.40,
-            )
+            source_image, image = self._load_source(kit["id"], source)
             self._report(progress, 0.45, "preparing", "提取并矫正待测板面")
             preparation = self._prepare(
                 kit["id"],
@@ -188,7 +167,6 @@ class ProcessingPipeline:
                 source_kind=str(source_image.get("kind") or source.kind),
                 failure_code=CODE_MOVING_BOARD_FAILED,
                 failure_message="待测图板面提取失败",
-                stitched=stitched,
                 run=run,
                 reference_board=template.board.get("quality"),
             )
@@ -200,7 +178,7 @@ class ProcessingPipeline:
             )
         except PipelineError as exc:
             details = dict(exc.details)
-            _attach_artifacts(details, stitched=stitched, preparation=preparation)
+            _attach_artifacts(details, preparation=preparation)
             raise PipelineError(
                 exc.code, exc.message, stage=exc.stage, details=details
             ) from exc
@@ -211,7 +189,6 @@ class ProcessingPipeline:
             source_image=source_image,
             preparation=preparation,
             detection=detection,
-            stitched=stitched,
             template=template,
         )
 
@@ -219,37 +196,25 @@ class ProcessingPipeline:
         self,
         kit_id: str,
         source: ProcessingSource,
-        *,
-        run: RunWorkspace | None,
-        progress: ProgressCallback | None,
-        stitch_fraction: float,
-    ) -> tuple[dict[str, Any], np.ndarray, StitchArtifact | None]:
-        if source.capture_ids:
-            stitched = self.stitching_service.stitch(
-                kit_id,
-                list(source.capture_ids),
-                run=run,
-                progress=_scaled_progress(progress, stitch_fraction),
-            )
-            return stitched.asset, stitched.image, stitched
-
+    ) -> tuple[dict[str, Any], np.ndarray]:
         if source.file_id:
-            return self._load_record_file(source.file_id)
+            asset, image = self._load_record_file(source.file_id)
+            return asset, image
 
         image_id = source.image_id
         if not image_id:
             raise AppError(
-                422, VALIDATION_ERROR, "必须提供采集帧或图片"
+                422, VALIDATION_ERROR, "必须提供图片"
             )
         asset = self._image_asset(kit_id, image_id)
         if asset is None:
             raise AppError(404, FILE_NOT_FOUND, "未找到该套件的图片")
         image = self.image_service.load_image(image_id)
-        return asset, image, None
+        return asset, image
 
     def _load_record_file(
         self, file_id: str
-    ) -> tuple[dict[str, Any], np.ndarray, None]:
+    ) -> tuple[dict[str, Any], np.ndarray]:
         """按文件表加载记录目录里的来源图；没有套件图片条目可查。"""
 
         record, _ = self.image_service.resolve_file(file_id)
@@ -264,7 +229,7 @@ class ProcessingPipeline:
             "relative_url": f"/api/v1/files/{file_id}",
             "created_at": record.get("created_at"),
         }
-        return asset, image, None
+        return asset, image
 
     def _image_asset(
         self, kit_id: str, image_id: str | None
@@ -282,7 +247,6 @@ class ProcessingPipeline:
         source_kind: str,
         failure_code: str,
         failure_message: str,
-        stitched: StitchArtifact | None,
         run: RunWorkspace | None = None,
         reference_board: dict[str, Any] | None = None,
     ) -> PreparationArtifact:
@@ -311,9 +275,6 @@ class ProcessingPipeline:
                 "cause_code": exc.quality.get("failure_code"),
                 "quality": quality,
             }
-            if stitched is not None:
-                details["stitched_image_url"] = stitched.relative_url
-                details["stitched_image_id"] = stitched.image_id
             raise PipelineError(
                 failure_code,
                 f"{failure_message}：{exc.quality.get('failure_message') or '未知原因'}",
@@ -337,18 +298,6 @@ class ProcessingPipeline:
     ) -> None:
         if progress is not None:
             progress(value, stage, message)
-
-
-def _scaled_progress(
-    progress: ProgressCallback | None, fraction: float
-) -> ProgressCallback | None:
-    if progress is None:
-        return None
-
-    def report(value: float, stage: str, message: str) -> None:
-        progress(max(0.0, min(1.0, value * fraction)), "stitching", message)
-
-    return report
 
 
 def _preparation_quality(
@@ -376,12 +325,8 @@ def _preparation_quality(
 def _attach_artifacts(
     details: dict[str, Any],
     *,
-    stitched: StitchArtifact | None,
     preparation: PreparationArtifact,
 ) -> None:
-    if stitched is not None:
-        details.setdefault("stitched_image_url", stitched.relative_url)
-        details.setdefault("stitched_image_id", stitched.image_id)
     details.setdefault("rectified_image_url", preparation.rectified_image_url)
     details.setdefault("rectified_image_id", preparation.rectified_image_id)
     details.setdefault("preparation_id", preparation.id)

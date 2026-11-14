@@ -40,24 +40,15 @@ def _default_evaluation() -> dict[str, Any]:
 
 
 def aggregate_report_warnings(
-    stitching_quality: dict[str, Any] | None,
     detection_warnings: list[dict[str, Any]] | None,
 ) -> list[dict[str, Any]]:
-    """报告顶层按阶段汇总告警：先拼接，再标准板/待测板/对齐。
+    """报告顶层汇总检测阶段的告警。
 
     板面告警已在检测质量里按 ``reference_board`` / ``moving_board`` 标记，
-    这里只补充检测质量没有覆盖的拼接阶段，避免重复。
+    这里不再补拼接阶段（拼接已从产品流程摘除）。
     """
 
-    warnings: list[dict[str, Any]] = []
-    if stitching_quality:
-        warnings.extend(
-            with_stage(
-                list(stitching_quality.get("warnings") or []), "stitching"
-            )
-        )
-    warnings.extend(detection_warnings or [])
-    return warnings
+    return list(detection_warnings or [])
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,14 +103,8 @@ class ReportService:
                 ),
                 "preparation_id": outcome.preparation.id,
                 "rectified_image_id": outcome.preparation.rectified_image_id,
-                "stitched_image_id": (
-                    outcome.stitched.image_id if outcome.stitched is not None else None
-                ),
             },
             "stages": {
-                "stitching": (
-                    outcome.stitched.quality if outcome.stitched is not None else None
-                ),
                 "preparation": {
                     "preparation_id": outcome.preparation.id,
                     "source_image_id": outcome.preparation.source_image_id,
@@ -135,9 +120,6 @@ class ReportService:
                     if isinstance(source_image, dict)
                     else None
                 ),
-                "stitched_image_url": (
-                    outcome.stitched.relative_url if outcome.stitched is not None else None
-                ),
                 "rectified_image_url": outcome.preparation.rectified_image_url,
                 "aligned_image_url": artifacts.aligned_image_url,
                 "overlay_image_url": artifacts.overlay_image_url,
@@ -149,9 +131,6 @@ class ReportService:
             ),
             "warnings": [
                 *aggregate_report_warnings(
-                    outcome.stitched.quality
-                    if outcome.stitched is not None
-                    else None,
                     detection.quality.get("warnings"),
                 ),
                 *with_stage(

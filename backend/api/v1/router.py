@@ -13,7 +13,6 @@ from backend.api.v1 import (
     jobs,
     kits,
     processing,
-    stitching,
     system,
 )
 
@@ -25,7 +24,7 @@ api_router.include_router(images.router)
 api_router.include_router(annotations.router)
 api_router.include_router(camera.router)
 api_router.include_router(jobs.router)
-api_router.include_router(stitching.router)
+# 拼接路由自 2026-11-14 起不注册；实现保留在 backend/api/v1/stitching.py。
 api_router.include_router(processing.router)
 api_router.include_router(detection.router)
 api_router.include_router(files.router)

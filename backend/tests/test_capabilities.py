@@ -67,7 +67,7 @@ def test_capabilities_report_real_environment(settings: Settings) -> None:
     assert data["offline_mode"] is True
     assert data["camera"]["status"] == "available"
     assert data["camera"]["device_count"] == 1
-    assert data["stitching"]["status"] == "available"
+    assert "stitching" not in data
     assert data["detector"]["status"] == "not_ready"
     assert data["detector"]["reason_code"] == "weights_missing"
     assert set(data["checks"]) == {

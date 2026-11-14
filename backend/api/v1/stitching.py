@@ -1,3 +1,10 @@
+"""拼接相关路由。
+
+2026-11-14 起拼接已从产品流程摘除：本文件保留，``backend/api/v1/router.py``
+不再注册，产品代码不会引用这里的路由或服务。重新启用步骤见
+``docs/拼接重新启用_20261114.md``。
+"""
+
 from __future__ import annotations
 
 from uuid import UUID
@@ -8,12 +15,8 @@ from backend.api.deps import ContainerDep, RequestIdDep
 from backend.api.responses import JOB_ERROR_RESPONSES
 from backend.schemas.common import SingleResponse
 from backend.schemas.image import StandardImageUploadData
-from backend.schemas.job import (
-    FromStitchRequest,
-    JobCreatedData,
-    JobData,
-    StitchingJobCreate,
-)
+from backend.schemas.job import JobCreatedData, JobData
+from backend.schemas.stitching import FromStitchRequest, StitchingJobCreate
 
 router = APIRouter(tags=["stitching"])
 

@@ -23,10 +23,6 @@ class CameraCapability(CapabilityState):
     device_count: int | None = None
 
 
-class StitchingCapability(CapabilityState):
-    pass
-
-
 class CheckCapabilities(BaseModel):
     assembly: CapabilityStatus
     orientation: CapabilityStatus
@@ -63,7 +59,6 @@ class CapabilitiesData(BaseModel):
     offline_mode: bool
     detector: DetectorCapability
     camera: CameraCapability
-    stitching: StitchingCapability
     checks: CheckCapabilities
     runtime: RuntimeInfo
     dependencies: DependenciesInfo

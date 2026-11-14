@@ -12,54 +12,39 @@ from backend.schemas.image import ImageAsset, JobStatus
 JobType = Literal["stitching", "processing", "detection", "auto_annotation"]
 
 
-class StitchingJobCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    capture_ids: list[str]
-    set_as_standard: bool = False
-
-
 class ProcessingJobCreate(BaseModel):
-    """标准板处理：多帧拼接或单张图片 → 板面提取/矫正。"""
+    """标准板处理：单张图片 → 板面提取/矫正。
+
+    拼接入口已于 2026-11-14 从产品流程摘除，不再接受 ``capture_ids``。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    capture_ids: list[str] = Field(default_factory=list)
-    image_id: str | None = None
+    image_id: str
 
     @model_validator(mode="after")
-    def exactly_one_source(self) -> "ProcessingJobCreate":
-        if bool(self.capture_ids) == bool(self.image_id):
-            raise ValueError("capture_ids 与 image_id 必须二选一")
-        if self.capture_ids and len(self.capture_ids) < 2:
-            raise ValueError("capture_ids 至少需要 2 帧")
+    def require_image(self) -> "ProcessingJobCreate":
+        if not self.image_id:
+            raise ValueError("必须提供 image_id")
         return self
 
 
 class DetectionJobCreate(BaseModel):
-    """检测输入：已准备板、单张图片或多帧采集，三选一。"""
+    """检测输入：已准备板或单张图片，二选一。
+
+    拼接入口已于 2026-11-14 从产品流程摘除，不再接受 ``capture_ids``。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     image_id: str | None = None
     preparation_id: str | None = None
-    capture_ids: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def exactly_one_source(self) -> "DetectionJobCreate":
-        sources = sum(
-            (
-                bool(self.image_id),
-                bool(self.preparation_id),
-                bool(self.capture_ids),
-            )
-        )
+        sources = sum((bool(self.image_id), bool(self.preparation_id)))
         if sources != 1:
-            raise ValueError(
-                "image_id、preparation_id、capture_ids 必须且只能提供一个"
-            )
-        if self.capture_ids and len(self.capture_ids) < 2:
-            raise ValueError("capture_ids 至少需要 2 帧")
+            raise ValueError("image_id、preparation_id 必须且只能提供一个")
         return self
 
 
@@ -96,29 +81,10 @@ class StagedWarning(Issue):
     stage: str
 
 
-class StitchingQualityData(BaseModel):
-    passed: bool
-    review_required: bool = False
-    score: float | None
-    warnings: list[StagedWarning]
-    max_chain_residual_px: float | None = None
-
-
-class StitchingResultData(BaseModel):
-    image_id: str
-    width: int
-    height: int
-    relative_url: str
-    quality: StitchingQualityData
-    diagnostic_image_url: str | None
-    quality_report_url: str | None = None
-
-
 class DetectionQualityData(BaseModel):
     passed: bool
     review_required: bool = False
     warnings: list[StagedWarning]
-    stitching: dict[str, Any] | None = None
     alignment: dict[str, Any] | None = None
     reference_board: dict[str, Any] | None = None
     moving_board: dict[str, Any] | None = None
@@ -133,7 +99,6 @@ class ProcessingQualityData(BaseModel):
     review_required: bool = False
     warnings: list[StagedWarning]
     board: dict[str, Any]
-    stitching: dict[str, Any] | None = None
 
 
 class ProcessingResultData(BaseModel):
@@ -144,10 +109,6 @@ class ProcessingResultData(BaseModel):
     source_image_url: str | None
     rectified_image_id: str
     rectified_image_url: str
-    stitched_image_id: str | None = None
-    stitched_image_url: str | None = None
-    diagnostic_image_url: str | None = None
-    stitching_quality_report_url: str | None = None
     width: int | None = None
     height: int | None = None
     board: dict[str, Any]
@@ -167,8 +128,6 @@ class DetectionResultData(BaseModel):
     preparation_id: str | None = None
     rectified_image_id: str | None = None
     rectified_image_url: str | None = None
-    stitched_image_url: str | None = None
-    stitching_quality_report_url: str | None = None
     report_file_id: str | None = None
     report_url: str | None = None
     evaluation: dict[str, Any] | None = None
@@ -204,10 +163,10 @@ class JobData(BaseModel):
     stage: str
     message: str
     result: (
-        StitchingResultData
-        | ProcessingResultData
+        ProcessingResultData
         | DetectionResultData
         | AutoAnnotationResultData
+        | dict[str, Any]
         | None
     )
     error: JobErrorData | None
@@ -317,10 +276,3 @@ class PurgeTrashRecordData(BaseModel):
 
 class ClearTrashData(BaseModel):
     deleted: int
-
-
-class FromStitchRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    image_id: str
-    auto_annotate: bool = True

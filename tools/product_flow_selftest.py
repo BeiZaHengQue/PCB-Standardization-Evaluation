@@ -449,8 +449,8 @@ def main() -> int:
     entry.add_argument(
         "--sessions",
         default=None,
-        help="拼接回归路径：逗号分隔的会话 ID 前缀，all 表示六个基线会话；"
-        "不传则走单图路径，完全不拼接",
+        help="拼接回归路径：2026-11-14 起拼接已从产品流程摘除，该模式暂不可用；"
+        "不传则走单图路径",
     )
     parser.add_argument(
         "--processing-session",
@@ -487,6 +487,12 @@ def main() -> int:
     args = parser.parse_args()
     if args.standard_image is None and args.sessions is None:
         parser.error("请指定 --standard-image（单图路径）或 --sessions（拼接回归）")
+    if args.sessions is not None:
+        # 拼接已从产品流程摘除（2026-11-14），下面的拼接回归代码保留但不执行。
+        raise SystemExit(
+            "拼接已从产品流程摘除（2026-11-14），--sessions 模式暂不可用；"
+            "恢复步骤见 docs/拼接重新启用_20261114.md。"
+        )
     # 路径写错时原先要等建完临时套件、跑到上传才抛 FileNotFoundError，
     # 报错里还只有文件名；这里先校验，把解析后的绝对路径打出来。
     for label, image_path in (

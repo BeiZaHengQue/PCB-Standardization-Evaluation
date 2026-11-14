@@ -23,21 +23,14 @@ def test_keeps_more_specific_existing_stage() -> None:
     assert tagged[0]["stage"] == "reference_board"
 
 
-def test_report_warnings_merge_stitching_and_detection_stages() -> None:
-    stitching = {"warnings": [{"code": "low_coverage"}]}
+def test_report_warnings_carry_detection_stages() -> None:
     detection = [{"code": "board_touches_edge", "stage": "moving_board"}]
 
-    warnings = aggregate_report_warnings(stitching, detection)
+    warnings = aggregate_report_warnings(detection)
 
-    assert [warning["code"] for warning in warnings] == [
-        "low_coverage",
-        "board_touches_edge",
-    ]
-    assert [warning["stage"] for warning in warnings] == [
-        "stitching",
-        "moving_board",
-    ]
+    assert [warning["code"] for warning in warnings] == ["board_touches_edge"]
+    assert [warning["stage"] for warning in warnings] == ["moving_board"]
 
 
-def test_report_warnings_without_stitching_or_detection() -> None:
-    assert aggregate_report_warnings(None, None) == []
+def test_report_warnings_without_detection() -> None:
+    assert aggregate_report_warnings(None) == []

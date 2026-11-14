@@ -10,8 +10,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-import cv2
-
 from backend.config.settings import Settings
 from backend.services.camera_service import CameraService
 from backend.vision.detector import first_detector_weights
@@ -55,7 +53,6 @@ class CapabilitiesService:
             "offline_mode": True,
             "detector": self._probe_detector(),
             "camera": self._probe_camera(),
-            "stitching": self._probe_stitching(),
             # 四类评估器尚未实现；接入后才能从 not_ready 变为 available。
             "checks": {
                 "assembly": "not_ready",
@@ -141,22 +138,6 @@ class CapabilitiesService:
             "reason_code": None,
             "message": f"检测到 {count} 个摄像头设备",
             "device_count": count,
-        }
-
-    def _probe_stitching(self) -> dict[str, Any]:
-        try:
-            cv2.SIFT_create()
-        except Exception:
-            logger.exception("探测拼接模块失败")
-            return {
-                "status": "failed",
-                "reason_code": "stitching_unavailable",
-                "message": "SIFT 特征提取不可用，拼接模块无法工作",
-            }
-        return {
-            "status": "available",
-            "reason_code": None,
-            "message": "拼接模块可用",
         }
 
     def _check_dependencies(self) -> dict[str, Any]:

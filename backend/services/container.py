@@ -19,7 +19,6 @@ from backend.services.model_result_service import ModelResultService
 from backend.services.preparation_service import PreparationService
 from backend.services.processing_pipeline import ProcessingPipeline
 from backend.services.report_service import ReportService
-from backend.services.stitching_service import StitchingService
 from backend.services.template_service import TemplateService
 from backend.storage.camera_store import CameraStore
 from backend.storage.capture_store import CaptureStore
@@ -45,7 +44,6 @@ class Container:
     image_trash_store: ImageTrashStore
     image_trash_service: ImageTrashService
     artifact_service: ArtifactService
-    stitching_service: StitchingService
     preparation_service: PreparationService
     template_service: TemplateService
     detection_service: DetectionService
@@ -94,14 +92,6 @@ class Container:
         )
         capabilities_service = CapabilitiesService(settings, camera_service)
 
-        stitching_service = StitchingService(
-            settings,
-            kit_store,
-            kit_service,
-            image_service,
-            camera_service,
-            artifact_service,
-        )
         preparation_service = PreparationService(
             kit_store, image_service, artifact_service
         )
@@ -168,7 +158,6 @@ class Container:
         processing_pipeline = ProcessingPipeline(
             kit_service,
             image_service,
-            stitching_service,
             preparation_service,
             detection_service,
         )
@@ -191,7 +180,6 @@ class Container:
             kit_service,
             image_service,
             preparation_service,
-            stitching_service,
             processing_pipeline,
             template_service,
             report_service,
@@ -217,7 +205,6 @@ class Container:
             image_trash_store=image_trash_store,
             image_trash_service=image_trash_service,
             artifact_service=artifact_service,
-            stitching_service=stitching_service,
             preparation_service=preparation_service,
             template_service=template_service,
             detection_service=detection_service,

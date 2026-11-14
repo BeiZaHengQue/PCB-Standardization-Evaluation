@@ -169,7 +169,6 @@ def test_processing_records_preparation_and_publish_freezes_template(
     assert processing["status"] == "succeeded", processing
     result = processing["result"]
     assert result["source_image_id"] == standard["image"]["id"]
-    assert result["stitched_image_id"] is None
     assert result["width"] > 600
     assert result["height"] > 400
     assert result["board"]["bbox"]
@@ -402,6 +401,9 @@ def test_published_kit_rejects_standard_reprocessing(
     assert response.json()["error"]["code"] == "kit_published_locked"
 
 
+@pytest.mark.skip(
+    reason="拼接已从产品流程摘除（2026-11-14），拼接实现保留在 stitching_jobs.py"
+)
 def test_processing_from_captures_stitches_before_extracting(
     tmp_path,
 ) -> None:
@@ -455,6 +457,9 @@ def test_processing_from_captures_stitches_before_extracting(
         assert frozen["image"]["kind"] == "standard_stitched"
 
 
+@pytest.mark.skip(
+    reason="拼接已从产品流程摘除（2026-11-14），拼接实现保留在 stitching_jobs.py"
+)
 def test_processing_from_stitched_image_matches_capture_path(tmp_path) -> None:
     """阶段 C：image_id（先拼接）与 capture_ids（拼接+处理一步）结果必须一致。
 

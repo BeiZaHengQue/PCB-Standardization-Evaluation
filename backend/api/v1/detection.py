@@ -48,7 +48,6 @@ def create_detection_job(
         str(kit_id),
         image_id=payload.image_id,
         preparation_id=payload.preparation_id,
-        capture_ids=payload.capture_ids or None,
     )
     return SingleResponse[JobCreatedData](
         data=JobCreatedData(**created), request_id=request_id

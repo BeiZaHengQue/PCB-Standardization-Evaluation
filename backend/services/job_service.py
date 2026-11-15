@@ -234,9 +234,19 @@ class JobService:
         return created
 
     def _require_detectable_kit(self, kit_id: str) -> dict[str, Any]:
-        """检测前置条件：套件存在，且有可用的标准模板或标准图。"""
+        """检测前置条件：套件存在且已发布（`ready`）。
+
+        2026-11-15 拍板：只有已发布套件能检测，发布状态就是检测准入条件。
+        """
 
         kit = self.kit_service.get(kit_id)
+        if kit.get("status") != "ready":
+            raise AppError(
+                409,
+                KIT_NOT_READY,
+                "套件尚未发布，无法进行检测",
+                details={"status": kit.get("status")},
+            )
         if not kit.get("standard_template") and not kit.get("standard_image"):
             raise AppError(
                 409,

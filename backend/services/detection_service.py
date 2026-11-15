@@ -65,6 +65,14 @@ class DetectionService:
 
     def ensure_ready(self, kit_id: str) -> dict[str, Any]:
         kit = self.kit_service.get(kit_id)
+        # 2026-11-15 拍板：只有已发布套件能检测。
+        if kit.get("status") != "ready":
+            raise AppError(
+                409,
+                KIT_NOT_READY,
+                "套件尚未发布，无法进行检测",
+                details={"status": kit.get("status")},
+            )
         if not kit.get("standard_template") and not kit.get("standard_image"):
             raise AppError(
                 409,

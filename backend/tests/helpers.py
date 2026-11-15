@@ -566,3 +566,25 @@ def mark_standard_prepared(client: TestClient, kit_id: str) -> dict:
         },
     )
     return record
+
+
+def set_kit_status(client: TestClient, kit_id: str, status: str) -> dict:
+    """直接改写套件状态，供用例构造前置状态（不经发布检查）。"""
+
+    container = client.app.state.container
+    kit = container.kit_store.require(kit_id)
+    kit["status"] = status
+    kit["updated_at"] = now_iso()
+    container.kit_store.save(kit)
+    return kit
+
+
+def mark_kit_published(client: TestClient, kit_id: str) -> dict:
+    """把套件直接置为已发布态（``ready``），供检测用例构造前置状态。
+
+    2026-11-15 起只有已发布套件能检测；而发布后禁止再改标注，若让每个检测
+    用例都走真实发布，就得各造一条会污染评估结果的确认标注。发布检查本身
+    由 ``test_kits`` 的发布用例覆盖，这里只构造状态。
+    """
+
+    return set_kit_status(client, kit_id, "ready")

@@ -19,6 +19,8 @@ from backend.tests.helpers import (
     encode_image,
     make_board_scene,
     make_image,
+    mark_kit_published,
+    set_kit_status,
     upload_detection_image,
     upload_standard_image,
 )
@@ -86,8 +88,17 @@ def upload_moving_scene(
 
 
 def submit_detection_payload(
-    client: TestClient, kit_id: str, payload: dict
+    client: TestClient, kit_id: str, payload: dict, *, publish: bool = True
 ) -> dict:
+    """提交检测任务。
+
+    2026-11-15 起只有已发布套件能检测。检测用例关心检测本身，套件在准备阶段
+    需要保持可改（发布后会锁标注/标准图），所以这里只在提交前把状态置为
+    ``ready``；需要验证「未发布被拒」的用例传 ``publish=False``。
+    """
+
+    if publish:
+        mark_kit_published(client, kit_id)
     response = client.post(
         f"/api/v1/kits/{kit_id}/detection-jobs", json=payload
     )
@@ -174,7 +185,9 @@ def test_detection_job_normalizes_and_reuses_standard_cache(
     assert second["status"] == "succeeded", second
     assert second["result"]["reference_cache_hit"] is True
 
-    # 更换标准图后缓存键变化，必须重新准备。
+    # 更换标准图后缓存键变化，必须重新准备。已发布套件锁标准图，先下线
+    # （真实流程同样要求下线后再改），下一次提交检测会重新置为 ready。
+    set_kit_status(client, kit["id"], "annotating")
     replacement = upload_scene(
         client,
         kit["id"],
@@ -465,6 +478,15 @@ def test_detection_requests_are_validated(detection_client: TestClient) -> None:
 
     upload_scene(client, kit["id"], make_board_scene()[0], "standard.png")
 
+    # 2026-11-15 拍板：有标准图但未发布（annotating）仍然不能检测。
+    unpublished = client.post(
+        f"/api/v1/kits/{kit['id']}/detection-jobs", json={"image_id": image_id}
+    )
+    assert unpublished.status_code == 409
+    assert unpublished.json()["error"]["code"] == "kit_not_ready"
+    assert unpublished.json()["error"]["details"]["status"] == "annotating"
+
+    mark_kit_published(client, kit["id"])
     missing = client.post(
         f"/api/v1/kits/{kit['id']}/detection-jobs", json={"image_id": image_id}
     )
@@ -497,6 +519,28 @@ def test_detection_requests_are_validated(detection_client: TestClient) -> None:
     malformed_job = client.get("/api/v1/detection-jobs/not-a-uuid")
     assert malformed_job.status_code == 422
     assert malformed_job.json()["error"]["code"] == "validation_error"
+
+
+def test_unpublished_kit_with_template_cannot_be_detected(
+    detection_client: TestClient,
+) -> None:
+    """2026-11-15 拍板：有模板但未发布的套件也不能检测。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    freeze_standard_template(client, kit["id"], make_board_scene()[0])
+    moving = upload_moving_scene(
+        client, kit["id"], make_board_scene(angle=6.0)[0], "moving.png"
+    )
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/detection-jobs",
+        json={"image_id": moving["image"]["id"]},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "kit_not_ready"
+    assert response.json()["error"]["details"]["status"] == "annotating"
 
 
 def test_detection_reports_moving_board_failure(detection_client: TestClient) -> None:
@@ -555,7 +599,11 @@ def test_detection_reports_reference_board_failure(
 def freeze_standard_template(
     client: TestClient, kit_id: str, scene: np.ndarray
 ) -> dict:
-    """上传标准图、跑一次处理任务并冻结模板，返回模板记录。"""
+    """上传标准图、跑一次处理任务并冻结模板，返回模板记录。
+
+    套件保持 ``annotating`` 以便用例继续建标注/换标准图；``ready`` 状态由
+    ``submit_detection_payload`` 在提交检测前构造。
+    """
 
     standard = upload_scene(client, kit_id, scene, "standard.png")
     prepared = wait_for_job(

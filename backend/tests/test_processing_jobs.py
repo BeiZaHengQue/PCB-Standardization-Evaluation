@@ -14,6 +14,7 @@ from backend.tests.helpers import (
     add_confirmed_annotation,
     encode_image,
     make_board_scene,
+    mark_kit_published,
     upload_detection_image,
     upload_standard_image,
 )
@@ -308,7 +309,8 @@ def test_detection_upload_cannot_become_standard_template(
     assert detail["standard_template"]["id"] == template["id"]
     assert detail["standard_image"]["id"] == standard["image"]["id"]
 
-    # 待测上传图仍可作为检测输入。
+    # 待测上传图仍可作为检测输入（2026-11-15 起检测要求套件已发布）。
+    mark_kit_published(client, kit["id"])
     detection_job = wait_for_job(
         client,
         "/api/v1/detection-jobs",
@@ -787,6 +789,8 @@ def test_marginal_alignment_marks_detection_for_manual_review(tmp_path) -> None:
         assert processing["status"] == "succeeded", processing
         freeze_template(client, kit["id"], processing["result"]["preparation_id"])
 
+        # 2026-11-15 起检测要求套件已发布。
+        mark_kit_published(client, kit["id"])
         detection = wait_for_job(
             client,
             "/api/v1/detection-jobs",

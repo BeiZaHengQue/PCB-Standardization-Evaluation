@@ -26,6 +26,7 @@ const {
   imageAnnotations,
   selectedAnnotation,
   isEmpty,
+  loadKits,
   loadKit,
   selectImage,
   loadModelResult,
@@ -325,6 +326,10 @@ function backToDetail() {
   })
 }
 
+async function retryAll() {
+  await loadKits()
+}
+
 onBeforeUnmount(cancelInteraction)
 </script>
 
@@ -387,7 +392,7 @@ onBeforeUnmount(cancelInteraction)
       :error="error"
       :empty="isEmpty"
       :empty-text="kits.length ? '该套件还没有图片，先去上传或分配图片。' : '还没有套件。'"
-      @retry="loadKit"
+      @retry="retryAll"
     >
       <div class="annotate-view__layout">
         <div class="annotate-view__stage">
@@ -638,8 +643,7 @@ onBeforeUnmount(cancelInteraction)
             />
             <p v-else-if="modelResultError" class="model-result__error">{{ modelResultError }}</p>
             <p v-else class="annotate-view__hint">
-              后端实现后在这里显示模型处理好的图片：<br />
-              GET /kits/{kit_id}/model-result?image_id=…
+              运行一次自动标注后，这里显示模型原始框的只读快照。
             </p>
             <p v-if="modelResult?.annotations_count != null" class="model-result__meta">
               模型框数：{{ modelResult.annotations_count }}

@@ -13,6 +13,7 @@ export function useReports({ kitLimit = 20, recordLimit = 3 } = {}) {
     return {
       kits: groups.value.length,
       records: groups.value.reduce((sum, group) => sum + group.total, 0),
+      displayed: records.length,
       succeeded: records.filter((record) => record.status === 'succeeded').length,
       failed: records.filter((record) => record.status === 'failed').length,
     }

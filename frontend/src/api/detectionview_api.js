@@ -12,7 +12,7 @@ export const detectionViewApi = {
     return request(`/kits/${id(kitId)}/images${toQuery(params)}`)
   },
 
-  /** 套件内已有图片检测：三选一 { image_id } / { preparation_id } / { capture_ids } */
+  /** 套件内已有图片检测：二选一 { image_id } / { preparation_id } */
   createJob(kitId, payload) {
     return request(`/kits/${id(kitId)}/detection-jobs`, { method: 'POST', body: payload })
   },

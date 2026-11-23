@@ -129,7 +129,7 @@ onBeforeUnmount(revokeFiles)
               <p class="mobile-hint">
                 {{
                   isStandard
-                    ? '拍一张清晰的整板照片，上传后到电脑端点击「开始处理」。'
+                    ? '拍一张清晰的整板照片，上传后回电脑端确认并完成板面矫正。'
                     : '可连续拍照或从相册多选，有效期内不限张数。'
                 }}
               </p>

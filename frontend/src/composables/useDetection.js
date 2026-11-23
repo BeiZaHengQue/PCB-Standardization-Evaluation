@@ -5,6 +5,7 @@ import { kitsViewApi } from '../api/kitsview_api.js'
 
 /** 轮询节奏：任务排队/运行期间每 800ms 拉一次，全部结束即停。 */
 const POLL_INTERVAL_MS = 800
+const POLL_TIMEOUT_MS = 5 * 60 * 1000
 const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'cancelled'])
 
 /**
@@ -28,6 +29,8 @@ export function useDetection({ pageSize = 60 } = {}) {
   const actionError = ref(null)
 
   let timer = null
+  let polling = false
+  let pollStartedAt = 0
 
   const selectedKit = computed(
     () => kits.value.find((kit) => kit.id === kitId.value) || null,
@@ -196,7 +199,10 @@ export function useDetection({ pageSize = 60 } = {}) {
       await loadPool()
       return true
     } catch (err) {
-      actionError.value = err.message || '提交检测失败'
+      actionError.value =
+        err.code === 'kit_not_ready'
+          ? '套件还未发布，请先完成发布'
+          : err.message || '提交检测失败'
       return false
     } finally {
       submitting.value = false
@@ -237,6 +243,7 @@ export function useDetection({ pageSize = 60 } = {}) {
   }
   function ensurePolling() {
     if (timer !== null) return
+    pollStartedAt = Date.now()
     timer = window.setInterval(poll, POLL_INTERVAL_MS)
   }
 
@@ -244,9 +251,16 @@ export function useDetection({ pageSize = 60 } = {}) {
     if (timer === null) return
     window.clearInterval(timer)
     timer = null
+    polling = false
   }
 
   async function poll() {
+    if (polling) return
+    if (Date.now() - pollStartedAt > POLL_TIMEOUT_MS) {
+      stopPolling()
+      actionError.value = '检测任务轮询超时，请刷新后查看结果'
+      return
+    }
     const pending = jobs.value.filter(
       (job) => !TERMINAL_STATUSES.has(job.status),
     )
@@ -254,7 +268,12 @@ export function useDetection({ pageSize = 60 } = {}) {
       stopPolling()
       return
     }
-    await Promise.all(pending.map(refreshJob))
+    polling = true
+    try {
+      await Promise.all(pending.map(refreshJob))
+    } finally {
+      polling = false
+    }
     if (!activeJobs.value.length) {
       stopPolling()
       await Promise.all([loadPool(), loadRecords()])
@@ -344,5 +363,6 @@ export function useDetection({ pageSize = 60 } = {}) {
     submitSelected,
     loadRecordDetail,
     resetJobs,
+    stopPolling,
   }
 }

@@ -28,6 +28,7 @@ const {
   uploading,
   actionMessage,
   actionError,
+  stopPolling,
   isSelected,
   toggleSelect,
   loadAll,
@@ -101,6 +102,7 @@ async function showDetail(job) {
     detail.value = await loadRecordDetail(job.record.id)
   } catch (err) {
     detail.value = null
+    actionError.value = err.message || '检测记录详情加载失败'
   } finally {
     detailLoading.value = false
   }
@@ -298,6 +300,14 @@ onMounted(loadAll)
           <button v-if="allFinished" type="button" class="detection-jobs__back" @click="backToDetection">
             继续选套件检测
           </button>
+          <button
+            v-else
+            type="button"
+            class="detection-jobs__back"
+            @click="stopPolling"
+          >
+            停止刷新
+          </button>
         </header>
 
         <ul class="detection-jobs__list">
@@ -342,6 +352,16 @@ onMounted(loadAll)
           <header class="detection-detail__head">
             <h4 class="detection-detail__title">检测报告</h4>
             <div class="detection-detail__actions">
+              <RouterLink
+                v-if="detail.record.status === 'succeeded'"
+                class="detection-detail__close"
+                :to="{
+                  name: 'workspace-detection-report',
+                  params: { kitId, recordId: detail.record.id },
+                }"
+              >
+                完整报告
+              </RouterLink>
               <button type="button" class="detection-detail__close" @click="backToDetection">
                 返回检测页
               </button>

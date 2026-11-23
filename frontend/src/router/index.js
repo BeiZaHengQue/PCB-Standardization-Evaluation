@@ -9,6 +9,7 @@ import KitSetupView from '../views/workspace/KitSetupView.vue'
 import DetectionView from '../views/workspace/DetectionView.vue'
 import AnnotateView from '../views/workspace/AnnotateView.vue'
 import ReportsView from '../views/workspace/ReportsView.vue'
+import DetectionReportView from '../views/workspace/DetectionReportView.vue'
 import SystemView from '../views/workspace/SystemView.vue'
 
 const routes = [
@@ -78,6 +79,12 @@ const routes = [
         path: 'reports',
         name: 'workspace-reports',
         component: ReportsView,
+        meta: { title: '检测报告' },
+      },
+      {
+        path: 'reports/:kitId/:recordId',
+        name: 'workspace-detection-report',
+        component: DetectionReportView,
         meta: { title: '检测报告' },
       },
       {

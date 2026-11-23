@@ -52,6 +52,9 @@ onMounted(load)
           <p class="reports-stat__value is-danger">{{ stats.failed }}</p>
         </article>
       </div>
+      <p class="reports-stats__note">
+        检测记录为各套件总数；成功 / 失败仅统计当前展示的最近 {{ stats.displayed }} 条。
+      </p>
 
       <div v-if="groups.length" class="reports-groups">
         <section v-for="group in groups" :key="group.kit.id" class="reports-group">
@@ -85,6 +88,16 @@ onMounted(load)
               <StatusBadge :status="record.status" />
               <span class="reports-record__time">{{ formatDate(record.finished_at) }}</span>
               <span class="reports-record__evaluation">{{ evaluationText(record) }}</span>
+              <RouterLink
+                v-if="record.status === 'succeeded'"
+                class="reports-record__link"
+                :to="{
+                  name: 'workspace-detection-report',
+                  params: { kitId: group.kit.id, recordId: record.id },
+                }"
+              >
+                查看报告
+              </RouterLink>
               <a
                 v-if="record.report_url"
                 class="reports-record__link"
@@ -191,6 +204,13 @@ onMounted(load)
 
 .reports-stat__value.is-danger {
   color: #b42318;
+}
+
+.reports-stats__note {
+  margin-top: -14px;
+  color: #a0a6a2;
+  font-size: 10px;
+  font-weight: 300;
 }
 
 .reports-groups {

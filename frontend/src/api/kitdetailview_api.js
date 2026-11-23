@@ -68,13 +68,6 @@ export const kitDetailViewApi = {
     return request(`/processing-jobs/${id(jobId)}`)
   },
 
-  freezeTemplate(kitId, preparationId) {
-    return request(`/kits/${id(kitId)}/standard-template`, {
-      method: 'POST',
-      body: { preparation_id: preparationId },
-    })
-  },
-
   /** 通用任务查询；板面处理/自动标注也可用它。 */
   getJob(jobId) {
     return request(`/jobs/${id(jobId)}`)

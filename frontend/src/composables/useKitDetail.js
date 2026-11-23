@@ -20,6 +20,7 @@ export function useKitDetail(kitId) {
   const trashBusy = ref('')
 
   const standardImage = computed(() => kit.value?.standard_image || null)
+  const standardPreparation = computed(() => kit.value?.standard_preparation || null)
   const testImages = computed(() =>
     images.value.filter((image) => image.id !== standardImage.value?.id),
   )
@@ -33,6 +34,8 @@ export function useKitDetail(kitId) {
     const issues = []
     if (!standardImage.value) {
       issues.push({ key: 'standard', label: '标准图' })
+    } else if (!standardPreparation.value && !kit.value.standard_template) {
+      issues.push({ key: 'correction', label: '板面矫正' })
     }
     if (!annotationSummary.value.confirmed) {
       issues.push({ key: 'annotation', label: '已确认标注' })
@@ -120,6 +123,7 @@ export function useKitDetail(kitId) {
     loading,
     error,
     standardImage,
+    standardPreparation,
     testImages,
     noTestImages,
     locked,

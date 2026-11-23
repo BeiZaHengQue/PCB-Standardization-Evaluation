@@ -46,7 +46,7 @@ async function handleCaptureUploaded(payload) {
 async function confirmAndOpen() {
   if (!standardImage.value || preparing.value) return
   const ready = await prepareStandardImage()
-  if (ready) openDetail()
+  if (ready && route.name === 'workspace-kit-setup') openDetail()
 }
 
 function exitWizard() {

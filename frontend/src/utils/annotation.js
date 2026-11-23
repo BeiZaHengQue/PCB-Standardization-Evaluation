@@ -1,19 +1,24 @@
 /** 标注相关的纯函数：图片选项合并、按图片过滤、归一化坐标转样式。 */
 
 /**
- * 套件图片列表 + 模板矫正图。
- * 自动标注默认绑在模板矫正图上，它不在 images.json 里，需要补进来。
+ * 套件图片列表 + 标准侧矫正图。
+ *
+ * 未发布套件用 standard_preparation；已发布套件用 standard_template。
+ * 两者都不在 images.json 里，需要补进图片选项。
  */
-export function buildImageOptions(images = [], template = null) {
+export function buildImageOptions(images = [], template = null, preparation = null) {
   const list = [...images]
-  if (template?.rectified_image_id && !list.some((item) => item.id === template.rectified_image_id)) {
+  const source = template || preparation
+  if (source?.rectified_image_id && !list.some((item) => item.id === source.rectified_image_id)) {
     list.unshift({
-      id: template.rectified_image_id,
-      relative_url: template.rectified_image_url,
-      original_filename: `模板矫正图 v${template.version}`,
-      kind: 'template_rectified',
-      width: null,
-      height: null,
+      id: source.rectified_image_id,
+      relative_url: source.rectified_image_url,
+      original_filename: template
+        ? `模板矫正图 v${template.version}`
+        : '矫正图',
+      kind: template ? 'template_rectified' : 'preparation_rectified',
+      width: source.width ?? null,
+      height: source.height ?? null,
     })
   }
   return list

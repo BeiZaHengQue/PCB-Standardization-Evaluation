@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { kitDetailViewApi } from '../api/kitdetailview_api.js'
 import { pollJob } from './useJobPolling.js'
 
@@ -13,8 +13,10 @@ export function useKitSetup(kitId) {
   const uploadNotice = ref('')
   const preparing = ref(false)
   const prepareError = ref(null)
+  let prepareController = null
 
   const standardImage = computed(() => kit.value?.standard_image || null)
+  const standardPreparation = computed(() => kit.value?.standard_preparation || null)
   const canFinish = computed(() => Boolean(standardImage.value))
 
   async function load() {
@@ -60,11 +62,19 @@ export function useKitSetup(kitId) {
     }
   }
 
-  /** 确认上传后先跑板面矫正；模板冻结留到发布时再补。 */
+  /** 确认上传后先跑板面矫正；已有当前标准图的矫正结果时直接复用。 */
   async function prepareStandardImage() {
     if (!standardImage.value?.id || preparing.value) return false
+    const existing = standardPreparation.value
+    if (
+      existing
+      && String(existing.source_image_id || '') === String(standardImage.value.id)
+    ) {
+      return true
+    }
     preparing.value = true
     prepareError.value = null
+    prepareController = new AbortController()
     try {
       const created = await kitDetailViewApi.createProcessingJob(kitId.value, {
         image_id: standardImage.value.id,
@@ -72,6 +82,7 @@ export function useKitSetup(kitId) {
       const processing = await pollJob(
         (jobId) => kitDetailViewApi.getProcessingJob(jobId),
         created?.data?.job_id,
+        { signal: prepareController.signal },
       )
       if (!processing.result?.preparation_id) {
         throw new Error('板面处理没有返回 preparation_id')
@@ -79,12 +90,17 @@ export function useKitSetup(kitId) {
       await load()
       return true
     } catch (err) {
-      prepareError.value = err
+      if (err?.name !== 'AbortError') prepareError.value = err
       return false
     } finally {
+      prepareController = null
       preparing.value = false
     }
   }
+
+  onBeforeUnmount(() => {
+    prepareController?.abort()
+  })
 
   return {
     kit,
@@ -97,6 +113,7 @@ export function useKitSetup(kitId) {
     preparing,
     prepareError,
     standardImage,
+    standardPreparation,
     canFinish,
     load,
     openCapture,

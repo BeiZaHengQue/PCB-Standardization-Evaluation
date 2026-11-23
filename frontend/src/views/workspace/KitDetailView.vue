@@ -6,7 +6,6 @@ import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
 import { useKitDetail } from '../../composables/useKitDetail.js'
-import { pollJob } from '../../composables/useJobPolling.js'
 import { boxStyle } from '../../utils/annotation.js'
 import { formatDate, formatFileSize } from '../../utils/format.js'
 
@@ -21,6 +20,7 @@ const {
   loading,
   error,
   standardImage,
+  standardPreparation,
   testImages,
   noTestImages,
   locked,
@@ -46,30 +46,18 @@ const annotationStage = ref(null)
 const annotationImage = ref(null)
 const annotationCanvasStyle = ref({})
 
-const pipeline = ref({
-  active: false,
-  error: '',
-  steps: [
-    { key: 'processing', label: '板面矫正', status: 'pending', message: '' },
-    { key: 'template', label: '冻结模板', status: 'pending', message: '' },
-    { key: 'annotation', label: '确认标注', status: 'pending', message: '' },
-  ],
-})
-
-const pipelineVisible = computed(
-  () =>
-    pipeline.value.active ||
-    Boolean(pipeline.value.error) ||
-    pipeline.value.steps.some((step) => step.status !== 'pending'),
-)
-
 const annotationPreview = computed(() => {
   const items = annotations.value.filter((item) => item?.bbox_norm)
   if (!items.length) return null
 
   const template = kit.value?.standard_template
+  const preparation = standardPreparation.value
   const standard = standardImage.value
-  const preferredId = template?.rectified_image_id || standard?.id || ''
+  const preferredId =
+    template?.rectified_image_id
+    || preparation?.rectified_image_id
+    || standard?.id
+    || ''
   const imageId = items.some((item) => item.image_id === preferredId)
     ? preferredId
     : items[0].image_id
@@ -80,6 +68,12 @@ const annotationPreview = computed(() => {
       id: imageId,
       relative_url: template.rectified_image_url,
       original_filename: `模板矫正图 v${template.version}`,
+    }
+  } else if (preparation?.rectified_image_id === imageId) {
+    image = {
+      id: imageId,
+      relative_url: preparation.rectified_image_url,
+      original_filename: '矫正图',
     }
   } else if (standard?.id === imageId) {
     image = standard
@@ -103,87 +97,20 @@ function continueKit() {
     })
     return
   }
-  router.push({ name: 'workspace-annotate' })
-}
-
-function setStep(key, status, message = '') {
-  const step = pipeline.value.steps.find((item) => item.key === key)
-  if (!step) return
-  step.status = status
-  step.message = message
-}
-
-function statusText(status) {
-  return (
-    {
-      pending: '等待',
-      running: '进行中',
-      success: '完成',
-      warning: '需注意',
-      error: '失败',
-    }[status] || ''
-  )
-}
-
-function resetPipeline() {
-  pipeline.value = {
-    active: false,
-    error: '',
-    steps: [
-      { key: 'processing', label: '板面矫正', status: 'pending', message: '' },
-      { key: 'template', label: '冻结模板', status: 'pending', message: '' },
-      { key: 'annotation', label: '确认标注', status: 'pending', message: '' },
-    ],
-  }
-}
-
-async function ensureFrozenTemplate() {
-  if (kit.value?.standard_template) return
-  if (!standardImage.value?.id) throw new Error('请先上传标准图')
-  resetPipeline()
-  pipeline.value.active = true
-  try {
-    setStep('processing', 'running')
-    const created = await kitDetailViewApi.createProcessingJob(kitId.value, {
-      image_id: standardImage.value.id,
+  if (!standardPreparation.value) {
+    router.push({
+      name: 'workspace-kit-setup',
+      params: { kitId: kitId.value, step: 'upload' },
     })
-    const processing = await pollJob(
-      (jobId) => kitDetailViewApi.getProcessingJob(jobId),
-      created?.data?.job_id,
-    )
-    const preparationId = processing.result?.preparation_id
-    if (!preparationId) throw new Error('板面处理没有返回 preparation_id')
-    setStep(
-      'processing',
-      'success',
-      processing.result?.quality?.review_required ? '完成，建议复核板面' : '完成',
-    )
-
-    setStep('template', 'running')
-    const frozen = await kitDetailViewApi.freezeTemplate(kitId.value, preparationId)
-    const version = frozen?.data?.template?.version
-    setStep('template', 'success', version ? `v${version}` : '完成')
-    setStep('annotation', 'success', '使用当前已确认标注')
-    await load()
-  } catch (err) {
-    pipeline.value.error = err.message || '处理失败'
-    const running = pipeline.value.steps.find((step) => step.status === 'running')
-    if (running) {
-      running.status = 'error'
-      running.message = pipeline.value.error
-    }
-    throw err
-  } finally {
-    pipeline.value.active = false
+    return
   }
+  router.push({ name: 'workspace-annotate', query: { kit: kitId.value } })
 }
 
 async function publishKit() {
-  if (!window.confirm('发布时会自动冻结标准模板，并进入检测页，确定发布？')) return
   publishing.value = true
   publishError.value = null
   try {
-    await ensureFrozenTemplate()
     const payload = await kitDetailViewApi.publish(kitId.value)
     kit.value = payload?.data || kit.value
     await load()
@@ -297,6 +224,7 @@ onBeforeUnmount(() => {
       <div v-if="kit" class="kit-detail__meta">
         <span>标注 {{ annotationSummary.total }} · 已确认 {{ annotationSummary.confirmed }}</span>
         <span v-if="kit.standard_template">模板 v{{ kit.standard_template.version }}</span>
+        <span v-else-if="standardPreparation">已矫正</span>
         <span>更新 {{ formatDate(kit.updated_at) }}</span>
       </div>
       <div v-if="kit" class="kit-detail__actions">
@@ -356,30 +284,6 @@ onBeforeUnmount(() => {
     <AsyncState :loading="loading" :error="error" empty-text="套件不存在" @retry="load">
       <div v-if="kit" class="kit-detail__body">
 
-        <section v-if="pipelineVisible && !locked" class="kit-pipeline">
-          <div class="kit-pipeline__head">
-            <div>
-              <p class="kit-pipeline__title">发布前自动处理</p>
-              <p class="kit-pipeline__sub">板面矫正 → 冻结模板；发布完成后进入检测。</p>
-            </div>
-            <span v-if="pipeline.error" class="kit-pipeline__error">{{ pipeline.error }}</span>
-          </div>
-          <ol class="kit-pipeline__steps">
-            <li
-              v-for="step in pipeline.steps"
-              :key="step.key"
-              class="kit-pipeline__step"
-              :class="`is-${step.status}`"
-            >
-              <span class="kit-pipeline__dot"></span>
-              <span class="kit-pipeline__label">{{ step.label }}</span>
-              <span class="kit-pipeline__message">
-                {{ step.message || statusText(step.status) }}
-              </span>
-            </li>
-          </ol>
-        </section>
-
         <section class="kit-images">
           <div class="kit-images__head">
             <div>
@@ -393,8 +297,17 @@ onBeforeUnmount(() => {
             <div class="kit-standard__head">
               <p class="kit-standard__label">标准图</p>
               <div class="kit-standard__actions">
-                <span v-if="!kit.standard_template" class="kit-standard__template is-pending">
-                  发布时自动冻结模板
+                <span
+                  v-if="!kit.standard_template && !standardPreparation"
+                  class="kit-standard__template is-pending"
+                >
+                  等待板面矫正
+                </span>
+                <span
+                  v-else-if="!kit.standard_template"
+                  class="kit-standard__template"
+                >
+                  已生成矫正图 · 发布时冻结模板
                 </span>
                 <span v-else class="kit-standard__template">
                   模板 v{{ kit.standard_template.version }}
@@ -417,6 +330,16 @@ onBeforeUnmount(() => {
             <p class="kit-standard__meta">
               {{ standardImage.original_filename }} · {{ standardImage.width }}×{{ standardImage.height }}
               · {{ formatFileSize(standardImage.size_bytes) }}
+            </p>
+            <p v-if="standardPreparation" class="kit-standard__meta">
+              矫正图：
+              <a
+                :href="fileUrl(standardPreparation.rectified_image_url)"
+                target="_blank"
+                rel="noreferrer"
+              >
+                查看
+              </a>
             </p>
           </div>
 
@@ -744,15 +667,6 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-.kit-pipeline {
-  display: grid;
-  gap: 12px;
-  padding: 18px;
-  border: 1px solid rgba(22, 121, 95, 0.14);
-  border-radius: 16px;
-  background: rgba(22, 121, 95, 0.035);
-}
-
 .kit-test-warning {
   display: flex;
   align-items: center;
@@ -779,111 +693,6 @@ onBeforeUnmount(() => {
   line-height: 1.6;
 }
 
-.kit-pipeline__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.kit-pipeline__title {
-  color: #111413;
-  font-size: 13px;
-  font-weight: 400;
-}
-
-.kit-pipeline__sub {
-  margin-top: 4px;
-  color: #6f7672;
-  font-size: 11px;
-  font-weight: 300;
-}
-
-.kit-pipeline__error {
-  color: #b42318;
-  font-size: 11px;
-  font-weight: 300;
-  line-height: 1.6;
-}
-
-.kit-pipeline__steps {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.kit-pipeline__step {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: #6f7672;
-  font-size: 12px;
-  font-weight: 300;
-}
-
-.kit-pipeline__dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.16);
-}
-
-.kit-pipeline__step.is-running .kit-pipeline__dot {
-  background: #16795f;
-  animation: pipeline-pulse 1s ease-in-out infinite;
-}
-
-.kit-pipeline__step.is-success .kit-pipeline__dot {
-  background: #16795f;
-}
-
-.kit-pipeline__step.is-warning .kit-pipeline__dot {
-  background: #b45309;
-}
-
-.kit-pipeline__step.is-error .kit-pipeline__dot {
-  background: #b42318;
-}
-
-.kit-pipeline__step.is-running .kit-pipeline__label {
-  color: #16795f;
-}
-
-.kit-pipeline__step.is-error .kit-pipeline__label {
-  color: #b42318;
-}
-
-.kit-pipeline__message {
-  color: #8a8f8c;
-  font-size: 11px;
-}
-
-.kit-pipeline__retry {
-  justify-self: start;
-  padding: 5px 14px;
-  border: 1px solid rgba(0, 0, 0, 0.1);
-  border-radius: 999px;
-  background: transparent;
-  color: #5d6561;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.kit-pipeline__retry:hover {
-  background: rgba(0, 0, 0, 0.04);
-}
-
-@keyframes pipeline-pulse {
-  0%,
-  100% {
-    opacity: 0.35;
-  }
-  50% {
-    opacity: 1;
-  }
-}
 
 .kit-detail__body {
   display: grid;
@@ -1179,6 +988,11 @@ onBeforeUnmount(() => {
   color: #8a8f8c;
   font-size: 11px;
   font-weight: 300;
+}
+
+.kit-standard__meta a {
+  color: #16795f;
+  text-decoration: none;
 }
 
 .kit-annotation-preview {

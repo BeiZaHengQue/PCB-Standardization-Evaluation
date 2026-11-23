@@ -1,8 +1,9 @@
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { annotateViewApi } from '../api/annotateview_api.js'
 import { kitDetailViewApi } from '../api/kitdetailview_api.js'
 import { kitsViewApi } from '../api/kitsview_api.js'
+import { pollJob } from './useJobPolling.js'
 import { boxStyle, buildImageOptions } from '../utils/annotation.js'
 
 /** AnnotateView 的数据流：套件、图片、标注、模型结果图。页面只绑定与渲染。 */
@@ -24,8 +25,15 @@ export function useAnnotate() {
   const actionLoading = ref(false)
   const actionError = ref(null)
   const actionMessage = ref('')
+  let autoController = null
 
-  const imageOptions = computed(() => buildImageOptions(images.value, kit.value?.standard_template))
+  const imageOptions = computed(() =>
+    buildImageOptions(
+      images.value,
+      kit.value?.standard_template,
+      kit.value?.standard_preparation,
+    ),
+  )
 
   const currentImage = computed(
     () => imageOptions.value.find((item) => item.id === currentImageId.value) || null,
@@ -52,14 +60,20 @@ export function useAnnotate() {
       const payload = await kitsViewApi.list({ limit: 100, offset: 0 })
       kits.value = payload?.data || []
       const requestedKitId = kitId.value
-      if (
-        kits.value.length
-        && (!requestedKitId || !kits.value.some((item) => item.id === requestedKitId))
-      ) {
-        kitId.value = kits.value[0].id
-      } else if (requestedKitId) {
+      if (requestedKitId) {
+        if (!kits.value.some((item) => item.id === requestedKitId)) {
+          kit.value = null
+          images.value = []
+          annotations.value = []
+          currentImageId.value = ''
+          selectedAnnotationId.value = ''
+          error.value = new Error('未找到指定套件，可能已被删除或下线')
+          return
+        }
         await loadKit()
+        return
       }
+      if (kits.value.length) kitId.value = kits.value[0].id
     } catch (err) {
       error.value = err
     } finally {
@@ -104,7 +118,9 @@ export function useAnnotate() {
       kit.value = kitPayload?.data || null
       images.value = imagePayload?.data || []
 
-      const templateImageId = kit.value?.standard_template?.rectified_image_id
+      const templateImageId =
+        kit.value?.standard_template?.rectified_image_id
+        || kit.value?.standard_preparation?.rectified_image_id
       const standardImageId = kit.value?.standard_image?.id
       const nextImageId = templateImageId || standardImageId || imageOptions.value[0]?.id || ''
       if (!imageOptions.value.some((item) => item.id === currentImageId.value)) {
@@ -236,30 +252,34 @@ export function useAnnotate() {
     if (!kitId.value || !currentImageId.value) return false
     actionLoading.value = true
     clearAction()
+    autoController = new AbortController()
     try {
       const payload = await annotateViewApi.autoAnnotate(kitId.value, currentImageId.value)
       const jobId = payload?.data?.job_id
       if (jobId) {
-        for (;;) {
-          const jobPayload = await kitDetailViewApi.getJob(jobId)
-          const job = jobPayload?.data || jobPayload
-          if (['succeeded', 'completed'].includes(job.status)) break
-          if (['failed', 'cancelled', 'canceled'].includes(job.status)) {
-            throw new Error(job.error?.message || '自动标注失败')
-          }
-          await new Promise((resolve) => setTimeout(resolve, 1000))
-        }
+        await pollJob(
+          (id) => kitDetailViewApi.getJob(id),
+          jobId,
+          { signal: autoController.signal },
+        )
       }
       await loadAnnotations()
       actionMessage.value = '自动标注完成'
       return true
     } catch (err) {
-      actionError.value = err
+      if (err?.name !== 'AbortError') actionError.value = err
       return false
     } finally {
+      autoController = null
       actionLoading.value = false
     }
   }
+
+  function cancelAutoAnnotate() {
+    autoController?.abort()
+  }
+
+  onBeforeUnmount(() => cancelAutoAnnotate())
 
   async function selectImage(imageId) {
     currentImageId.value = imageId
@@ -326,6 +346,7 @@ export function useAnnotate() {
     reviewAnnotations,
     confirmAllAnnotations,
     autoAnnotate,
+    cancelAutoAnnotate,
     loadAnnotations,
     boxStyle,
   }

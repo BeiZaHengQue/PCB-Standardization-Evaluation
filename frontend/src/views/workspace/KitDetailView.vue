@@ -46,6 +46,34 @@ const annotationStage = ref(null)
 const annotationImage = ref(null)
 const annotationCanvasStyle = ref({})
 
+const correctionImage = computed(() => {
+  const template = kit.value?.standard_template
+  if (template?.rectified_image_url) {
+    return {
+      id: template.rectified_image_id,
+      relative_url: template.rectified_image_url,
+      original_filename: `模板矫正图 v${template.version}`,
+      width: standardPreparation.value?.width || null,
+      height: standardPreparation.value?.height || null,
+      isCorrection: true,
+    }
+  }
+  const preparation = standardPreparation.value
+  if (preparation?.rectified_image_url) {
+    return {
+      id: preparation.rectified_image_id,
+      relative_url: preparation.rectified_image_url,
+      original_filename: '矫正图',
+      width: preparation.width || null,
+      height: preparation.height || null,
+      isCorrection: true,
+    }
+  }
+  return null
+})
+
+const displayImage = computed(() => correctionImage.value || standardImage.value)
+
 const annotationPreview = computed(() => {
   const items = annotations.value.filter((item) => item?.bbox_norm)
   if (!items.length) return null
@@ -295,7 +323,7 @@ onBeforeUnmount(() => {
 
           <div v-if="standardImage" class="kit-standard">
             <div class="kit-standard__head">
-              <p class="kit-standard__label">标准图</p>
+              <p class="kit-standard__label">{{ correctionImage ? '矫正图' : '标准图' }}</p>
               <div class="kit-standard__actions">
                 <span
                   v-if="!kit.standard_template && !standardPreparation"
@@ -323,18 +351,23 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <img
-              :src="fileUrl(standardImage.relative_url)"
-              :alt="standardImage.original_filename"
-              @click="openImage(standardImage)"
+              :src="fileUrl(displayImage.relative_url)"
+              :alt="displayImage.original_filename"
+              @click="openImage(displayImage)"
             />
             <p class="kit-standard__meta">
-              {{ standardImage.original_filename }} · {{ standardImage.width }}×{{ standardImage.height }}
-              · {{ formatFileSize(standardImage.size_bytes) }}
+              {{ displayImage.original_filename }}
+              <template v-if="displayImage.width && displayImage.height">
+                · {{ displayImage.width }}×{{ displayImage.height }}
+              </template>
+              <template v-if="displayImage.size_bytes">
+                · {{ formatFileSize(displayImage.size_bytes) }}
+              </template>
             </p>
-            <p v-if="standardPreparation" class="kit-standard__meta">
-              矫正图：
+            <p v-if="correctionImage && standardImage" class="kit-standard__meta">
+              原图：
               <a
-                :href="fileUrl(standardPreparation.rectified_image_url)"
+                :href="fileUrl(standardImage.relative_url)"
                 target="_blank"
                 rel="noreferrer"
               >

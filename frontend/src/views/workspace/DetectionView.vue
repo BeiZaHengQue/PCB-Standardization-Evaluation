@@ -33,6 +33,7 @@ const {
   stopPolling,
   isSelected,
   toggleSelect,
+  setSelection,
   loadAll,
   loadPool,
   selectKit,
@@ -46,6 +47,116 @@ const takingOffline = ref(false)
 const captureOpen = ref(false)
 const fileInput = ref(null)
 const router = useRouter()
+const gridRef = ref(null)
+const marquee = ref({
+  visible: false,
+  left: 0,
+  top: 0,
+  width: 0,
+  height: 0,
+})
+
+let dragState = null
+let suppressClick = false
+
+function onCardClick(fileId) {
+  if (suppressClick) {
+    suppressClick = false
+    return
+  }
+  toggleSelect(fileId)
+}
+
+function startMarquee(event) {
+  if (event.button !== 0 || event.pointerType === 'touch') return
+  if (event.target.closest('button, a, input, select, textarea')) return
+  const grid = gridRef.value
+  if (!grid) return
+
+  const rect = grid.getBoundingClientRect()
+  dragState = {
+    pointerId: event.pointerId,
+    startX: event.clientX - rect.left,
+    startY: event.clientY - rect.top,
+    currentX: event.clientX - rect.left,
+    currentY: event.clientY - rect.top,
+    moved: false,
+  }
+  marquee.value = { visible: false, left: 0, top: 0, width: 0, height: 0 }
+}
+
+function moveMarquee(event) {
+  if (!dragState || event.pointerId !== dragState.pointerId) return
+  const grid = gridRef.value
+  if (!grid) return
+
+  const rect = grid.getBoundingClientRect()
+  const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left))
+  const y = Math.max(0, Math.min(rect.height, event.clientY - rect.top))
+  dragState.currentX = x
+  dragState.currentY = y
+
+  if (!dragState.moved && Math.hypot(x - dragState.startX, y - dragState.startY) < 5) {
+    return
+  }
+
+  dragState.moved = true
+  event.preventDefault()
+  try {
+    grid.setPointerCapture(event.pointerId)
+  } catch {
+    // 老浏览器不支持 pointer capture 时，仍可在网格内完成框选。
+  }
+  marquee.value = {
+    visible: true,
+    left: Math.min(dragState.startX, x),
+    top: Math.min(dragState.startY, y),
+    width: Math.abs(x - dragState.startX),
+    height: Math.abs(y - dragState.startY),
+  }
+}
+
+function endMarquee(event) {
+  if (!dragState || event.pointerId !== dragState.pointerId) return
+  const grid = gridRef.value
+  if (!grid) return
+
+  if (dragState.moved) {
+    const rect = grid.getBoundingClientRect()
+    const left = rect.left + Math.min(dragState.startX, dragState.currentX)
+    const top = rect.top + Math.min(dragState.startY, dragState.currentY)
+    const right = rect.left + Math.max(dragState.startX, dragState.currentX)
+    const bottom = rect.top + Math.max(dragState.startY, dragState.currentY)
+
+    const picked = [...grid.querySelectorAll('[data-image-id]')]
+      .filter((element) => {
+        const box = element.getBoundingClientRect()
+        return !(box.right < left || box.left > right || box.bottom < top || box.top > bottom)
+      })
+      .map((element) => element.dataset.imageId)
+
+    setSelection(picked, event.shiftKey)
+    suppressClick = true
+    window.setTimeout(() => {
+      suppressClick = false
+    }, 80)
+  }
+
+  if (grid.hasPointerCapture(event.pointerId)) {
+    grid.releasePointerCapture(event.pointerId)
+  }
+  dragState = null
+  marquee.value = { visible: false, left: 0, top: 0, width: 0, height: 0 }
+}
+
+function cancelMarquee(event) {
+  const grid = gridRef.value
+  if (grid?.hasPointerCapture(event.pointerId)) {
+    grid.releasePointerCapture(event.pointerId)
+  }
+  dragState = null
+  marquee.value = { visible: false, left: 0, top: 0, width: 0, height: 0 }
+}
 
 const feedback = computed(() => actionError.value || actionMessage.value)
 const feedbackTone = computed(() => (actionError.value ? 'error' : 'success'))
@@ -183,16 +294,9 @@ onMounted(loadAll)
           </span>
           <button
             type="button"
-            class="detection-toolbar__primary"
-            :disabled="!selectedCount || submitting"
-            @click="submitSelected"
-          >
-            {{ submitting ? '提交中…' : `检测选中（${selectedCount}）` }}
-          </button>
-          <button
-            type="button"
             class="detection-toolbar__ghost"
             :disabled="uploading"
+            title="用手机扫码上传待测图"
             @click="captureOpen = true"
           >
             扫码传待测图
@@ -201,6 +305,7 @@ onMounted(loadAll)
             type="button"
             class="detection-toolbar__ghost"
             :disabled="uploading"
+            title="从电脑选择一张或多张待测图"
             @click="fileInput?.click()"
           >
             {{ uploading ? '上传中…' : '电脑传待测图' }}
@@ -217,6 +322,7 @@ onMounted(loadAll)
             type="button"
             class="detection-toolbar__ghost"
             :disabled="loading"
+            title="重新加载当前套件的待测图"
             @click="loadPool"
           >
             刷新套件图片
@@ -224,6 +330,15 @@ onMounted(loadAll)
           <span v-if="feedback" class="detection-toolbar__message" :class="`is-${feedbackTone}`">
             {{ feedback }}
           </span>
+          <button
+            type="button"
+            class="detection-toolbar__primary"
+            :disabled="!selectedCount || submitting"
+            title="提交当前选中的待测图，按选择顺序检测"
+            @click="submitSelected"
+          >
+            {{ submitting ? '提交中…' : `检测选中（${selectedCount}）` }}
+          </button>
         </div>
 
         <AsyncState
@@ -235,17 +350,43 @@ onMounted(loadAll)
         >
           <p class="detection-view__pool-hint">
             套件内待测图共 {{ meta.total }} 张 · 检测记录会保留在套件里
+            <span class="detection-view__pool-tip">按住空白拖动可框选多张</span>
           </p>
-          <div class="detection-grid">
+          <div
+            ref="gridRef"
+            class="detection-grid"
+            @pointerdown="startMarquee"
+            @pointermove="moveMarquee"
+            @pointerup="endMarquee"
+            @pointercancel="cancelMarquee"
+            @dragstart.prevent
+          >
+            <div
+              v-if="marquee.visible"
+              class="detection-marquee"
+              :style="{
+                left: `${marquee.left}px`,
+                top: `${marquee.top}px`,
+                width: `${marquee.width}px`,
+                height: `${marquee.height}px`,
+              }"
+            ></div>
+
             <article
               v-for="image in images"
               :key="image.file_id"
               class="detection-card"
               :class="{ 'is-selected': isSelected(image.file_id) }"
-              @click="toggleSelect(image.file_id)"
+              :data-image-id="image.file_id"
+              @click="onCardClick(image.file_id)"
             >
               <div class="detection-card__thumb">
-                <img :src="fileUrl(image.thumbnail_url)" :alt="image.original_filename" loading="lazy" />
+                <img
+                  :src="fileUrl(image.thumbnail_url)"
+                  :alt="image.original_filename"
+                  loading="lazy"
+                  draggable="false"
+                />
                 <span v-if="isSelected(image.file_id)" class="detection-card__check">✓</span>
               </div>
               <div class="detection-card__body">
@@ -406,6 +547,12 @@ onMounted(loadAll)
   font-weight: 300;
 }
 
+.detection-view__pool-tip {
+  margin-left: 8px;
+  color: #a0a6a2;
+  font-size: 10px;
+}
+
 .detection-view__link.is-button {
   padding: 0;
   border: 0;
@@ -526,6 +673,7 @@ onMounted(loadAll)
 
 .detection-toolbar__primary {
   height: 38px;
+  margin-left: auto;
   padding: 0 18px;
   border: 0;
   border-radius: 999px;
@@ -578,9 +726,21 @@ onMounted(loadAll)
 }
 
 .detection-grid {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
   gap: 16px;
+  user-select: none;
+}
+
+.detection-marquee {
+  position: absolute;
+  z-index: 5;
+  border: 1px dashed #16795f;
+  border-radius: 4px;
+  background: rgba(22, 121, 95, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(22, 121, 95, 0.08);
+  pointer-events: none;
 }
 
 .detection-card {

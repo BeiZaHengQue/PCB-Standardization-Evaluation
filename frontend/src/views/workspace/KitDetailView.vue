@@ -260,6 +260,7 @@ onBeforeUnmount(() => {
           v-if="!locked"
           type="button"
           class="kit-detail__upload"
+          title="上传或更换标准图，确认后会先做板面矫正"
           @click="
             router.push({
               name: 'workspace-kit-setup',
@@ -274,6 +275,7 @@ onBeforeUnmount(() => {
           type="button"
           class="kit-detail__publish"
           :disabled="publishing"
+          title="发布后标准图、矫正图和已确认标注会冻结"
           @click="publishKit"
         >
           {{ publishing ? '发布中…' : '发布' }}
@@ -606,6 +608,7 @@ onBeforeUnmount(() => {
 .kit-detail__actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 10px;
   margin-top: 4px;
 }

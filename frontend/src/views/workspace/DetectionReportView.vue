@@ -84,9 +84,33 @@ onMounted(load)
 
     <AsyncState :loading="loading" :error="error" empty-text="报告不存在" @retry="load">
       <div v-if="record" class="report-content">
-        <section class="report-main">
+        <section class="report-score">
+          <div class="report-score__main">
+            <div class="score-card__top">
+              <p class="score-card__label">总得分</p>
+              <span class="score-card__state" :class="`is-${scoreTone}`">
+                {{ scoreStatus }}
+              </span>
+            </div>
+            <p class="score-card__value">{{ scoreText }}</p>
+          </div>
+
+          <div class="score-bars">
+            <div v-for="dimension in dimensions" :key="dimension.key" class="score-bar">
+              <div class="score-bar__row">
+                <span>{{ dimension.label }}</span>
+                <strong>{{ dimension.text }}</strong>
+              </div>
+              <div class="score-bar__track">
+                <span :style="{ width: `${dimension.width}%` }"></span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="report-body">
           <section class="report-visual">
-            <div class="report-figure">
+            <div class="report-figure" :class="{ 'is-inspecting': hovered }">
               <img
                 v-if="mainImage && !isImageFailed(mainImage.key)"
                 :src="fileUrl(mainImage.url)"
@@ -114,28 +138,6 @@ onMounted(load)
           </section>
 
           <aside class="report-side">
-            <section class="score-card">
-              <div class="score-card__top">
-                <p class="score-card__label">总得分</p>
-                <span class="score-card__state" :class="`is-${scoreTone}`">
-                  {{ scoreStatus }}
-                </span>
-              </div>
-              <p class="score-card__value">{{ scoreText }}</p>
-
-              <div class="score-bars">
-                <div v-for="dimension in dimensions" :key="dimension.key" class="score-bar">
-                  <div class="score-bar__row">
-                    <span>{{ dimension.label }}</span>
-                    <strong>{{ dimension.text }}</strong>
-                  </div>
-                  <div class="score-bar__track">
-                    <span :style="{ width: `${dimension.width}%` }"></span>
-                  </div>
-                </div>
-              </div>
-            </section>
-
             <section class="defect-card">
               <header class="defect-card__head">
                 <p class="defect-card__title">失分项</p>
@@ -158,17 +160,19 @@ onMounted(load)
                 </li>
               </ul>
               <p v-else class="defect-card__empty">未发现失分项。</p>
-            </section>
-
-            <section v-if="evaluation?.message" class="report-note">
-              <p>{{ evaluation.message }}</p>
-              <p v-if="evaluation.reason" class="report-note__reason">
-                {{ evaluation.reason }}
+              <p v-if="defects.length > 6" class="defect-card__more">
+                列表可滚动查看全部 {{ defects.length }} 项
               </p>
             </section>
           </aside>
         </section>
 
+        <section v-if="evaluation?.message" class="report-note">
+          <p>{{ evaluation.message }}</p>
+          <p v-if="evaluation.reason" class="report-note__reason">
+            {{ evaluation.reason }}
+          </p>
+        </section>
         <section class="report-images-section">
           <header class="report-images__head">
             <div>
@@ -286,7 +290,7 @@ onMounted(load)
   gap: 16px;
 }
 
-.report-main {
+.report-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 300px;
   align-items: start;
@@ -392,20 +396,33 @@ onMounted(load)
   display: block;
   border: 2px solid #c34f3f;
   border-radius: 3px;
-  box-shadow: 0 0 0 1px rgba(195, 79, 63, 0.18);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.92),
+    inset 0 0 0 2px rgba(17, 20, 19, 0.28);
   pointer-events: auto;
   transition:
+    opacity 140ms ease,
+    filter 140ms ease,
     border-color 140ms ease,
     box-shadow 140ms ease,
     background-color 140ms ease;
 }
 
 .report-box.is-active {
-  border-color: #16795f;
-  background: rgba(22, 121, 95, 0.12);
+  z-index: 3;
+  border-color: #7c5cff;
+  background: rgba(124, 92, 255, 0.14);
   box-shadow:
-    0 0 0 2px rgba(22, 121, 95, 0.28),
-    0 0 22px rgba(22, 121, 95, 0.22);
+    inset 0 0 0 1px rgba(255, 255, 255, 0.95),
+    inset 0 0 0 2px rgba(17, 20, 19, 0.22),
+    0 0 0 2px #fff,
+    0 0 0 5px rgba(124, 92, 255, 0.88),
+    0 0 24px rgba(124, 92, 255, 0.38);
+}
+
+.report-figure.is-inspecting .report-box:not(.is-active) {
+  opacity: 0.26;
+  filter: saturate(0.4);
 }
 
 .report-visual__hint {
@@ -636,7 +653,7 @@ onMounted(load)
 }
 
 @media (max-width: 1000px) {
-  .report-main {
+  .report-body {
     grid-template-columns: minmax(0, 1fr) 260px;
   }
 }
@@ -656,7 +673,11 @@ onMounted(load)
     text-align: left;
   }
 
-  .report-main {
+  .report-score {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .report-body {
     grid-template-columns: minmax(0, 1fr);
   }
 

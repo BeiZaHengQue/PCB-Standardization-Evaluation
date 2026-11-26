@@ -68,6 +68,16 @@ export function useDetection({ pageSize = 60 } = {}) {
     clearAction()
   }
 
+  /** 框选：默认替换当前选择，按住 Shift 时追加。 */
+  function setSelection(fileIds, additive = false) {
+    const valid = new Set(images.value.map((image) => image.file_id))
+    const picked = [...new Set(fileIds)].filter((fileId) => valid.has(fileId))
+    selectedIds.value = additive
+      ? [...new Set([...selectedIds.value, ...picked])]
+      : picked
+    clearAction()
+  }
+
   async function loadKits() {
     try {
       // 只有已发布的套件才能检测；其余套件留给套件库处理。
@@ -349,6 +359,7 @@ export function useDetection({ pageSize = 60 } = {}) {
     clearAction,
     isSelected,
     toggleSelect,
+    setSelection,
     loadAll,
     loadPool,
     selectKit,

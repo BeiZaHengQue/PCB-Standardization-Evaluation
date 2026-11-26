@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAnnotate } from '../../composables/useAnnotate.js'
 import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
@@ -41,6 +41,7 @@ const {
 } = useAnnotate()
 
 const imageRef = ref(null)
+const route = useRoute()
 const router = useRouter()
 const drawMode = ref(false)
 const drawing = ref(false)
@@ -113,6 +114,19 @@ watch(
 watch(currentImageId, () => {
   cancelInteraction()
 })
+
+function chooseKit(id) {
+  if (!id || id === kitId.value) return
+  cancelInteraction()
+  kitId.value = id
+  router.replace({ name: 'workspace-annotate', query: { kit: id } })
+}
+
+function backToPicker() {
+  cancelInteraction()
+  kitId.value = ''
+  router.replace({ name: 'workspace-annotate' })
+}
 
 function chooseAnnotation(annotationId) {
   creating.value = false
@@ -335,19 +349,34 @@ onBeforeUnmount(cancelInteraction)
 
 <template>
   <section class="annotate-view">
-    <header class="annotate-view__head">
+        <header class="annotate-view__head">
       <div>
         <p class="annotate-view__eyebrow">Annotation</p>
         <p class="annotate-view__sub">
-          可增框、改框、删框并确认；未确认的框不参与发布检查。
+          {{ kitId ? '可增框、改框、删框并确认；未确认的框不参与发布检查。' : '选择一个套件，查看并编辑该套件的标注。' }}
         </p>
       </div>
-      <div class="annotate-view__toolbar">
+      <div v-if="kitId" class="annotate-view__toolbar">
+        <button
+          type="button"
+          class="annotate-view__back-to-picker"
+          title="返回套件缩略图列表"
+          @click="backToPicker"
+        >
+          ← 选择套件
+        </button>
+        <span class="annotate-view__current">
+          当前套件：{{ kit?.name || '加载中…' }}
+        </span>
+        <button type="button" class="annotate-view__refresh" :disabled="loading" @click="loadKit">
+          刷新
+        </button>
         <button
           type="button"
           class="annotate-view__tool"
           :class="{ 'is-active': drawMode || creating }"
           :disabled="annotationLocked"
+          title="在图上拖框新增一个标注"
           @click="toggleDraw"
         >
           {{ drawMode || creating ? '取消画框' : '新增标注' }}
@@ -356,6 +385,7 @@ onBeforeUnmount(cancelInteraction)
           type="button"
           class="annotate-view__tool"
           :disabled="actionLoading || !currentImageId || annotationLocked"
+          title="运行模型生成候选框，结果仍需要人工确认"
           @click="runAuto"
         >
           {{ actionLoading ? '处理中…' : '自动标注' }}
@@ -368,54 +398,95 @@ onBeforeUnmount(cancelInteraction)
             annotationLocked ||
             !imageAnnotations.some((annotation) => annotation.status !== 'confirmed')
           "
+          title="将所有候选框标记为已确认，确认后位置会被冻结"
           @click="confirmAllAnnotations"
         >
           {{ actionLoading ? '处理中…' : '一键确认' }}
         </button>
-        <select v-model="kitId" class="annotate-view__select" :disabled="loadingKits || !kits.length">
-          <option v-if="!kits.length" value="">暂无套件</option>
-          <option v-for="item in kits" :key="item.id" :value="item.id">{{ item.name }}</option>
-        </select>
-        <button type="button" class="annotate-view__refresh" :disabled="loading" @click="loadKit">
-          刷新
+      </div>
+      <div v-else class="annotate-view__toolbar">
+        <button type="button" class="annotate-view__refresh" :disabled="loadingKits" @click="loadKits">
+          刷新套件
         </button>
       </div>
     </header>
 
-    <p v-if="annotationLocked" class="annotate-view__locked">
-      套件已发布，标注只读；先下线才能增、改、删或确认标注。
-    </p>
+    <section v-if="!kitId" class="annotate-picker">
+      <div class="annotate-picker__head">
+        <div>
+          <p class="annotate-picker__title">选择套件</p>
+          <p class="annotate-picker__hint">点击缩略图进入该套件的标注页</p>
+        </div>
+        <span class="annotate-picker__count">{{ kits.length }} 个套件</span>
+      </div>
 
-    <AsyncState
+      <p v-if="loadingKits" class="annotate-picker__state">正在加载套件…</p>
+      <p v-else-if="error" class="annotate-picker__state is-error">
+        {{ error.message || error }}
+      </p>
+      <div v-else-if="kits.length" class="annotate-picker__grid">
+        <button
+          v-for="item in kits"
+          :key="item.id"
+          type="button"
+          class="annotate-kit annotate-kit--card"
+          :title="`查看「${item.name}」的标注`"
+          @click="chooseKit(item.id)"
+        >
+          <span class="annotate-kit__thumb">
+            <img
+              v-if="item.standard_image?.relative_url"
+              :src="fileUrl(item.standard_image.relative_url)"
+              :alt="item.name"
+              loading="lazy"
+            />
+            <span v-else>无图</span>
+          </span>
+          <span class="annotate-kit__body">
+            <span class="annotate-kit__name">{{ item.name }}</span>
+            <span class="annotate-kit__meta">
+              {{ item.annotation_summary?.total ?? 0 }} 个标注
+            </span>
+          </span>
+        </button>
+      </div>
+      <p v-else class="annotate-picker__state">还没有套件，先去套件库创建。</p>
+    </section>
+
+    <template v-else>
+      <p v-if="annotationLocked" class="annotate-view__locked">
+        套件已发布，标注只读；先下线才能增、改、删或确认标注。
+      </p>
+<AsyncState
       :loading="loading || loadingKits"
       :error="error"
       :empty="isEmpty"
       :empty-text="kits.length ? '该套件还没有图片，先去上传或分配图片。' : '还没有套件。'"
       @retry="retryAll"
     >
+      <div v-if="imageOptions.length" class="image-tabs">
+        <button
+          v-for="image in imageOptions"
+          :key="image.id"
+          type="button"
+          class="image-tab"
+          :class="{ 'is-active': image.id === currentImageId }"
+          @click="selectImage(image.id)"
+        >
+          <img
+            v-if="image.relative_url"
+            :src="fileUrl(image.relative_url)"
+            :alt="image.original_filename || '图片'"
+            loading="lazy"
+          />
+          <span class="image-tab__name">
+            {{ image.original_filename || image.kind || '图片' }}
+          </span>
+        </button>
+      </div>
+
       <div class="annotate-view__layout">
         <div class="annotate-view__stage">
-          <div v-if="imageOptions.length" class="image-tabs">
-            <button
-              v-for="image in imageOptions"
-              :key="image.id"
-              type="button"
-              class="image-tab"
-              :class="{ 'is-active': image.id === currentImageId }"
-              @click="selectImage(image.id)"
-            >
-              <img
-                v-if="image.relative_url"
-                :src="fileUrl(image.relative_url)"
-                :alt="image.original_filename || '图片'"
-                loading="lazy"
-              />
-              <span class="image-tab__name">
-                {{ image.original_filename || image.kind || '图片' }}
-              </span>
-            </button>
-          </div>
-
           <div
             v-if="currentImage?.relative_url"
             class="annotate-canvas"
@@ -572,31 +643,26 @@ onBeforeUnmount(cancelInteraction)
 
             <div class="annotation-editor__actions">
               <template v-if="creating">
+                <button type="button" @click="cancelDraft">取消</button>
                 <button
                   type="button"
                   class="is-primary"
                   :disabled="actionLoading || annotationLocked || !draftBox"
+                  title="保存当前新框"
                   @click="saveNew"
                 >
                   保存新增
                 </button>
-                <button type="button" @click="cancelDraft">取消</button>
               </template>
               <template v-else>
                 <button
                   type="button"
-                  class="is-primary"
+                  class="is-danger"
                   :disabled="actionLoading || annotationLocked"
-                  @click="saveEdit"
+                  title="删除当前标注框"
+                  @click="removeSelected"
                 >
-                  保存修改
-                </button>
-                <button
-                  type="button"
-                  :disabled="actionLoading || annotationLocked"
-                  @click="confirmSelected"
-                >
-                  确认
+                  删除
                 </button>
                 <button
                   type="button"
@@ -607,11 +673,19 @@ onBeforeUnmount(cancelInteraction)
                 </button>
                 <button
                   type="button"
-                  class="is-danger"
                   :disabled="actionLoading || annotationLocked"
-                  @click="removeSelected"
+                  @click="confirmSelected"
                 >
-                  删除
+                  确认
+                </button>
+                <button
+                  type="button"
+                  class="is-primary"
+                  :disabled="actionLoading || annotationLocked"
+                  title="保存当前框的修改"
+                  @click="saveEdit"
+                >
+                  保存修改
                 </button>
               </template>
             </div>
@@ -661,6 +735,7 @@ onBeforeUnmount(cancelInteraction)
     >
       完成标注，返回详情
     </button>
+    </template>
   </section>
 </template>
 
@@ -672,9 +747,11 @@ onBeforeUnmount(cancelInteraction)
 
 .annotate-view__head {
   display: flex;
+  width: min(90%, 1400px);
   align-items: flex-end;
   justify-content: space-between;
   gap: 24px;
+  margin-inline: auto;
 }
 
 .annotate-view__eyebrow {
@@ -708,6 +785,30 @@ onBeforeUnmount(cancelInteraction)
   flex-wrap: wrap;
 }
 
+.annotate-view__current {
+  max-width: 220px;
+  overflow: hidden;
+  color: #8a8f8c;
+  font-size: 11px;
+  font-weight: 300;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.annotate-view__back-to-picker {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #16795f;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.annotate-view__back-to-picker:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
 .annotate-view__tool {
   height: 38px;
   padding: 0 14px;
@@ -730,6 +831,7 @@ onBeforeUnmount(cancelInteraction)
 }
 
 .annotate-view__tool.is-confirm {
+  margin-left: auto;
   border-color: #16795f;
   background: #16795f;
   color: #fff;
@@ -742,18 +844,6 @@ onBeforeUnmount(cancelInteraction)
 .annotate-view__tool:disabled {
   opacity: 0.45;
   cursor: default;
-}
-
-.annotate-view__select {
-  height: 38px;
-  max-width: 240px;
-  padding: 0 12px;
-  border: 1px solid rgba(0, 0, 0, 0.1);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.7);
-  color: #111413;
-  font-size: 12px;
-  font-weight: 300;
 }
 
 .annotate-view__refresh {
@@ -776,11 +866,168 @@ onBeforeUnmount(cancelInteraction)
   cursor: default;
 }
 
+.annotate-picker {
+  display: grid;
+  width: min(90%, 1400px);
+  gap: 14px;
+  margin-inline: auto;
+}
+
+.annotate-picker__head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.07);
+}
+
+.annotate-picker__title {
+  color: #111413;
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.annotate-picker__hint,
+.annotate-picker__state {
+  margin-top: 4px;
+  color: #a0a6a2;
+  font-size: 10px;
+  font-weight: 300;
+}
+
+.annotate-picker__state {
+  padding: 20px 0;
+}
+
+.annotate-picker__state.is-error {
+  color: #b42318;
+}
+
+.annotate-picker__count {
+  color: #a0a6a2;
+  font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace;
+  font-size: 9px;
+}
+
+.annotate-picker__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.annotate-kit--card {
+  width: 100%;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 16px;
+  padding: 10px;
+}
+
+.annotate-kit--card .annotate-kit__thumb {
+  width: 76px;
+  height: 56px;
+}
+
 .annotate-view__layout {
   display: grid;
+  width: min(90%, 1400px);
   grid-template-columns: minmax(0, 1fr) 300px;
   gap: 20px;
   align-items: start;
+  margin-inline: auto;
+}
+
+.annotate-kits {
+  display: flex;
+  width: min(90%, 1400px);
+  gap: 10px;
+  overflow-x: auto;
+  margin-inline: auto;
+  padding: 2px 2px 8px;
+  scrollbar-color: rgba(22, 121, 95, 0.3) transparent;
+  scrollbar-width: thin;
+}
+
+.annotate-kits::-webkit-scrollbar {
+  height: 5px;
+}
+
+.annotate-kits::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(22, 121, 95, 0.28);
+}
+
+.annotate-kit {
+  display: flex;
+  flex: 0 0 200px;
+  align-items: center;
+  gap: 12px;
+  padding: 7px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.6);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.annotate-kit:hover {
+  border-color: rgba(22, 121, 95, 0.35);
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.annotate-kit.is-active {
+  border-color: rgba(22, 121, 95, 0.65);
+  background: rgba(22, 121, 95, 0.06);
+  box-shadow: 0 0 0 2px rgba(22, 121, 95, 0.1);
+}
+
+.annotate-kit__thumb {
+  display: grid;
+  flex: none;
+  width: 54px;
+  height: 42px;
+  overflow: hidden;
+  place-items: center;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.04);
+  color: #a0a6a2;
+  font-size: 8px;
+}
+
+.annotate-kit__thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.annotate-kit__body {
+  display: grid;
+  flex: 1;
+  gap: 3px;
+  min-width: 0;
+  direction: ltr;
+  text-align: right;
+}
+
+.annotate-kit__name {
+  overflow: hidden;
+  color: #333b38;
+  font-size: 11px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.annotate-kit__meta {
+  color: #a0a6a2;
+  font-size: 9px;
+  font-weight: 300;
+  text-align: right;
 }
 
 .annotate-view__stage {
@@ -791,8 +1038,10 @@ onBeforeUnmount(cancelInteraction)
 
 .image-tabs {
   display: flex;
+  width: min(90%, 1400px);
   gap: 8px;
   overflow-x: auto;
+  margin-inline: auto;
   padding-bottom: 4px;
   scrollbar-width: thin;
 }
@@ -1118,6 +1367,7 @@ onBeforeUnmount(cancelInteraction)
 
 .annotation-editor__actions {
   display: flex;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 6px;
 }
@@ -1223,6 +1473,14 @@ onBeforeUnmount(cancelInteraction)
 }
 
 @media (max-width: 1100px) {
+  .annotate-view__head,
+  .annotate-kits,
+  .annotate-picker,
+  .image-tabs,
+  .annotate-view__layout {
+    width: 100%;
+  }
+
   .annotate-view__layout {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1241,10 +1499,14 @@ onBeforeUnmount(cancelInteraction)
   .annotate-view__toolbar {
     width: 100%;
   }
-
-  .annotate-view__select {
-    flex: 1;
-    max-width: none;
-  }
 }
-</style>
+@media (max-width: 640px) {
+  .annotate-picker__grid {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .annotate-kit--card {
+    width: 100%;
+  }
+}</style>

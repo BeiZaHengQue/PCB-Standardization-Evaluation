@@ -73,7 +73,6 @@ export function useAnnotate() {
         await loadKit()
         return
       }
-      if (kits.value.length) kitId.value = kits.value[0].id
     } catch (err) {
       error.value = err
     } finally {

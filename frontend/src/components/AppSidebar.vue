@@ -239,10 +239,14 @@ const navGroups = workspaceNavGroups
 @media (max-width: 900px) {
   .app-sidebar {
     position: static;
+    display: flex;
     width: 100%;
     min-width: 0;
     height: auto;
-    gap: 18px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 12px 16px;
     border-right: 0;
     border-bottom: 1px solid rgba(0, 0, 0, 0.08);
   }
@@ -253,8 +257,43 @@ const navGroups = workspaceNavGroups
     pointer-events: auto;
   }
 
+  .app-sidebar__brand {
+    flex: 1 1 100%;
+    padding: 0 4px;
+  }
+
   .app-sidebar__nav-scroll {
-    max-height: 280px;
+    width: 100%;
+    max-height: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 0;
+  }
+
+  .app-sidebar__nav {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .app-sidebar__nav-group {
+    display: contents;
+  }
+
+  .app-sidebar__nav-label {
+    display: none;
+  }
+
+  .app-sidebar__nav-item {
+    flex: none;
+    width: auto;
+    padding: 7px 10px;
+    white-space: nowrap;
+  }
+
+  .sidebar-gallery,
+  .app-sidebar__footer {
+    display: none;
   }
 }
 </style>

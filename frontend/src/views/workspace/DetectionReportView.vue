@@ -68,11 +68,11 @@ onMounted(load)
 
 <template>
   <section class="report-view">
-    <header class="report-head">
+    <div class="report-shell">
+      <header class="report-head">
       <div>
         <p class="report-head__eyebrow">DETECTION REPORT</p>
         <div class="report-head__title-row">
-          <h2 class="report-head__title">检测报告</h2>
           <span class="report-head__kit">{{ kitName }}</span>
         </div>
       </div>
@@ -217,20 +217,29 @@ onMounted(load)
       </button>
       <StatusBadge v-if="record" :status="record.status" />
     </footer>
+    </div>
   </section>
 </template>
 
 <style scoped>
 .report-view {
   display: grid;
-  gap: 22px;
+}
+
+.report-shell {
+  display: grid;
+  width: min(90%, 900px);
+  gap: 18px;
+  margin-inline: auto;
 }
 
 .report-head {
   display: flex;
+  width: 100%;
   align-items: flex-start;
   justify-content: space-between;
   gap: 24px;
+  margin-inline: auto;
   padding-bottom: 16px;
   border-bottom: 1px solid rgba(0, 0, 0, 0.08);
 }
@@ -273,14 +282,15 @@ onMounted(load)
 
 .report-content {
   display: grid;
-  gap: 18px;
+  width: 100%;
+  gap: 16px;
 }
 
 .report-main {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 330px;
+  grid-template-columns: minmax(0, 1fr) 300px;
   align-items: start;
-  gap: 18px;
+  gap: 14px;
 }
 
 .report-visual {
@@ -333,9 +343,20 @@ onMounted(load)
 
 .report-image-item {
   display: grid;
+  align-content: start;
   gap: 6px;
   min-width: 0;
   margin: 0;
+}
+
+.report-image-item .report-figure {
+  aspect-ratio: 16 / 9;
+}
+
+.report-image-item .report-figure img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .report-image-item figcaption {
@@ -596,9 +617,11 @@ onMounted(load)
 
 .report-foot {
   display: flex;
+  width: 100%;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  margin-inline: auto;
   padding-top: 4px;
   border-top: 1px solid rgba(0, 0, 0, 0.06);
 }
@@ -614,7 +637,13 @@ onMounted(load)
 
 @media (max-width: 1000px) {
   .report-main {
-    grid-template-columns: minmax(0, 1fr) 280px;
+    grid-template-columns: minmax(0, 1fr) 260px;
+  }
+}
+
+@media (max-width: 900px) {
+  .report-shell {
+    width: 100%;
   }
 }
 

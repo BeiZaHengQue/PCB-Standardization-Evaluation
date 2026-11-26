@@ -97,9 +97,6 @@ onMounted(loadAll)
     <header class="detection-view__head">
       <div>
         <p class="detection-view__eyebrow">Detection</p>
-        <h2 class="detection-view__title">
-          {{ selectedKit ? selectedKit.name : '开始检测' }}
-        </h2>
         <p class="detection-view__sub">
           {{
             selectedKit

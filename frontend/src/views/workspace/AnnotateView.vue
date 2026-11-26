@@ -338,7 +338,6 @@ onBeforeUnmount(cancelInteraction)
     <header class="annotate-view__head">
       <div>
         <p class="annotate-view__eyebrow">Annotation</p>
-        <h2 class="annotate-view__title">标注查看</h2>
         <p class="annotate-view__sub">
           可增框、改框、删框并确认；未确认的框不参与发布检查。
         </p>

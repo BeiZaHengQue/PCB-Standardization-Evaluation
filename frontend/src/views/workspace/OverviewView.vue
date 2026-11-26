@@ -31,7 +31,6 @@ onMounted(load)
     <header class="overview-view__head">
       <div>
         <p class="overview-view__eyebrow">Overview</p>
-        <h2 class="overview-view__title">概览</h2>
         <p class="overview-view__sub">套件、任务和检测入口的状态汇总。</p>
       </div>
       <div class="overview-view__actions">

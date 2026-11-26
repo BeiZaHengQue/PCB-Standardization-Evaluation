@@ -7,7 +7,7 @@ import { useReports } from '../../composables/useReports.js'
 import { fileUrl } from '../../api/client.js'
 import { formatDate } from '../../utils/format.js'
 
-const { groups, stats, loading, error, load } = useReports()
+const { groups, stats, loading, error, load, isExpanded, toggleGroup } = useReports()
 
 function evaluationText(record) {
   const evaluation = record?.evaluation
@@ -27,8 +27,7 @@ onMounted(load)
     <header class="reports-view__head">
       <div>
         <p class="reports-view__eyebrow">Reports</p>
-        <h2 class="reports-view__title">检测报告</h2>
-        <p class="reports-view__sub">已上线套件及其最近检测记录。</p>
+        <p class="reports-view__sub">已上线套件及其全部检测记录。</p>
       </div>
       <RouterLink class="reports-view__action" to="/workspace/detection">开始检测</RouterLink>
     </header>
@@ -53,7 +52,7 @@ onMounted(load)
         </article>
       </div>
       <p class="reports-stats__note">
-        检测记录为各套件总数；成功 / 失败仅统计当前展示的最近 {{ stats.displayed }} 条。
+        检测记录为各套件总数；成功 / 失败统计全部记录。每个套件默认显示最近 3 条，可展开查看全部。
       </p>
 
       <div v-if="groups.length" class="reports-groups">
@@ -79,7 +78,11 @@ onMounted(load)
           <p v-if="group.error" class="reports-group__error">
             {{ group.error.message || '记录加载失败' }}
           </p>
-          <div v-else-if="group.records.length" class="reports-records">
+          <div
+            v-else-if="group.records.length"
+            class="reports-records"
+            :class="{ 'is-expanded': isExpanded(group.kit.id) }"
+          >
             <article
               v-for="record in group.records"
               :key="record.id"
@@ -110,6 +113,15 @@ onMounted(load)
               <span v-else class="reports-record__muted">无报告文件</span>
             </article>
           </div>
+          <button
+            v-if="group.records.length > 3"
+            type="button"
+            class="reports-records__toggle"
+            :aria-expanded="isExpanded(group.kit.id)"
+            @click="toggleGroup(group.kit.id)"
+          >
+            {{ isExpanded(group.kit.id) ? '收起记录' : `展开全部 ${group.records.length} 条` }}
+          </button>
           <p v-else class="reports-group__empty">还没有检测记录，去检测页上传待测图。</p>
         </section>
       </div>
@@ -264,13 +276,61 @@ onMounted(load)
 .reports-records {
   display: grid;
   gap: 4px;
+  max-height: 138px;
   padding-top: 6px;
+  padding-right: 4px;
+  overflow-y: auto;
   border-top: 1px solid rgba(0, 0, 0, 0.06);
+  overscroll-behavior: contain;
+  scrollbar-color: rgba(22, 121, 95, 0.35) transparent;
+  scrollbar-width: thin;
+}
+
+.reports-records::-webkit-scrollbar {
+  width: 6px;
+}
+
+.reports-records::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.reports-records::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(22, 121, 95, 0.28);
+}
+
+.reports-records::-webkit-scrollbar-thumb:hover {
+  background: rgba(22, 121, 95, 0.46);
+}
+
+.reports-records.is-expanded {
+  max-height: none;
+  padding-right: 0;
+  overflow: visible;
+}
+
+.reports-records__toggle {
+  justify-self: end;
+  padding: 5px 10px;
+  border: 1px solid rgba(22, 121, 95, 0.22);
+  border-radius: 999px;
+  background: transparent;
+  color: #16795f;
+  font-size: 10px;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.reports-records__toggle:hover {
+  border-color: rgba(22, 121, 95, 0.4);
+  background: rgba(22, 121, 95, 0.06);
 }
 
 .reports-record {
   display: grid;
-  grid-template-columns: auto 120px minmax(0, 1fr) auto;
+  grid-template-columns: auto 120px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 10px;
   padding: 7px 8px;

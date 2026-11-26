@@ -102,7 +102,6 @@ onMounted(load)
     <header class="kits-view__head">
       <div>
         <p class="kits-view__eyebrow">Kits</p>
-        <h2 class="kits-view__title">套件库</h2>
         <p class="kits-view__sub">共 {{ meta.total }} 个套件</p>
       </div>
       <BaseButton

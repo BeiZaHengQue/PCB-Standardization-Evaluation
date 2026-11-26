@@ -12,7 +12,6 @@ const { health, capabilities, loading, error, cards, checks, runtime, dependenci
     <header class="system-view__head">
       <div>
         <p class="system-view__eyebrow">System</p>
-        <h2 class="system-view__title">系统状态</h2>
         <p class="system-view__sub">数据来自后端真实探测；未就绪的模块不会被写成可用。</p>
       </div>
       <button type="button" class="system-view__refresh" :disabled="loading" @click="load">

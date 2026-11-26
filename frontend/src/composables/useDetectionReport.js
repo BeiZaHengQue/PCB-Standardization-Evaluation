@@ -29,18 +29,6 @@ export function useDetectionReport(kitId, recordId) {
   const scoring = computed(() => evaluation.value?.scoring || null)
   const items = computed(() => evaluation.value?.items || [])
 
-  const imageUrl = computed(() => {
-    const artifacts = report.value?.artifacts || {}
-    return (
-      record.value?.aligned_image_url
-      || artifacts.aligned_image_url
-      || record.value?.overlay_image_url
-      || artifacts.overlay_image_url
-      || artifacts.rectified_image_url
-      || null
-    )
-  })
-
   const artifactImages = computed(() => {
     const artifacts = report.value?.artifacts || {}
     return [
@@ -146,15 +134,10 @@ export function useDetectionReport(kitId, recordId) {
   }
 
   return {
-    detail,
     record,
     report,
     evaluation,
-    scoring,
-    items,
-    imageUrl,
     artifactImages,
-    score,
     scoreText,
     scoreStatus,
     scoreTone,

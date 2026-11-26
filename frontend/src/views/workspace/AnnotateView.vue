@@ -937,26 +937,6 @@ onBeforeUnmount(cancelInteraction)
   margin-inline: auto;
 }
 
-.annotate-kits {
-  display: flex;
-  width: min(90%, 1400px);
-  gap: 10px;
-  overflow-x: auto;
-  margin-inline: auto;
-  padding: 2px 2px 8px;
-  scrollbar-color: rgba(22, 121, 95, 0.3) transparent;
-  scrollbar-width: thin;
-}
-
-.annotate-kits::-webkit-scrollbar {
-  height: 5px;
-}
-
-.annotate-kits::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: rgba(22, 121, 95, 0.28);
-}
-
 .annotate-kit {
   display: flex;
   flex: 0 0 200px;
@@ -1474,7 +1454,6 @@ onBeforeUnmount(cancelInteraction)
 
 @media (max-width: 1100px) {
   .annotate-view__head,
-  .annotate-kits,
   .annotate-picker,
   .image-tabs,
   .annotate-view__layout {

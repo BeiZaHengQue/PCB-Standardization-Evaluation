@@ -326,7 +326,6 @@ export function useDetection({ pageSize = 60 } = {}) {
     }
   }
 
-
   /** 清空任务面板：从"检测结果"回到"挑图"时用。 */
   function resetJobs() {
     stopPolling()
@@ -342,7 +341,6 @@ export function useDetection({ pageSize = 60 } = {}) {
     selectedKit,
     images,
     meta,
-    selectedIds,
     selectedCount,
     jobs,
     activeJobs,
@@ -356,7 +354,6 @@ export function useDetection({ pageSize = 60 } = {}) {
     uploading,
     actionMessage,
     actionError,
-    clearAction,
     isSelected,
     toggleSelect,
     setSelection,
@@ -367,7 +364,6 @@ export function useDetection({ pageSize = 60 } = {}) {
     uploadFiles,
     unpublishKit,
     submitSelected,
-    resetJobs,
     stopPolling,
   }
 }

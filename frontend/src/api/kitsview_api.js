@@ -15,14 +15,6 @@ export const kitsViewApi = {
     return request('/kits', { method: 'POST', body: payload })
   },
 
-  publish(kitId) {
-    return request(`/kits/${id(kitId)}/publish`, { method: 'POST' })
-  },
-
-  unpublish(kitId) {
-    return request(`/kits/${id(kitId)}/unpublish`, { method: 'POST' })
-  },
-
   /** 物理删除套件；已发布需先下线，有运行任务返回 409。 */
   remove(kitId) {
     return request(`/kits/${id(kitId)}`, { method: 'DELETE' })

@@ -432,18 +432,11 @@ onMounted(load)
   font-weight: 300;
 }
 
-.score-card,
 .defect-card,
 .report-note {
   border: 1px solid rgba(0, 0, 0, 0.08);
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.72);
-}
-
-.score-card {
-  display: grid;
-  gap: 12px;
-  padding: 18px;
 }
 
 .score-card__top {

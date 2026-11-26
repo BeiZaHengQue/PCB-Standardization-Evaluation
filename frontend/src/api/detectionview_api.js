@@ -24,9 +24,4 @@ export const detectionViewApi = {
   listRecords(kitId, params = {}) {
     return request(`/kits/${id(kitId)}/detection-records${toQuery(params)}`)
   },
-
-  /** 记录详情：摘要 + 当时的完整报告快照。 */
-  getRecord(kitId, recordId) {
-    return request(`/kits/${id(kitId)}/detection-records/${id(recordId)}`)
-  },
 }

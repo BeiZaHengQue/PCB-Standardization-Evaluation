@@ -17,7 +17,11 @@ const pageTitle = computed(() => route.meta.title || '概览')
     </header>
 
     <div class="workspace__content">
-      <RouterView />
+      <RouterView v-slot="{ Component }">
+        <KeepAlive include="DetectionView">
+          <component :is="Component" />
+        </KeepAlive>
+      </RouterView>
     </div>
   </section>
 </template>

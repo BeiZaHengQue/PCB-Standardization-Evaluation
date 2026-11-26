@@ -1,4 +1,6 @@
 <script setup>
+
+defineOptions({ name: 'DetectionView' })
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useDetection } from '../../composables/useDetection.js'
@@ -38,11 +40,8 @@ const {
   uploadFiles,
   unpublishKit,
   submitSelected,
-  loadRecordDetail,
 } = useDetection()
 
-const detail = ref(null)
-const detailLoading = ref(false)
 const takingOffline = ref(false)
 const captureOpen = ref(false)
 const fileInput = ref(null)
@@ -51,24 +50,11 @@ const router = useRouter()
 const feedback = computed(() => actionError.value || actionMessage.value)
 const feedbackTone = computed(() => (actionError.value ? 'error' : 'success'))
 
-const evaluationText = computed(() => {
-  const evaluation = detail.value?.record?.evaluation
-  if (!evaluation) return '本次没有输出元件结论'
-  if (evaluation.status === 'available') {
-    const summary = evaluation.summary || {}
-    const parts = Object.entries(summary).map(([key, value]) => `${key} ${value}`)
-    return `元件结论：${parts.join(' · ') || '无明细'}`
-  }
-  return `元件结论：${evaluation.message || evaluation.reason || '未输出'}`
-})
-
 async function openKit(kit) {
-  detail.value = null
   await selectKit(kit.id)
 }
 
 async function backToKits() {
-  detail.value = null
   clearKit()
 }
 
@@ -95,22 +81,12 @@ async function onCaptureUploaded() {
   await loadPool()
 }
 
-async function showDetail(job) {
+function showDetail(job) {
   if (!job.record) return
-  detailLoading.value = true
-  try {
-    detail.value = await loadRecordDetail(job.record.id)
-  } catch (err) {
-    detail.value = null
-    actionError.value = err.message || '检测记录详情加载失败'
-  } finally {
-    detailLoading.value = false
-  }
-}
-
-function backToDetection() {
-  detail.value = null
-  backToKits()
+  router.push({
+    name: 'workspace-detection-report',
+    params: { kitId: kitId.value, recordId: job.record.id },
+  })
 }
 
 onMounted(loadAll)
@@ -297,7 +273,7 @@ onMounted(loadAll)
               进行中 {{ activeJobs.length }} 张 · 已完成 {{ finishedJobs.length }} 张
             </template>
           </p>
-          <button v-if="allFinished" type="button" class="detection-jobs__back" @click="backToDetection">
+          <button v-if="allFinished" type="button" class="detection-jobs__back" @click="backToKits">
             继续选套件检测
           </button>
           <button
@@ -340,7 +316,6 @@ onMounted(loadAll)
               v-if="job.record"
               type="button"
               class="detection-job__detail"
-              :disabled="detailLoading"
               @click="showDetail(job)"
             >
               查看报告
@@ -348,62 +323,6 @@ onMounted(loadAll)
           </li>
         </ul>
 
-        <section v-if="detail" class="detection-detail">
-          <header class="detection-detail__head">
-            <h4 class="detection-detail__title">检测报告</h4>
-            <div class="detection-detail__actions">
-              <RouterLink
-                v-if="detail.record.status === 'succeeded'"
-                class="detection-detail__close"
-                :to="{
-                  name: 'workspace-detection-report',
-                  params: { kitId, recordId: detail.record.id },
-                }"
-              >
-                完整报告
-              </RouterLink>
-              <button type="button" class="detection-detail__close" @click="backToDetection">
-                返回检测页
-              </button>
-              <button type="button" class="detection-detail__close" @click="detail = null">
-                关闭
-              </button>
-            </div>
-          </header>
-          <p class="detection-detail__line">
-            {{ detail.record.finished_at || '' }} · {{ evaluationText }}
-          </p>
-          <p v-if="detail.record.review_required" class="detection-detail__warn">
-            本次结果需要人工复核（告警 {{ detail.record.warnings_count }} 条）
-          </p>
-          <div class="detection-detail__images">
-            <figure v-if="detail.record.aligned_image_url">
-              <img :src="fileUrl(detail.record.aligned_image_url)" alt="对齐图" loading="lazy" />
-              <figcaption>对齐后的待测板</figcaption>
-            </figure>
-            <figure v-if="detail.record.overlay_image_url">
-              <img :src="fileUrl(detail.record.overlay_image_url)" alt="叠加图" loading="lazy" />
-              <figcaption>标准 vs 待测叠加</figcaption>
-            </figure>
-            <figure v-if="detail.report?.artifacts?.rectified_image_url">
-              <img
-                :src="fileUrl(detail.report.artifacts.rectified_image_url)"
-                alt="矫正图"
-                loading="lazy"
-              />
-              <figcaption>矫正后的待测板</figcaption>
-            </figure>
-          </div>
-          <a
-            v-if="detail.record.report_url"
-            class="detection-view__link"
-            :href="fileUrl(detail.record.report_url)"
-            target="_blank"
-            rel="noreferrer"
-          >
-            下载完整报告 JSON
-          </a>
-        </section>
       </section>
       </template>
     </template>
@@ -872,80 +791,6 @@ onMounted(loadAll)
   background: rgba(0, 0, 0, 0.04);
 }
 
-.detection-detail {
-  display: grid;
-  gap: 10px;
-  margin-top: 6px;
-  padding: 16px 18px;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.8);
-}
-
-.detection-detail__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.detection-detail__title {
-  color: #111413;
-  font-size: 13px;
-  font-weight: 300;
-  letter-spacing: 0.08em;
-}
-
-.detection-detail__actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.detection-detail__close {
-  border: 0;
-  background: transparent;
-  color: #8a8f8c;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.detection-detail__line {
-  color: #5d6561;
-  font-size: 12px;
-  font-weight: 300;
-  line-height: 1.7;
-}
-
-.detection-detail__warn {
-  color: #b45309;
-  font-size: 11px;
-}
-
-.detection-detail__images {
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.detection-detail__images figure {
-  display: grid;
-  gap: 6px;
-  width: 220px;
-  margin: 0;
-}
-
-.detection-detail__images img {
-  width: 100%;
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.04);
-}
-
-.detection-detail__images figcaption {
-  color: #8a8f8c;
-  font-size: 10px;
-  font-weight: 300;
-}
-
 @media (max-width: 640px) {
   .detection-view__head {
     align-items: flex-start;
@@ -957,8 +802,6 @@ onMounted(loadAll)
     max-width: none;
   }
 
-  .detection-detail__images figure {
-    width: 100%;
-  }
+
 }
 </style>

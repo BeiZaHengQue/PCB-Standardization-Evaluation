@@ -1,6 +1,6 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import AsyncState from '../../components/AsyncState.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
 import { useDetectionReport } from '../../composables/useDetectionReport.js'
@@ -9,16 +9,17 @@ import { fileUrl } from '../../api/client.js'
 import { formatDate } from '../../utils/format.js'
 
 const route = useRoute()
+const router = useRouter()
 const kitId = computed(() => String(route.params.kitId || ''))
 const recordId = computed(() => String(route.params.recordId || ''))
 const hovered = ref('')
-const imageFailed = ref(false)
+const failedImages = ref([])
 
 const {
   record,
   report,
   evaluation,
-  imageUrl,
+  artifactImages,
   scoreText,
   scoreStatus,
   scoreTone,
@@ -35,6 +36,12 @@ const reportNo = computed(() => {
   return id ? `D-${id.slice(0, 8).toUpperCase()}` : '—'
 })
 
+const mainImage = computed(() =>
+  artifactImages.value.find((item) => item.key === 'aligned')
+  || artifactImages.value[0]
+  || null,
+)
+
 function activate(key) {
   hovered.value = key
 }
@@ -43,11 +50,20 @@ function clearActive() {
   hovered.value = ''
 }
 
-onMounted(load)
+function goBack() {
+  if (window.history.state?.back) router.back()
+  else router.push({ name: 'workspace-reports' })
+}
 
-watch(imageUrl, () => {
-  imageFailed.value = false
-})
+function markImageFailed(key) {
+  if (!failedImages.value.includes(key)) failedImages.value.push(key)
+}
+
+function isImageFailed(key) {
+  return failedImages.value.includes(key)
+}
+
+onMounted(load)
 </script>
 
 <template>
@@ -67,100 +83,138 @@ watch(imageUrl, () => {
     </header>
 
     <AsyncState :loading="loading" :error="error" empty-text="报告不存在" @retry="load">
-      <div v-if="record" class="report-layout">
-        <section class="report-visual">
-          <div class="report-figure">
-            <img
-              v-if="imageUrl && !imageFailed"
-              :src="fileUrl(imageUrl)"
-              :alt="`${kitName} 检测结果`"
-              @error="imageFailed = true"
-            />
-            <div v-else class="report-figure__empty">
-              {{ imageUrl ? '结果图已不可访问' : '本次检测没有结果图' }}
+      <div v-if="record" class="report-content">
+        <section class="report-main">
+          <section class="report-visual">
+            <div class="report-figure">
+              <img
+                v-if="mainImage && !isImageFailed(mainImage.key)"
+                :src="fileUrl(mainImage.url)"
+                :alt="mainImage.label"
+                @error="markImageFailed(mainImage.key)"
+              />
+              <div v-else class="report-figure__empty">结果图已不可访问</div>
+
+              <template v-if="mainImage && !isImageFailed(mainImage.key)">
+                <span
+                  v-for="defect in defects"
+                  v-show="defect.bbox"
+                  :key="defect.key"
+                  class="report-box"
+                  :class="{ 'is-active': hovered === defect.key }"
+                  :style="boxStyle(defect.bbox)"
+                  @mouseenter="activate(defect.key)"
+                  @mouseleave="clearActive"
+                ></span>
+              </template>
             </div>
-
-            <template v-if="imageUrl && !imageFailed">
-              <span
-                v-for="defect in defects"
-                v-show="defect.bbox"
-                :key="defect.key"
-                class="report-box"
-                :class="{ 'is-active': hovered === defect.key }"
-                :style="boxStyle(defect.bbox)"
-                @mouseenter="activate(defect.key)"
-                @mouseleave="clearActive"
-              ></span>
-            </template>
-          </div>
-          <p class="report-visual__hint">
-            鼠标移到右侧失分项，左侧对应元器件框会高亮。
-          </p>
-        </section>
-
-        <aside class="report-side">
-          <section class="score-card">
-            <div class="score-card__top">
-              <p class="score-card__label">总得分</p>
-              <span class="score-card__state" :class="`is-${scoreTone}`">
-                {{ scoreStatus }}
-              </span>
-            </div>
-            <p class="score-card__value">{{ scoreText }}</p>
-
-            <div class="score-bars">
-              <div v-for="dimension in dimensions" :key="dimension.key" class="score-bar">
-                <div class="score-bar__row">
-                  <span>{{ dimension.label }}</span>
-                  <strong>{{ dimension.text }}</strong>
-                </div>
-                <div class="score-bar__track">
-                  <span :style="{ width: `${dimension.width}%` }"></span>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section class="defect-card">
-            <header class="defect-card__head">
-              <p class="defect-card__title">失分项</p>
-              <span class="defect-card__count">{{ defects.length }} 处</span>
-            </header>
-            <ul v-if="defects.length" class="defect-list">
-              <li
-                v-for="defect in defects"
-                :key="defect.key"
-                class="defect-item"
-                :class="{ 'is-active': hovered === defect.key }"
-                @mouseenter="activate(defect.key)"
-                @mouseleave="clearActive"
-              >
-                <span class="defect-item__name">
-                  {{ defect.name }}
-                  <small v-if="defect.component">{{ defect.component }}</small>
-                </span>
-                <span class="defect-item__type">{{ defect.typeText }}</span>
-              </li>
-            </ul>
-            <p v-else class="defect-card__empty">未发现失分项。</p>
-          </section>
-
-          <section v-if="evaluation?.message" class="report-note">
-            <p>{{ evaluation.message }}</p>
-            <p v-if="evaluation.reason" class="report-note__reason">
-              {{ evaluation.reason }}
+            <p class="report-visual__hint">
+              鼠标移到右侧失分项，左侧对应元器件框会高亮。
             </p>
           </section>
-        </aside>
-      </div>
 
+          <aside class="report-side">
+            <section class="score-card">
+              <div class="score-card__top">
+                <p class="score-card__label">总得分</p>
+                <span class="score-card__state" :class="`is-${scoreTone}`">
+                  {{ scoreStatus }}
+                </span>
+              </div>
+              <p class="score-card__value">{{ scoreText }}</p>
+
+              <div class="score-bars">
+                <div v-for="dimension in dimensions" :key="dimension.key" class="score-bar">
+                  <div class="score-bar__row">
+                    <span>{{ dimension.label }}</span>
+                    <strong>{{ dimension.text }}</strong>
+                  </div>
+                  <div class="score-bar__track">
+                    <span :style="{ width: `${dimension.width}%` }"></span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="defect-card">
+              <header class="defect-card__head">
+                <p class="defect-card__title">失分项</p>
+                <span class="defect-card__count">{{ defects.length }} 处</span>
+              </header>
+              <ul v-if="defects.length" class="defect-list">
+                <li
+                  v-for="defect in defects"
+                  :key="defect.key"
+                  class="defect-item"
+                  :class="{ 'is-active': hovered === defect.key }"
+                  @mouseenter="activate(defect.key)"
+                  @mouseleave="clearActive"
+                >
+                  <span class="defect-item__name">
+                    {{ defect.name }}
+                    <small v-if="defect.component">{{ defect.component }}</small>
+                  </span>
+                  <span class="defect-item__type">{{ defect.typeText }}</span>
+                </li>
+              </ul>
+              <p v-else class="defect-card__empty">未发现失分项。</p>
+            </section>
+
+            <section v-if="evaluation?.message" class="report-note">
+              <p>{{ evaluation.message }}</p>
+              <p v-if="evaluation.reason" class="report-note__reason">
+                {{ evaluation.reason }}
+              </p>
+            </section>
+          </aside>
+        </section>
+
+        <section class="report-images-section">
+          <header class="report-images__head">
+            <div>
+              <p class="report-images__title">检测图像报告</p>
+              <p class="report-images__sub">对齐、叠加与矫正结果</p>
+            </div>
+            <a
+              v-if="record.report_url"
+              class="report-images__download"
+              :href="fileUrl(record.report_url)"
+              target="_blank"
+              rel="noreferrer"
+            >
+              下载完整报告 JSON
+            </a>
+          </header>
+
+          <div v-if="artifactImages.length" class="report-images">
+            <figure
+              v-for="artifact in artifactImages"
+              :key="artifact.key"
+              class="report-image-item"
+            >
+              <div class="report-figure">
+                <img
+                  v-if="!isImageFailed(artifact.key)"
+                  :src="fileUrl(artifact.url)"
+                  :alt="artifact.label"
+                  @error="markImageFailed(artifact.key)"
+                />
+                <div v-else class="report-figure__empty">图像不可访问</div>
+              </div>
+              <figcaption>{{ artifact.label }}</figcaption>
+            </figure>
+          </div>
+          <p v-else class="report-figure__empty">本次没有检测结果图</p>
+        </section>      </div>
       <div v-else class="report-empty">
         该检测记录没有可用报告，可能检测失败或报告文件已丢失。
       </div>
     </AsyncState>
 
     <footer class="report-foot">
-      <RouterLink :to="{ name: 'workspace-reports' }">← 返回检测报告</RouterLink>
+      <button type="button" class="report-foot__back" @click="goBack">
+        ← 返回上一页
+      </button>
       <StatusBadge v-if="record" :status="record.status" />
     </footer>
   </section>
@@ -217,15 +271,77 @@ watch(imageUrl, () => {
   text-align: right;
 }
 
-.report-layout {
+.report-content {
+  display: grid;
+  gap: 18px;
+}
+
+.report-main {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 330px;
   align-items: start;
-  gap: 22px;
+  gap: 18px;
 }
 
 .report-visual {
   min-width: 0;
+}
+
+.report-side {
+  display: grid;
+  gap: 12px;
+}
+
+.report-images-section {
+  display: grid;
+  gap: 8px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.report-images__head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.report-images__title {
+  color: #111413;
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.report-images__sub {
+  margin-top: 3px;
+  color: #a0a6a2;
+  font-size: 10px;
+  font-weight: 300;
+}
+
+.report-images__download {
+  color: #16795f;
+  font-size: 10px;
+  text-decoration: none;
+}
+
+.report-images {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.report-image-item {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+
+.report-image-item figcaption {
+  color: #8a8f8c;
+  font-size: 10px;
+  font-weight: 300;
 }
 
 .report-figure {
@@ -272,15 +388,10 @@ watch(imageUrl, () => {
 }
 
 .report-visual__hint {
-  margin-top: 8px;
+  margin-top: 4px;
   color: #a0a6a2;
   font-size: 10px;
   font-weight: 300;
-}
-
-.report-side {
-  display: grid;
-  gap: 12px;
 }
 
 .score-card,
@@ -492,14 +603,17 @@ watch(imageUrl, () => {
   border-top: 1px solid rgba(0, 0, 0, 0.06);
 }
 
-.report-foot a {
+.report-foot__back {
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: #16795f;
   font-size: 11px;
-  text-decoration: none;
+  cursor: pointer;
 }
 
 @media (max-width: 1000px) {
-  .report-layout {
+  .report-main {
     grid-template-columns: minmax(0, 1fr) 280px;
   }
 }
@@ -513,12 +627,18 @@ watch(imageUrl, () => {
     text-align: left;
   }
 
-  .report-layout {
+  .report-main {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .report-side {
-    grid-row: 1;
+  .report-images {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .report-images__head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 6px;
   }
 }
 </style>

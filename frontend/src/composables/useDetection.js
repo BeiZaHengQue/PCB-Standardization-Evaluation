@@ -316,11 +316,6 @@ export function useDetection({ pageSize = 60 } = {}) {
     }
   }
 
-  async function loadRecordDetail(recordId) {
-    if (!kitId.value) return null
-    const payload = await detectionViewApi.getRecord(kitId.value, recordId)
-    return payload?.data || null
-  }
 
   /** 清空任务面板：从"检测结果"回到"挑图"时用。 */
   function resetJobs() {
@@ -361,7 +356,6 @@ export function useDetection({ pageSize = 60 } = {}) {
     uploadFiles,
     unpublishKit,
     submitSelected,
-    loadRecordDetail,
     resetJobs,
     stopPolling,
   }

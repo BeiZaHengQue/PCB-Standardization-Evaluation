@@ -41,6 +41,27 @@ export function useDetectionReport(kitId, recordId) {
     )
   })
 
+  const artifactImages = computed(() => {
+    const artifacts = report.value?.artifacts || {}
+    return [
+      {
+        key: 'aligned',
+        label: '对齐后的待测板',
+        url: record.value?.aligned_image_url || artifacts.aligned_image_url || null,
+      },
+      {
+        key: 'overlay',
+        label: '标准 vs 待测叠加',
+        url: record.value?.overlay_image_url || artifacts.overlay_image_url || null,
+      },
+      {
+        key: 'rectified',
+        label: '矫正后的待测板',
+        url: artifacts.rectified_image_url || null,
+      },
+    ].filter((item) => item.url)
+  })
+
   const score = computed(() => scoring.value?.score ?? null)
   const scoreText = computed(() =>
     score.value == null ? '—' : Number(score.value).toFixed(2),
@@ -132,6 +153,7 @@ export function useDetectionReport(kitId, recordId) {
     scoring,
     items,
     imageUrl,
+    artifactImages,
     score,
     scoreText,
     scoreStatus,

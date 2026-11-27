@@ -84,30 +84,6 @@ onMounted(load)
 
     <AsyncState :loading="loading" :error="error" empty-text="报告不存在" @retry="load">
       <div v-if="record" class="report-content">
-        <section class="report-score">
-          <div class="report-score__main">
-            <div class="score-card__top">
-              <p class="score-card__label">总得分</p>
-              <span class="score-card__state" :class="`is-${scoreTone}`">
-                {{ scoreStatus }}
-              </span>
-            </div>
-            <p class="score-card__value">{{ scoreText }}</p>
-          </div>
-
-          <div class="score-bars">
-            <div v-for="dimension in dimensions" :key="dimension.key" class="score-bar">
-              <div class="score-bar__row">
-                <span>{{ dimension.label }}</span>
-                <strong>{{ dimension.text }}</strong>
-              </div>
-              <div class="score-bar__track">
-                <span :style="{ width: `${dimension.width}%` }"></span>
-              </div>
-            </div>
-          </div>
-        </section>
-
         <section class="report-body">
           <section class="report-visual">
             <div class="report-figure" :class="{ 'is-inspecting': hovered }">
@@ -138,6 +114,30 @@ onMounted(load)
           </section>
 
           <aside class="report-side">
+            <section class="report-score">
+              <div class="report-score__main">
+                <div class="score-card__top">
+                  <p class="score-card__label">总得分</p>
+                  <span class="score-card__state" :class="`is-${scoreTone}`">
+                    {{ scoreStatus }}
+                  </span>
+                </div>
+                <p class="score-card__value">{{ scoreText }}</p>
+              </div>
+
+              <div class="score-bars">
+                <div v-for="dimension in dimensions" :key="dimension.key" class="score-bar">
+                  <div class="score-bar__row">
+                    <span>{{ dimension.label }}</span>
+                    <strong>{{ dimension.text }}</strong>
+                  </div>
+                  <div class="score-bar__track">
+                    <span :style="{ width: `${dimension.width}%` }"></span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
             <section class="defect-card">
               <header class="defect-card__head">
                 <p class="defect-card__title">失分项</p>
@@ -232,7 +232,7 @@ onMounted(load)
 
 .report-shell {
   display: grid;
-  width: min(90%, 900px);
+  width: min(95%, 1200px);
   gap: 18px;
   margin-inline: auto;
 }
@@ -410,14 +410,14 @@ onMounted(load)
 
 .report-box.is-active {
   z-index: 3;
-  border-color: #7c5cff;
-  background: rgba(124, 92, 255, 0.14);
+  border-color: #e53935;
+  background: rgba(229, 57, 53, 0.16);
   box-shadow:
     inset 0 0 0 1px rgba(255, 255, 255, 0.95),
     inset 0 0 0 2px rgba(17, 20, 19, 0.22),
     0 0 0 2px #fff,
-    0 0 0 5px rgba(124, 92, 255, 0.88),
-    0 0 24px rgba(124, 92, 255, 0.38);
+    0 0 0 5px rgba(229, 57, 53, 0.82),
+    0 0 24px rgba(229, 57, 53, 0.42);
 }
 
 .report-figure.is-inspecting .report-box:not(.is-active) {

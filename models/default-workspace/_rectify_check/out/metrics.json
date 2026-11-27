@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "generated_at": "2026-11-24T20:46:20+08:00",
+  "input": "C:\\Users\\Lenovo\\Documents\\deepseek-harness\\default-workspace\\_rectify_check\\in",
+  "output": "C:\\Users\\Lenovo\\Documents\\deepseek-harness\\default-workspace\\_rectify_check\\out",
+  "options": {
+    "max_working_dimension": 2000,
+    "min_area_ratio": 0.02,
+    "max_area_ratio": 0.98,
+    "min_solidity": 0.85,
+    "approx_epsilon_ratio": 0.02,
+    "contour_epsilon_ratio": 0.003,
+    "contour_max_deviation_px": 1.5,
+    "quad_containment_tolerance_ratio": 0.001,
+    "quad_overshoot_warn_ratio": 1.02,
+    "border_margin_ratio": 0.005,
+    "min_contrast": 20.0,
+    "small_board_area_ratio": 0.1,
+    "edge_contrast_band": 6,
+    "edge_contrast_cap": 6.0,
+    "edge_contrast_weight": 0.5,
+    "background_ring_ratio": 0.02,
+    "background_distance_factor": 3.0,
+    "background_min_distance": 12.0,
+    "background_wall_distance": 6.0,
+    "background_edge_low": 40,
+    "background_edge_high": 120,
+    "background_wall_dilate": 2,
+    "background_guard_ratio": 0.15,
+    "background_smooth_size": 5,
+    "background_edge_ring_ratio": 0.12,
+    "background_noise_wall_ratio": 0.3,
+    "background_noise_smooth_ratio": 0.05,
+    "background_band_px": 30,
+    "background_band_factor": 2.5,
+    "background_band_force": 2.0,
+    "background_color": [
+      255,
+      255,
+      255
+    ],
+    "gap_fill_max_ratio": 0.09,
+    "gap_fill_small_ratio": 0.005,
+    "gap_fill_max_circularity": 0.82,
+    "tight_crop": true,
+    "tight_crop_min_cover": 0.95,
+    "tight_crop_outlier_ratio": 0.01,
+    "tight_crop_protrusion_min_area": 100,
+    "tight_crop_protrusion_max_gap": 4.0,
+    "tight_crop_protrusion_max_overshoot": 20,
+    "tight_crop_min_tilt": 0.1,
+    "tight_crop_quad_axis_tolerance": 1.0,
+    "morph_kernel_ratio": 0.005,
+    "min_side_pixels": 48,
+    "max_output_dimension": 8000,
+    "max_output_pixels": 24000000
+  },
+  "target_size": [
+    640,
+    480
+  ],
+  "total": 2,
+  "passed": 2,
+  "failed": 0,
+  "failures": {},
+  "items": [
+    {
+      "src": "C:\\Users\\Lenovo\\Documents\\deepseek-harness\\default-workspace\\_rectify_check\\in\\1.jpg",
+      "out": "C:\\Users\\Lenovo\\Documents\\deepseek-harness\\default-workspace\\_rectify_check\\out\\1.jpg",
+      "mask": "C:\\Users\\Lenovo\\Documents\\deepseek-harness\\default-workspace\\_rectify_check\\out\\masks\\1.png",
+      "overlay": "C:\\Users\\Lenovo\\Documents\\deepseek-harness\\default-workspace\\_rectify_check\\out\\overlays\\1.jpg",
+      "passed": true,
+      "failure_code": null,
+      "failure_message": null,
+      "angle": 0.43,
+      "area_ratio": 0.0665,
+      "solidity": 0.441,
+      "segmentation_channel": "shape",
+      "touches_edge": true,
+      "warnings": [
+        "board_touches_edge",
+        "board_small_in_frame",
+        "board_low_contrast",
+        "board_irregular_shape",
+        "board_quad_overshoot"
+      ],
+      "size": [
+        640,
+        480
+      ]
+    },
+    {
+      "src": "C:\\Users\\Lenovo\\Documents\\deepseek-harness\\default-workspace\\_rectify_check\\in\\IMG20261124110757.jpg",
+      "out": "C:\\Users\\Lenovo\\Documents\\deepseek-harness\\default-workspace\\_rectify_check\\out\\IMG20261124110757.jpg",
+      "mask": "C:\\Users\\Lenovo\\Documents\\deepseek-harness\\default-workspace\\_rectify_check\\out\\masks\\IMG20261124110757.png",
+      "overlay": "C:\\Users\\Lenovo\\Documents\\deepseek-harness\\default-workspace\\_rectify_check\\out\\overlays\\IMG20261124110757.jpg",
+      "passed": true,
+      "failure_code": null,
+      "failure_message": null,
+      "angle": -0.08,
+      "area_ratio": 0.4096,
+      "solidity": 0.9846,
+      "segmentation_channel": "value",
+      "touches_edge": false,
+      "warnings": [],
+      "size": [
+        640,
+        480
+      ]
+    }
+  ]
+}

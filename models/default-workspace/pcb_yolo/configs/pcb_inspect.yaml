@@ -1,0 +1,27 @@
+# PCB 元件识别 —— 默认推理配置
+# 用法: from pcb_api import load_inspector; insp = load_inspector("configs/pcb_inspect.yaml")
+
+# 模型
+det_weights: runs/pcb26n_b4/weights/best.pt   # L1 候选（22 类检测）
+cls_weights: runs/pcb_cls/weights/best.pt     # L2 分类（元件裁剪图）
+priors: rules_priors.json                     # L3 几何先验（补数据后重算）
+data_yaml: dataset/data.yaml
+
+# L1 切片候选
+tile: 320            # 0 = 整图推理；小块放大 = 等效提高分辨率
+overlap: 0.25        # 防止元件被切在缝上
+imgsz: 640
+conf_candidate: 0.10 # 偏低，宁可多报
+
+# L2 分类
+cls_imgsz: 224
+conf_class: 0.30     # 低于此判 unknown（不输出）
+crop_pad: 0.15       # 裁框时留的上下文
+
+# L3 规则
+apply_rules: true
+cross_iou: 0.10      # 跨类去重；密集板建议 0.15
+same_cls_iou: 0.55
+min_side: 6
+
+device: "0"

@@ -1,0 +1,34 @@
+# 训练产物与中间文件（不入库）
+runs/
+*.pt
+*.onnx
+*.engine
+*.torchscript
+
+# 裁剪图（可由 make_crops.py 重新生成）
+crops*/
+crops_sheet.png
+
+# 预测输出
+pred*/
+pred_*.png
+
+# 数据集图片（标注 data.yaml 与脚本入库，图片建议 git-lfs 或外部存储）
+pcb_yolo/dataset/images/
+pcb_yolo/dataset/labels/
+pcb_yolo/dataset_single/
+pcb_yolo/dataset_merge/
+*.cache
+
+# ultralytics 本地配置与字体
+.ultralytics/
+**/.ultralytics/
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# 系统
+Thumbs.db
+desktop.ini

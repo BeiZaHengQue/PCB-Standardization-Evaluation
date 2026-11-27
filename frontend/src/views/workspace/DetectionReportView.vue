@@ -108,9 +108,6 @@ onMounted(load)
                 ></span>
               </template>
             </div>
-            <p class="report-visual__hint">
-              鼠标移到右侧失分项，左侧对应元器件框会高亮。
-            </p>
           </section>
 
           <aside class="report-side">
@@ -160,9 +157,6 @@ onMounted(load)
                 </li>
               </ul>
               <p v-else class="defect-card__empty">未发现失分项。</p>
-              <p v-if="defects.length > 6" class="defect-card__more">
-                列表可滚动查看全部 {{ defects.length }} 项
-              </p>
             </section>
           </aside>
         </section>
@@ -294,7 +288,7 @@ onMounted(load)
   display: grid;
   grid-template-columns: minmax(0, 1fr) 300px;
   align-items: start;
-  gap: 14px;
+  gap: 50px;
 }
 
 .report-visual {

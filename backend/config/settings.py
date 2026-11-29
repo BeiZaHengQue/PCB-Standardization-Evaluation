@@ -48,7 +48,10 @@ class Settings:
     default_page_size: int = 50
     max_page_size: int = 100
     cors_origin_regex: str = r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$"
-    camera_probe_max_index: int = 3
+    # 设备枚举探测到该索引（含）。本机 DirectShow 顺序：内置 0、相册 1、
+    # USB Camera 2、WebcastMate 3、OBS 4；默认 5 能列全，可用
+    # PCB_CAMERA_PROBE_MAX_INDEX 调整。
+    camera_probe_max_index: int = 5
     # 不指定分辨率时请求 16:9 模式。部分 USB 相机在 640x480（4:3）下会把
     # 16:9 传感器画面非等比压缩，导致采集和拼接结果整体纵向拉长。
     camera_default_width: int = 1280
@@ -277,6 +280,7 @@ def load_settings(
         trash_retention_days=_env_int("PCB_TRASH_RETENTION_DAYS", 7),
         camera_default_width=_env_int("PCB_CAMERA_WIDTH", 1280),
         camera_default_height=_env_int("PCB_CAMERA_HEIGHT", 720),
+        camera_probe_max_index=_env_int("PCB_CAMERA_PROBE_MAX_INDEX", 5),
         camera_target_fps=_env_int("PCB_CAMERA_FPS", 30),
         camera_preferred_fourcc=os.environ.get("PCB_CAMERA_FOURCC", "MJPG"),
         reference_cache_size=_env_int("PCB_REFERENCE_CACHE_SIZE", 8),

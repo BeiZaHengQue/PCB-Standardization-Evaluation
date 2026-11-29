@@ -168,6 +168,26 @@ class _OpenCVHandle:
             logger.exception("释放摄像头句柄失败")
 
 
+def _directshow_device_names() -> list[str]:
+    """按 DirectShow 枚举顺序返回摄像头友好名。
+
+    OpenCV 本身不提供设备名，Windows 上用 ``pygrabber`` 枚举；非 Windows
+    或未安装时返回空列表，调用方保留 ``name=None``，前端显示「摄像头 N」。
+    DirectShow 枚举顺序与 ``cv2.VideoCapture(index, CAP_DSHOW)`` 的 index
+    对应（本机实测内置/相册/USB/虚拟摄像头顺序一致）。
+    """
+
+    try:
+        from pygrabber.dshow_graph import FilterGraph
+    except Exception:  # noqa: BLE001 - 可选依赖，缺失时静默降级
+        return []
+    try:
+        return [str(name) for name in FilterGraph().get_input_devices()]
+    except Exception:  # noqa: BLE001
+        logger.debug("枚举 DirectShow 设备名失败", exc_info=True)
+        return []
+
+
 class OpenCVCameraBackend:
     """基于 OpenCV VideoCapture 的普通 USB 摄像头后端。
 
@@ -208,9 +228,14 @@ class OpenCVCameraBackend:
             cached = list(self._cache)
 
         known = {device.index for device in cached}
-        for index in sorted(active - known):
-            # 会话已经成功打开该索引，说明设备存在；不要再次打开干扰采集。
-            cached.append(CameraDeviceInfo(index, None, True, "opencv"))
+        if active - known:
+            names = _directshow_device_names()
+            for index in sorted(active - known):
+                # 会话已经成功打开该索引，说明设备存在；不要再次打开干扰采集。
+                name = names[index] if index < len(names) else None
+                cached.append(
+                    CameraDeviceInfo(index, name, True, "opencv")
+                )
         return sorted(cached, key=lambda device: device.index)
 
     def open(
@@ -294,10 +319,17 @@ class OpenCVCameraBackend:
         return None
 
     def _probe_devices(self, active: frozenset[int]) -> list[CameraDeviceInfo]:
+        names = _directshow_device_names()
+
+        def name_for(index: int) -> str | None:
+            return names[index] if index < len(names) else None
+
         devices: list[CameraDeviceInfo] = []
         for index in range(self.max_probe_index + 1):
             if index in active:
-                devices.append(CameraDeviceInfo(index, None, True, "opencv"))
+                devices.append(
+                    CameraDeviceInfo(index, name_for(index), True, "opencv")
+                )
                 continue
             # 探测只确认设备能出帧，不改动它的采集模式。
             capture = self._open_capture(index, None, None, apply_mode=False)
@@ -311,7 +343,9 @@ class OpenCVCameraBackend:
             if frame is None:
                 logger.debug("探测摄像头 index=%s 打开但无帧", index)
                 continue
-            devices.append(CameraDeviceInfo(index, None, True, "opencv"))
+            devices.append(
+                CameraDeviceInfo(index, name_for(index), True, "opencv")
+            )
 
         # active 设备在缓存里保留为可用，避免关闭会话后立刻枚举时短暂消失。
         return devices

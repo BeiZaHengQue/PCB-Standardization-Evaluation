@@ -109,7 +109,8 @@
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 ```
 
-`backend/requirements.txt` 中 PyQt5 相关依赖只用于运行旧桌面版参考代码，新 Web 后端不导入它们。
+`pygrabber` 只用于 Windows 上枚举摄像头友好名（`/camera/devices` 下拉列表），
+缺失时设备名降级为 `null`，采集功能不受影响。
 `pillow-heif` 用于解码手机 HEIC 原图，缺失时上传 HEIC 会失败，JPEG/PNG 不受影响。
 
 ## 启动

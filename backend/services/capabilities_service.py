@@ -53,7 +53,9 @@ class CapabilitiesService:
             "offline_mode": True,
             "detector": self._probe_detector(),
             "camera": self._probe_camera(),
-            # 四类评估器尚未实现；接入后才能从 not_ready 变为 available。
+            # 这四项是早期「四类独立检查器」规划的能力位，现行评估统一走
+            # 模板比对 + 扣分制评分（evaluation.scoring），没有独立检查器；
+            # 字段保留兼容前端探测逻辑，恒为 not_ready。
             "checks": {
                 "assembly": "not_ready",
                 "orientation": "not_ready",

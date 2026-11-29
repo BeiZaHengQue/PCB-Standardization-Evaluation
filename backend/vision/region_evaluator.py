@@ -41,6 +41,8 @@ import math
 import cv2
 import numpy as np
 
+from backend.vision.polarity import PolarityOptions, polarity_mismatch
+
 STATUS_PASS = "pass"
 STATUS_SHIFTED = "shifted"
 STATUS_CHANGED = "changed"
@@ -89,6 +91,8 @@ class RegionEvalOptions:
     enhance_contrast_std: float = 35.0
     enhance_clip_limit: float = 1.5
     mirror_check: bool = True
+    # 电解电容极性（白条纹极角）；只对配置的类别计算，判不了返回 None。
+    polarity: PolarityOptions = field(default_factory=PolarityOptions)
 
 
 @dataclass(slots=True)
@@ -108,6 +112,8 @@ class RegionEvaluation:
     # 待测 patch 与标准 patch 的细节强度比（Laplacian 方差之比）。
     # 漏装时该位置只剩焊盘/板面，比值通常远低于 1。
     detail_ratio: float | None = None
+    # 电解电容白条纹极角判装反：True 判装反、False 方向一致、None 判不了。
+    polarity_mismatch: bool | None = None
 
 
 def evaluate_regions(
@@ -140,12 +146,22 @@ def evaluate_regions(
         else None
     )
     return [
-        _evaluate_one(reference_gray, moving_gray, record, opts, clahe)
+        _evaluate_one(
+            reference,
+            moving,
+            reference_gray,
+            moving_gray,
+            record,
+            opts,
+            clahe,
+        )
         for record in annotations
     ]
 
 
 def _evaluate_one(
+    reference_color: np.ndarray,
+    moving_color: np.ndarray,
     reference: np.ndarray,
     moving: np.ndarray,
     record: dict[str, Any],
@@ -199,6 +215,7 @@ def _evaluate_one(
     ):
         # 框贴边导致搜索窗装不下模板：退化为原位比较，位移记 0。
         moving_patch = moving[y0:y1, x0:x1]
+        match_x, match_y = x0, y0
         offset_x = offset_y = 0
         score = 0.0
     else:
@@ -213,6 +230,7 @@ def _evaluate_one(
         score = float(max_score)
         best_x = search_x0 + best[0]
         best_y = search_y0 + best[1]
+        match_x, match_y = best_x, best_y
         offset_x = best_x - x0
         offset_y = best_y - y0
         moving_patch = moving[
@@ -221,11 +239,24 @@ def _evaluate_one(
         ]
         flipped_score = _peak_flipped_score(window, template, options)
 
+    component_name = str(record.get("component_name") or "")
+    polarity = _polarity_result(
+        reference_color,
+        moving_color,
+        x0,
+        y0,
+        x1,
+        y1,
+        match_x,
+        match_y,
+        component_name,
+        options,
+    )
+
     detail_ratio = _detail_ratio(reference_patch, moving_patch)
     offset = float(np.hypot(offset_x, offset_y))
-    category = str(record.get("component_name") or "")
     pass_score = float(
-        options.category_pass_scores.get(category, options.pass_score)
+        options.category_pass_scores.get(component_name, options.pass_score)
     )
     if score >= pass_score:
         if offset > options.shift_px:
@@ -240,6 +271,7 @@ def _evaluate_one(
                 dy=int(offset_y),
                 flipped_score=flipped_score,
                 detail_ratio=detail_ratio,
+                polarity_mismatch=polarity,
             )
         return RegionEvaluation(
             annotation_id=annotation_id,
@@ -252,6 +284,7 @@ def _evaluate_one(
             dy=int(offset_y),
             flipped_score=flipped_score,
             detail_ratio=detail_ratio,
+            polarity_mismatch=polarity,
         )
 
     return RegionEvaluation(
@@ -265,6 +298,43 @@ def _evaluate_one(
         dy=int(offset_y),
         flipped_score=flipped_score,
         detail_ratio=detail_ratio,
+        polarity_mismatch=polarity,
+    )
+
+
+def _polarity_result(
+    reference_color: np.ndarray,
+    moving_color: np.ndarray,
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    match_x: int,
+    match_y: int,
+    component_name: str,
+    options: RegionEvalOptions,
+) -> bool | None:
+    """切出标准/待测彩色 patch 做极角判定；非电容类别直接跳过。"""
+
+    if component_name not in options.polarity.categories:
+        return None
+    height = y1 - y0
+    width = x1 - x0
+    reference_patch = reference_color[y0:y1, x0:x1]
+    moving_patch = moving_color[
+        match_y : match_y + height,
+        match_x : match_x + width,
+    ]
+    if (
+        moving_patch.shape[0] != reference_patch.shape[0]
+        or moving_patch.shape[1] != reference_patch.shape[1]
+    ):
+        return None
+    return polarity_mismatch(
+        reference_patch,
+        moving_patch,
+        component_name,
+        options.polarity,
     )
 
 

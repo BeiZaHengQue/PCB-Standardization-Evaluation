@@ -116,13 +116,32 @@ class Settings:
     # 参考框内近黑像素占比达到该比例即判为板外黑边，不参与结论。
     # 实测板内框 0~0.03，板边/四角框 0.49~0.77，取 0.3 留出余量。
     region_outside_dark_ratio: float = 0.3
-    # 装配质量评分（口径见 docs/plans/评分规则评审_20261111.md 第 7 节）：
-    # 四维等权、合格线 60、保留两位小数。
+    # 电解电容极性：白条纹极角差超过该值判装反。只对所列类别计算，
+    # 圆柱判定失败或条纹不清晰时不出结论（None），不影响原有 flip 判据。
+    region_polarity_enabled: bool = True
+    region_polarity_min_angle_deg: float = 90.0
+    region_polarity_bright_level: int = 228
+    region_polarity_categories: tuple[str, ...] = ("电容",)
+    # 装配质量评分（2026-11-18 拍板改为元件扣分制）：
+    # 每件满分 100/N，按缺陷严重度扣分，总分 100 − 累计扣分，超过 98 封顶；
+    # 四维只展示不参与总分。系数与分档阈值都放在配置里，便于用真实板标定。
     scoring_pass_threshold: float = 60.0
     # 180° 匹配分比 0° 高出该值才判装反，避免对称元件抖动误报。
     scoring_flip_margin: float = 0.05
     # 待测与标准的细节强度比低于该值判漏装；尚无真实漏装样本标定，先用 0.35。
     scoring_missing_detail_ratio: float = 0.35
+    # 偏移分档：超过 slight 扣 0.3，超过 obvious 扣 0.5；四维位置合格线仍是
+    # region_shift_px。两档阈值尚未用真实板标定。
+    scoring_shift_slight_px: float = 8.0
+    scoring_shift_obvious_px: float = 15.0
+    # 严重度系数：漏装 / 错装 / 装反 / 偏移明显 / 偏移轻微。
+    scoring_severity_missing: float = 1.0
+    scoring_severity_wrong: float = 1.0
+    scoring_severity_reversed: float = 0.8
+    scoring_severity_shifted_obvious: float = 0.5
+    scoring_severity_shifted_slight: float = 0.3
+    # 总分上限（领导要求的 98 分封顶，独立于公式）。
+    scoring_score_ceiling: float = 98.0
     # 有方向元件类别表，按 14 类模型的 component_name 配置；不在表内按无方向处理，
     # 比对时 0°/180° 取高分。默认表与 backend/vision/scoring.py 保持一致。
     scoring_direction_categories: tuple[str, ...] = (
@@ -286,6 +305,16 @@ def load_settings(
         region_outside_dark_ratio=_env_float(
             "PCB_REGION_OUTSIDE_DARK_RATIO", 0.3
         ),
+        region_polarity_enabled=_env_bool("PCB_REGION_POLARITY_ENABLED", True),
+        region_polarity_min_angle_deg=_env_float(
+            "PCB_REGION_POLARITY_MIN_ANGLE_DEG", 90.0
+        ),
+        region_polarity_bright_level=_env_int(
+            "PCB_REGION_POLARITY_BRIGHT_LEVEL", 228
+        ),
+        region_polarity_categories=_env_categories(
+            "PCB_REGION_POLARITY_CATEGORIES", ("电容",)
+        ),
         scoring_pass_threshold=_env_float(
             "PCB_SCORING_PASS_THRESHOLD", 60.0
         ),
@@ -293,6 +322,28 @@ def load_settings(
         scoring_missing_detail_ratio=_env_float(
             "PCB_SCORING_MISSING_DETAIL_RATIO", 0.35
         ),
+        scoring_shift_slight_px=_env_float(
+            "PCB_SCORING_SHIFT_SLIGHT_PX", 8.0
+        ),
+        scoring_shift_obvious_px=_env_float(
+            "PCB_SCORING_SHIFT_OBVIOUS_PX", 15.0
+        ),
+        scoring_severity_missing=_env_float(
+            "PCB_SCORING_SEVERITY_MISSING", 1.0
+        ),
+        scoring_severity_wrong=_env_float(
+            "PCB_SCORING_SEVERITY_WRONG", 1.0
+        ),
+        scoring_severity_reversed=_env_float(
+            "PCB_SCORING_SEVERITY_REVERSED", 0.8
+        ),
+        scoring_severity_shifted_obvious=_env_float(
+            "PCB_SCORING_SEVERITY_SHIFTED_OBVIOUS", 0.5
+        ),
+        scoring_severity_shifted_slight=_env_float(
+            "PCB_SCORING_SEVERITY_SHIFTED_SLIGHT", 0.3
+        ),
+        scoring_score_ceiling=_env_float("PCB_SCORING_SCORE_CEILING", 98.0),
         scoring_direction_categories=_env_categories(
             "PCB_SCORING_DIRECTION_CATEGORIES",
             (

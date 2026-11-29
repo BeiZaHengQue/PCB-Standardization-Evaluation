@@ -1,13 +1,13 @@
-"""装配质量评分：把逐框比对结果折算成四维分数、缺陷列表与总分。
+"""装配质量评分：把逐框比对结果折算成扣分制总分、四维明细与缺陷列表。
 
-口径见 ``docs/plans/评分规则评审_20261111.md`` 第 7 节（V1.1 确认稿）：
+口径（2026-11-18 北子拍板，取代 V1.0 四维加权平均）：
 
-- 缺陷**多项并存**，按优先级判定：漏装 → 错装 → 装反 → 偏位；
-- 同一元件同一维度最多扣一次；
-- 漏装只进完整性，不再参与其他维度；
-- 错装只进正确性，暂不参与方向与位置；
-- 身份正确的元件，方向与位置分别评分（装反的元件位置仍可评）；
-- 四维等权，保留两位小数；合格线默认 60 分。
+- 每个元件满分 = 100 / 总元件数；
+- 单个缺陷扣分 = 严重度系数 × 每件满分：
+  漏装 1.0、错装 1.0、装反 0.8、偏移明显 0.5、偏移轻微 0.3；
+- 总分 = 100 − 累计扣分，输出时超过 98 按 98 封顶；
+- 四维（完整性/正确性/方向/位置）照常计算，只用于定位问题类型，不参与总分；
+- 级联判定：漏装不再参与后续；错装不看方向；装反不看偏移。
 
 判定依据都来自 ``region_evaluator`` 的逐框结果：
 
@@ -15,8 +15,11 @@
 - ``flipped_score``：模板旋转 180° 后的最高分，明显更高即装反；
 - ``detail_ratio``：待测与标准 patch 的细节强度比，明显更低即漏装。
 
-漏装的细节比阈值目前没有真实缺陷样本可标定，取 0.35 只是保守起点，
-换到真实漏装样本后必须重标；阈值放在配置里，不改代码即可调。
+偏移分档按 ``offset_px``：超过 ``shift_obvious_px`` 判明显，超过
+``shift_slight_px`` 判轻微。这两个阈值**尚未用真实板标定**（原 15–25 /
+25–40px 分段实测不可靠），换实测样本后必须重标；阈值放在配置里，
+不改代码即可调。四维的位置合格线仍是 ``shift_px``，与扣分起点
+``shift_slight_px`` 是两套口径：四维只展示，扣分只看缺陷严重度。
 """
 
 from __future__ import annotations
@@ -85,17 +88,32 @@ class ScoringOptions:
     ``missing_detail_ratio``：``changed`` 元件的细节强度比低于该值判漏装，
     否则判错装。该阈值**尚未用真实漏装样本标定**，只用于把明显空位与
     “装了别的东西”分开。
+
+    ``shift_px`` / ``shift_slight_px`` / ``shift_obvious_px``：位置容差与
+    偏移分档。四维展示沿用 ``shift_px``；扣分制在 ``shift_slight_px`` 以上
+    开始扣分，``shift_obvious_px`` 以上按明显偏移扣分。分档阈值同样
+    **尚未用真实板标定**。
     """
 
     pass_threshold: float = 60.0
     pass_score: float = 0.63
     shift_px: float = 15.0
+    shift_slight_px: float = 8.0
+    shift_obvious_px: float = 15.0
     direction_categories: frozenset[str] = field(
         default_factory=lambda: DEFAULT_DIRECTION_CATEGORIES
     )
     flip_margin: float = 0.05
     missing_detail_ratio: float = 0.35
     round_digits: int = 2
+    # 扣分制：每个元件满分 100 / 总元件数，按缺陷严重度扣份额。
+    max_score: float = 100.0
+    score_ceiling: float = 98.0
+    severity_missing: float = 1.0
+    severity_wrong: float = 1.0
+    severity_reversed: float = 0.8
+    severity_shifted_obvious: float = 0.5
+    severity_shifted_slight: float = 0.3
 
 
 @dataclass(slots=True)
@@ -108,13 +126,15 @@ class _Assessment:
     position_correct: bool | None
     has_direction: bool
     defects: list[str] = field(default_factory=list)
+    # 偏移严重度："obvious" / "slight"；无偏移或四维判合格但轻微时为 None。
+    shift_severity: str | None = None
 
 
 def score_evaluation(
     items: list[dict[str, Any]],
     options: ScoringOptions | None = None,
 ) -> dict[str, Any]:
-    """按 7.3 的分母规则输出四维分数与总分。
+    """按扣分制输出总分，同时保留四维明细与缺陷列表。
 
     ``items`` 是 ``EvaluationService`` 组装的逐项结果，必须含
     ``status`` / ``component_name`` / ``score``，可选
@@ -149,10 +169,17 @@ def score_evaluation(
         for dimension in _DIMENSIONS
     )
 
+    deductions, total_deduction, component_points = _deductions(
+        assessments, opts
+    )
+
     score: float | None = None
     if not not_evaluable and evaluable:
         score = round(
-            sum(dimension["score"] for dimension in evaluable) / len(evaluable),
+            min(
+                opts.score_ceiling,
+                max(0.0, opts.max_score - total_deduction),
+            ),
             opts.round_digits,
         )
 
@@ -164,7 +191,80 @@ def score_evaluation(
         "review_required": not_evaluable,
         "dimensions": dimensions,
         "defects": defects,
+        "deductions": deductions,
+        "total_deduction": round(total_deduction, opts.round_digits),
+        "component_count": len(assessments),
+        "component_points": round(component_points, opts.round_digits),
+        "max_score": opts.max_score,
+        "score_ceiling": opts.score_ceiling,
+        "severity": {
+            DEFECT_MISSING: opts.severity_missing,
+            DEFECT_WRONG: opts.severity_wrong,
+            DEFECT_REVERSED: opts.severity_reversed,
+            DEFECT_SHIFTED: {
+                "obvious": opts.severity_shifted_obvious,
+                "slight": opts.severity_shifted_slight,
+            },
+        },
     }
+
+
+def _deductions(
+    assessments: list[tuple[dict[str, Any], _Assessment]],
+    options: ScoringOptions,
+) -> tuple[list[dict[str, Any]], float, float]:
+    """按元件扣分制累加扣分。
+
+    每件满分 = ``max_score / 元件数``；每件只扣最严重的一项（缺陷按
+    漏装 → 错装 → 装反 → 偏移的顺序互斥）。偏移轻微但四维位置仍判合格
+    的件，也在这里扣 0.3，四维只负责展示。
+    """
+
+    count = len(assessments)
+    if count == 0:
+        return [], 0.0, 0.0
+
+    component_points = options.max_score / count
+    rows: list[dict[str, Any]] = []
+    total = 0.0
+    for item, assessment in assessments:
+        deduction = _deduction_for(assessment, options)
+        if deduction is None:
+            continue
+        defect_type, severity, factor = deduction
+        points = factor * component_points
+        total += points
+        rows.append(
+            {
+                "annotation_id": item.get("annotation_id"),
+                "reference_designator": item.get("reference_designator"),
+                "component_name": item.get("component_name"),
+                "type": defect_type,
+                "severity": severity,
+                "factor": factor,
+                "points": round(points, options.round_digits),
+            }
+        )
+    return rows, total, component_points
+
+
+def _deduction_for(
+    assessment: _Assessment, options: ScoringOptions
+) -> tuple[str, str, float] | None:
+    """返回一件元件的 ``(缺陷类型, 严重度, 扣分系数)``，按优先级互斥。"""
+
+    defects = assessment.defects
+    if DEFECT_MISSING in defects:
+        return DEFECT_MISSING, "full", options.severity_missing
+    if DEFECT_WRONG in defects:
+        return DEFECT_WRONG, "full", options.severity_wrong
+    if DEFECT_REVERSED in defects:
+        return DEFECT_REVERSED, "full", options.severity_reversed
+    if assessment.shift_severity == "obvious":
+        return DEFECT_SHIFTED, "obvious", options.severity_shifted_obvious
+    if assessment.shift_severity == "slight":
+        return DEFECT_SHIFTED, "slight", options.severity_shifted_slight
+    return None
 
 
 def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
@@ -200,11 +300,15 @@ def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
     if not has_direction and flipped is not None:
         effective_score = max(score, flipped)
 
-    reversed_orientation = (
-        has_direction
-        and flipped is not None
-        and flipped >= options.pass_score
-        and flipped > score + options.flip_margin
+    # 电解电容的白条纹极角判不了时返回 None，不影响原有 flip 判据。
+    polarity_reversed = item.get("polarity_mismatch") is True
+    reversed_orientation = has_direction and (
+        polarity_reversed
+        or (
+            flipped is not None
+            and flipped >= options.pass_score
+            and flipped > score + options.flip_margin
+        )
     )
 
     installed = True
@@ -239,18 +343,35 @@ def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
         )
 
     if reversed_orientation:
-        orientation_correct = False
-        defects.append(DEFECT_REVERSED)
+        # 级联：方向已错，不再评估偏移，也不再参与位置维度。
+        return _Assessment(
+            installed=installed,
+            identity_correct=identity_correct,
+            orientation_correct=False,
+            position_correct=None,
+            has_direction=has_direction,
+            defects=[*defects, DEFECT_REVERSED],
+        )
 
     position_correct = None
+    shift_severity: str | None = None
     if offset is not None:
         position_correct = offset <= options.shift_px
         if not position_correct:
             defects.append(DEFECT_SHIFTED)
+            shift_severity = (
+                "obvious"
+                if offset > options.shift_obvious_px
+                else "slight"
+            )
+        elif offset > options.shift_slight_px:
+            # 四维位置仍判合格，但扣分制按轻微偏移扣分。
+            shift_severity = "slight"
     elif status == STATUS_SHIFTED:
-        # 状态已是偏位但没带 offset，按偏位处理，避免算成合格。
+        # 状态已是偏位但没带 offset，按明显偏位处理，避免算成合格。
         position_correct = False
         defects.append(DEFECT_SHIFTED)
+        shift_severity = "obvious"
 
     return _Assessment(
         installed=installed,
@@ -259,6 +380,7 @@ def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
         position_correct=position_correct,
         has_direction=has_direction,
         defects=defects,
+        shift_severity=shift_severity,
     )
 
 
@@ -328,9 +450,11 @@ def _dimension_value(
             and assessment.has_direction
         )
         return counted, assessment.orientation_correct
+    # 级联：装反的元件不再参与位置维度（方向已错，偏移无意义）。
     counted = (
         assessment.installed is not False
         and assessment.identity_correct is not False
+        and assessment.orientation_correct is not False
     )
     return counted, assessment.position_correct
 

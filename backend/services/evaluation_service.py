@@ -158,7 +158,7 @@ class EvaluationService:
                 "status": EVALUATION_AVAILABLE,
                 "engine": ENGINE_TEMPLATE_COMPARE,
                 "reason": None,
-                "message": "按已确认标注逐框比对并输出四维评分。",
+                "message": "按已确认标注逐框比对，输出扣分制总分与分项评分。",
                 "summary": summary,
                 "items": items,
                 "skipped": skipped,
@@ -226,6 +226,8 @@ def _item(record: dict[str, Any], result: RegionEvaluation) -> dict[str, Any]:
         "flipped_score": result.flipped_score,
         "detail_ratio": result.detail_ratio,
         "offset_px": result.offset_px,
+        # 电解电容白条纹极角判装反；判不了时为 None。
+        "polarity_mismatch": result.polarity_mismatch,
         "reason": result.reason,
         "evidence_image_url": None,
     }
@@ -286,4 +288,11 @@ def _empty_scoring() -> dict[str, Any]:
         "review_required": False,
         "dimensions": {},
         "defects": [],
+        "deductions": [],
+        "total_deduction": 0.0,
+        "component_count": 0,
+        "component_points": 0.0,
+        "max_score": 100.0,
+        "score_ceiling": 98.0,
+        "severity": {},
     }

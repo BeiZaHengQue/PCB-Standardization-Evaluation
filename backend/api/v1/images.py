@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -26,6 +27,8 @@ from backend.schemas.image import (
     RestoreImageTrashData,
     StandardImageUploadData,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/kits", tags=["images"])
 
@@ -56,8 +59,8 @@ async def read_upload_limited(file: UploadFile, max_bytes: int) -> bytes:
 
 def _read_registered_image(
     container: Any, file_id: str
-) -> tuple[bytes, str | None]:
-    """读取已登记文件的字节，校验它确实是图片且没超大小限制。"""
+) -> tuple[bytes, dict[str, Any]]:
+    """读取已登记文件的字节与登记记录，校验图片类型与大小。"""
 
     record, path = container.image_service.resolve_file(file_id)
     content_type = str(record.get("content_type") or "")
@@ -76,8 +79,32 @@ def _read_registered_image(
             "文件超过大小限制",
             details={"max_bytes": max_bytes},
         )
-    filename = record.get("original_filename")
-    return path.read_bytes(), filename if isinstance(filename, str) else None
+    return path.read_bytes(), record
+
+
+def _mark_capture_imported(
+    container: Any, record: dict[str, Any], image_id: str
+) -> None:
+    """拍照文件导入套件后，回写相机会话里的导入标记。
+
+    关闭会话时用它区分「已导入」与「未处理」，决定清文件还是自动导入。
+    标记失败不影响导入本身，只记日志。
+    """
+
+    session_id = record.get("session_id")
+    file_id = record.get("file_id")
+    if not session_id or not file_id:
+        return
+    try:
+        container.camera_service.mark_capture_imported(
+            str(session_id), str(file_id), image_id
+        )
+    except Exception:  # noqa: BLE001 - 会话已删除等情况不影响导入
+        logger.exception(
+            "回写拍照导入标记失败 session_id=%s file_id=%s",
+            session_id,
+            file_id,
+        )
 
 
 @router.post(
@@ -155,12 +182,14 @@ def import_standard_image_from_file(
     container.kit_service.assert_editable(kit, action="更换标准图")
     container.job_service.assert_kit_idle(str(kit_id))
 
-    data, filename = _read_registered_image(container, payload.file_id)
+    data, record = _read_registered_image(container, payload.file_id)
+    filename = record.get("original_filename")
     result = container.image_service.upload_standard_image(
         str(kit_id),
-        filename=filename,
+        filename=filename if isinstance(filename, str) else None,
         data=data,
     )
+    _mark_capture_imported(container, record, str(result["image"]["id"]))
     if result["duplicate"]:
         response.status_code = 200
     elif payload.auto_annotate:
@@ -224,10 +253,14 @@ def import_detection_image_from_file(
 ) -> SingleResponse[DetectionImageUploadData]:
     """把已登记的文件导入为待测图（电脑摄像头拍照后使用）。"""
 
-    data, filename = _read_registered_image(container, payload.file_id)
+    data, record = _read_registered_image(container, payload.file_id)
+    filename = record.get("original_filename")
     result = container.image_service.upload_detection_image(
-        str(kit_id), filename=filename, data=data
+        str(kit_id),
+        filename=filename if isinstance(filename, str) else None,
+        data=data,
     )
+    _mark_capture_imported(container, record, str(result["image"]["id"]))
     if result["duplicate"]:
         response.status_code = 200
     return SingleResponse[DetectionImageUploadData](

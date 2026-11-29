@@ -357,6 +357,88 @@ class CameraService:
         )
         return {"deleted": True, "capture_id": canonical_capture}
 
+    def mark_capture_imported(
+        self, session_id: str, capture_id: str, image_id: str
+    ) -> bool:
+        """标记某一帧已导入套件，关闭会话时据此清理原文件。"""
+
+        canonical_session = self._canonical_id(session_id)
+        with self._record_lock(canonical_session):
+            metadata = self.store.get(canonical_session)
+            if metadata is None:
+                return False
+            captures = list(metadata.get("captures", []))
+            matched = False
+            for capture in captures:
+                if str(capture.get("capture_id")) == capture_id:
+                    capture["imported_image_id"] = image_id
+                    matched = True
+                    break
+            if not matched:
+                return False
+            metadata["captures"] = captures
+            self.store.save(metadata)
+        return True
+
+    def discard_captures(
+        self, session_id: str, capture_ids: list[str]
+    ) -> int:
+        """批量删除采集帧（文件与登记），返回删除数量。
+
+        关闭会话时清理用：已导入套件的原文件、用户放弃的未导入文件都走这里。
+        会话已不存在时返回 0，不阻塞关闭流程。
+        """
+
+        canonical_session = self._canonical_id(session_id)
+        targets = {str(capture_id) for capture_id in capture_ids}
+        if not targets:
+            return 0
+
+        with self._record_lock(canonical_session):
+            metadata = self.store.get(canonical_session)
+            if metadata is None:
+                return 0
+            captures = list(metadata.get("captures", []))
+            remaining = [
+                capture
+                for capture in captures
+                if str(capture.get("capture_id")) not in targets
+            ]
+            removed = len(captures) - len(remaining)
+            if removed == 0:
+                return 0
+            for sequence, capture in enumerate(remaining, start=1):
+                capture["sequence"] = sequence
+            metadata["captures"] = remaining
+            self.store.save(metadata)
+
+            for capture_id in targets:
+                try:
+                    self.registry.remove(capture_id)
+                except Exception:
+                    logger.exception(
+                        "清理采集帧文件登记失败 session_id=%s capture_id=%s",
+                        canonical_session,
+                        capture_id,
+                    )
+                try:
+                    self.store.remove_capture_file(
+                        canonical_session, capture_id
+                    )
+                except OSError:
+                    logger.exception(
+                        "清理采集帧文件失败 session_id=%s capture_id=%s",
+                        canonical_session,
+                        capture_id,
+                    )
+
+        logger.info(
+            "批量清理采集帧 session_id=%s removed=%s",
+            canonical_session,
+            removed,
+        )
+        return removed
+
     def preview_jpeg(self, session_id: str, width: int | None) -> bytes:
         canonical = self._canonical_id(session_id)
         with self._lock:

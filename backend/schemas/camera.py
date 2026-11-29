@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from backend.schemas.common import Issue
 from backend.schemas.image import ImageAsset
 
 CameraSessionStatus = Literal["open", "closed"]
@@ -73,6 +74,11 @@ class CaptureData(BaseModel):
 class CloseSessionData(BaseModel):
     session_id: str
     status: Literal["closed"]
+    # 关闭时自动导入套件的帧数、清理的拍照文件数、保留未处理的帧数。
+    imported: int = 0
+    cleaned: int = 0
+    kept: int = 0
+    warnings: list[Issue] = Field(default_factory=list)
 
 
 class DeleteCaptureData(BaseModel):

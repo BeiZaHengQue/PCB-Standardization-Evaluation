@@ -129,6 +129,20 @@ def camera_client(
         yield client
 
 
+@pytest.fixture()
+def capture_import_client(tmp_path, camera_backend: FakeCameraBackend):
+    # 640x480 的拍照图超过 conftest 默认 100k 像素限制，单独放宽。
+    settings = Settings(
+        project_root=tmp_path,
+        data_dir=tmp_path / "data",
+        logs_dir=tmp_path / "logs",
+        max_upload_bytes=5_000_000,
+        max_image_pixels=2_000_000,
+    )
+    with TestClient(create_app(settings, camera_backend=camera_backend)) as client:
+        yield client
+
+
 def open_session(client: TestClient) -> dict:
     response = client.post("/api/v1/camera/sessions", json={"device_index": 0})
     assert response.status_code == 201, response.text
@@ -447,10 +461,14 @@ def test_close_releases_and_blocks_capture_and_preview(
 
     response = camera_client.delete(f"/api/v1/camera/sessions/{session_id}")
     assert response.status_code == 200
-    assert response.json()["data"] == {
-        "session_id": session_id,
-        "status": "closed",
-    }
+    data = response.json()["data"]
+    assert data["session_id"] == session_id
+    assert data["status"] == "closed"
+    # 没传 kit_id/role 时，未导入的拍照保留给前端处理。
+    assert data["imported"] == 0
+    assert data["cleaned"] == 0
+    assert data["kept"] == 1
+    assert data["warnings"] == []
 
     capture = camera_client.post(
         f"/api/v1/camera/sessions/{session_id}/captures", json={}
@@ -697,3 +715,95 @@ def test_read_failure_marks_session_closed(
         )
         assert capture.status_code == 409
         assert capture.json()["error"]["code"] == "camera_session_closed"
+
+
+def _capture_once(client: TestClient) -> tuple[str, str]:
+    session = open_session(client)
+    response = client.post(
+        f"/api/v1/camera/sessions/{session['session_id']}/captures", json={}
+    )
+    assert response.status_code == 201, response.text
+    return session["session_id"], response.json()["data"]["image"]["id"]
+
+
+def test_close_without_kit_keeps_unimported_captures(
+    capture_import_client: TestClient,
+) -> None:
+    session_id, _ = _capture_once(capture_import_client)
+
+    response = capture_import_client.delete(
+        f"/api/v1/camera/sessions/{session_id}"
+    )
+
+    data = response.json()["data"]
+    assert data["kept"] == 1
+    assert data["cleaned"] == 0
+
+
+def test_close_auto_imports_detection_capture(
+    capture_import_client: TestClient,
+) -> None:
+    kit = capture_import_client.post(
+        "/api/v1/kits", json={"name": "摄像导入"}
+    ).json()["data"]
+    session_id, _ = _capture_once(capture_import_client)
+
+    response = capture_import_client.delete(
+        f"/api/v1/camera/sessions/{session_id}",
+        params={"kit_id": kit["id"], "role": "detection"},
+    )
+
+    data = response.json()["data"]
+    assert data["imported"] == 1
+    assert data["cleaned"] == 1
+    assert data["kept"] == 0
+    images = capture_import_client.get(
+        f"/api/v1/kits/{kit['id']}/images"
+    ).json()["data"]
+    assert [image["kind"] for image in images] == ["detection_uploaded"]
+
+
+def test_close_cleans_captures_already_imported(
+    capture_import_client: TestClient,
+) -> None:
+    kit = capture_import_client.post(
+        "/api/v1/kits", json={"name": "拍摄后导入"}
+    ).json()["data"]
+    session_id, file_id = _capture_once(capture_import_client)
+    imported = capture_import_client.post(
+        f"/api/v1/kits/{kit['id']}/images/from-file",
+        json={"file_id": file_id},
+    )
+    assert imported.status_code == 201, imported.text
+
+    response = capture_import_client.delete(
+        f"/api/v1/camera/sessions/{session_id}"
+    )
+
+    data = response.json()["data"]
+    assert data["imported"] == 0
+    assert data["cleaned"] == 1
+    assert data["kept"] == 0
+    remaining = capture_import_client.get(
+        f"/api/v1/camera/sessions/{session_id}/captures"
+    ).json()["data"]
+    assert remaining == []
+
+
+def test_close_auto_imports_standard_capture(
+    capture_import_client: TestClient,
+) -> None:
+    kit = capture_import_client.post(
+        "/api/v1/kits", json={"name": "摄像标准图"}
+    ).json()["data"]
+    session_id, _ = _capture_once(capture_import_client)
+
+    response = capture_import_client.delete(
+        f"/api/v1/camera/sessions/{session_id}",
+        params={"kit_id": kit["id"], "role": "standard"},
+    )
+
+    data = response.json()["data"]
+    assert data["imported"] == 1
+    detail = capture_import_client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["standard_image"] is not None

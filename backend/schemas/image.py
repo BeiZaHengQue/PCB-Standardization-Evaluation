@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.schemas.common import Issue
 
@@ -46,6 +46,21 @@ class StandardImageUploadData(BaseModel):
 class DetectionImageUploadData(BaseModel):
     image: ImageAsset
     duplicate: bool = False
+
+
+class ExistingFileRef(BaseModel):
+    """引用一个已登记的文件（如电脑摄像头拍照结果）。
+
+    电脑摄像头入口由后端 ``/camera`` 接口拍照，照片先登记在 ``file_registry``，
+    再通过 ``from-file`` 接口导入套件；这样浏览器不需要摄像头权限，局域网
+    HTTP 访问也不受 ``getUserMedia`` 安全上下文限制。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    file_id: str = Field(min_length=1)
+    # 仅标准图导入使用：保存后是否自动建自动标注任务（与上传入口一致）。
+    auto_annotate: bool = True
 
 
 class DeleteImageData(BaseModel):

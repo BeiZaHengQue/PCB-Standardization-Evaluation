@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, File, Form, Query, Response, UploadFile
@@ -11,6 +11,7 @@ from backend.api.responses import IMAGE_ERROR_RESPONSES, KIT_ERROR_RESPONSES
 from backend.core.errors import (
     FILE_NOT_FOUND,
     FILE_TOO_LARGE,
+    FILE_TYPE_NOT_SUPPORTED,
     STANDARD_IMAGE_NOT_DELETABLE,
     AppError,
 )
@@ -18,6 +19,7 @@ from backend.schemas.common import ListResponse, ResponseMeta, SingleResponse
 from backend.schemas.image import (
     DeleteImageData,
     DetectionImageUploadData,
+    ExistingFileRef,
     ImageAsset,
     ImageTrashEntry,
     PurgeImageTrashData,
@@ -50,6 +52,32 @@ async def read_upload_limited(file: UploadFile, max_bytes: int) -> bytes:
             )
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+def _read_registered_image(
+    container: Any, file_id: str
+) -> tuple[bytes, str | None]:
+    """读取已登记文件的字节，校验它确实是图片且没超大小限制。"""
+
+    record, path = container.image_service.resolve_file(file_id)
+    content_type = str(record.get("content_type") or "")
+    if not content_type.startswith("image/"):
+        raise AppError(
+            422,
+            FILE_TYPE_NOT_SUPPORTED,
+            "只能导入图片文件",
+            details={"file_id": file_id, "content_type": content_type},
+        )
+    max_bytes = container.settings.max_upload_bytes
+    if max_bytes > 0 and path.stat().st_size > max_bytes:
+        raise AppError(
+            413,
+            FILE_TOO_LARGE,
+            "文件超过大小限制",
+            details={"max_bytes": max_bytes},
+        )
+    filename = record.get("original_filename")
+    return path.read_bytes(), filename if isinstance(filename, str) else None
 
 
 @router.post(
@@ -104,6 +132,54 @@ async def upload_standard_image(
 
 
 @router.post(
+    "/{kit_id}/standard-image/from-file",
+    response_model=SingleResponse[StandardImageUploadData],
+    status_code=201,
+    responses=IMAGE_ERROR_RESPONSES,
+)
+def import_standard_image_from_file(
+    kit_id: UUID,
+    payload: ExistingFileRef,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+    response: Response,
+) -> SingleResponse[StandardImageUploadData]:
+    """把已登记的文件导入为套件标准图。
+
+    电脑摄像头入口使用：``POST /camera/sessions/{id}/captures`` 拍照后，
+    用 ``capture.image.id`` 调这里。文件会复制进套件目录，原拍照记录保留。
+    后续「板面处理 → 冻结模板 → 自动标注」仍由前端显式串（同上传入口）。
+    """
+
+    kit = container.kit_service.get(str(kit_id))
+    container.kit_service.assert_editable(kit, action="更换标准图")
+    container.job_service.assert_kit_idle(str(kit_id))
+
+    data, filename = _read_registered_image(container, payload.file_id)
+    result = container.image_service.upload_standard_image(
+        str(kit_id),
+        filename=filename,
+        data=data,
+    )
+    if result["duplicate"]:
+        response.status_code = 200
+    elif payload.auto_annotate:
+        try:
+            result["annotation_job"] = (
+                container.job_service.create_auto_annotation_job(
+                    str(kit_id), image_id=result["image"]["id"]
+                )
+            )
+        except AppError as exc:
+            result["warnings"].append(
+                {"code": exc.code, "message": exc.message}
+            )
+    return SingleResponse[StandardImageUploadData](
+        data=StandardImageUploadData(**result), request_id=request_id
+    )
+
+
+@router.post(
     "/{kit_id}/images",
     response_model=SingleResponse[DetectionImageUploadData],
     status_code=201,
@@ -125,6 +201,32 @@ async def upload_detection_image(
     data = await read_upload_limited(file, container.settings.max_upload_bytes)
     result = container.image_service.upload_detection_image(
         str(kit_id), filename=file.filename, data=data
+    )
+    if result["duplicate"]:
+        response.status_code = 200
+    return SingleResponse[DetectionImageUploadData](
+        data=DetectionImageUploadData(**result), request_id=request_id
+    )
+
+
+@router.post(
+    "/{kit_id}/images/from-file",
+    response_model=SingleResponse[DetectionImageUploadData],
+    status_code=201,
+    responses=IMAGE_ERROR_RESPONSES,
+)
+def import_detection_image_from_file(
+    kit_id: UUID,
+    payload: ExistingFileRef,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+    response: Response,
+) -> SingleResponse[DetectionImageUploadData]:
+    """把已登记的文件导入为待测图（电脑摄像头拍照后使用）。"""
+
+    data, filename = _read_registered_image(container, payload.file_id)
+    result = container.image_service.upload_detection_image(
+        str(kit_id), filename=filename, data=data
     )
     if result["duplicate"]:
         response.status_code = 200

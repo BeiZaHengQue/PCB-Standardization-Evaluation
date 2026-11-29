@@ -364,6 +364,66 @@ def test_declared_png_with_truncated_data_is_rejected(client: TestClient) -> Non
     assert response.json()["error"]["code"] == "image_decode_failed"
 
 
+def test_import_standard_image_from_registered_file(
+    client: TestClient, settings: Settings
+) -> None:
+    """电脑摄像头拍照后，用已登记文件导入标准图。"""
+
+    source_kit = create_kit(client, name="拍照来源套件")
+    image_bytes = make_image(size=(90, 70))
+    uploaded = upload_standard_image(
+        client, source_kit["id"], data=image_bytes, auto_annotate=False
+    )
+    target_kit = create_kit(client, name="导入目标套件")
+
+    response = client.post(
+        f"/api/v1/kits/{target_kit['id']}/standard-image/from-file",
+        json={"file_id": uploaded["image"]["id"], "auto_annotate": False},
+    )
+
+    assert response.status_code == 201, response.text
+    data = response.json()["data"]
+    image = data["image"]
+    assert image["id"] != uploaded["image"]["id"]
+    assert image["kind"] == "standard_uploaded"
+    assert image["original_filename"] == "pcb.png"
+    assert data["annotation_job"] is None
+    detail = client.get(f"/api/v1/kits/{target_kit['id']}").json()["data"]
+    assert detail["standard_image"]["id"] == image["id"]
+
+
+def test_import_detection_image_from_registered_file(
+    client: TestClient,
+) -> None:
+    source_kit = create_kit(client, name="拍照来源套件")
+    uploaded = upload_standard_image(
+        client, source_kit["id"], auto_annotate=False
+    )
+    target_kit = create_kit(client, name="导入目标套件")
+
+    response = client.post(
+        f"/api/v1/kits/{target_kit['id']}/images/from-file",
+        json={"file_id": uploaded["image"]["id"]},
+    )
+
+    assert response.status_code == 201, response.text
+    image = response.json()["data"]["image"]
+    assert image["kind"] == "detection_uploaded"
+    assert image["id"] != uploaded["image"]["id"]
+
+
+def test_import_from_file_rejects_unknown_file(client: TestClient) -> None:
+    kit = create_kit(client)
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/images/from-file",
+        json={"file_id": str(uuid4())},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "file_not_found"
+
+
 def test_delete_detection_image_moves_to_trash(
     client: TestClient, settings: Settings
 ) -> None:

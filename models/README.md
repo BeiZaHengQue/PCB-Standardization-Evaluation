@@ -41,7 +41,10 @@ git lfs pull
 | 类别 id → 名称 | 权重内嵌的 `model.names`（`backend/vision/detector.py:190`） |
 | 推理输入尺寸 | `PCB_DETECTOR_IMGSZ`，默认 1920 |
 | 置信度阈值 | `PCB_DETECTOR_CONF`，默认 0.15 |
-| 预处理 / NMS | Ultralytics 默认流程，代码不额外配置 |
+| 预处理 / NMS | Ultralytics 默认流程；自动标注写库前另做一次同类/跨类去重（`backend/services/box_overlap.py`，同类 IoU 0.6、跨类 0.9），不在此配置 |
+
+`models/load.py` 是模型同事早期的独立去重脚本（同类 IoU 0.4），没有接入产品链路；
+产品侧以 `box_overlap.dedupe_boxes` 为准，阈值不同，换真实样本后再统一标定。
 
 以后换成不带元数据的格式（ONNX、TensorRT engine 都不携带类别名）时，才需要同伴文件。
 那时在 `models/` 下建 `<模型名>/` 子目录，把权重、类别表、输入尺寸、归一化参数放在一起，

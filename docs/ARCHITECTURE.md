@@ -289,9 +289,8 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
   并把 `standard_image` 指向来源图。模板是检测的坐标基准。
 - **2026-11-12 起冻结只在发布时发生**：处理标准图只写 `standard_preparation`，
   `KitService.publish` 检查通过后把该 preparation 冻结成模板（`preparation_id`
-  未变则跳过）；`POST /kits/{id}/standard-template` 只作为手动重冻结入口保留，
-  OpenAPI 已标 `deprecated=true`，冻结后同步 `standard_preparation`，计划在前端
-  流程修正验收后下线。
+  未变则跳过）。手动冻结接口 `POST /kits/{id}/standard-template` 已在 2026-11-29
+  按拍板删除，调用返回 404；服务方法仅保留给内部与测试构造。
   标注坐标系的判定顺序是 `standard_preparation` → `standard_template`
   （`KitService._answer_rectified_image_id`），发布检查用它拦错位标注。
 - 检测创建前校验套件有模板或旧标准图，来源二选一：
@@ -308,9 +307,10 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
   报告 JSON 写入同一任务的 `report/`；派生图/报告只登记文件表，不追加 `images.json`。
 - `ReportService` 输出模板版本、阶段质量、产物 URL 和 `evaluation`；
   `EvaluationService` 调 `RegionEvaluator` 对模板坐标系下的 `confirmed` 标注逐框比对，
-  逐框出 `pass` / `shifted` / `changed` / `unknown` 与分数；2026-11-12 起再由
-  `backend/vision/scoring.py` 按四维公式出总分（`evaluation.scoring`，任一元件
-  `unknown` 时不出总分、`review_required=true`）。
+  逐框出 `pass` / `shifted` / `changed` / `unknown` 与分数；2026-11-29 起
+  `backend/vision/scoring.py` 按**元件扣分制**出总分（每件 100/N，按缺陷严重度
+  扣分，超过 98 封顶；四维只展示不参与总分），任一元件 `unknown` 时不出总分、
+  `review_required=true`。电解电容另用白条纹极角判装反（`polarity.py`）。
 - 模板没有矫正图时（如未发布套件走 legacy 路径）`evaluation` 返回
   `template_has_no_rectified_image`，不出元件结论；正常流程只在 `ready` 套件上检测。
 - 证据图由 `evaluation_draw` 绘制、任务层保存：总览图一张，

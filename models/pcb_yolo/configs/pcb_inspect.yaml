@@ -1,0 +1,28 @@
+# PCB 元件识别 —— 默认推理配置
+# 用法: from pcb_api import load_inspector; insp = load_inspector("configs/pcb_inspect.yaml")
+# 相对路径以本文件所在目录（models/pcb_yolo）为基准。
+
+# 模型：权重统一放在 models/checkpoint/，走 Git LFS（见 models/README.md）
+det_weights: ../checkpoint/PcbYolo26n-640-156-Best.pt   # L1 候选（22 类检测）
+cls_weights: ../checkpoint/PcbClsYolo26n-224-60-Best.pt # L2 分类（元件裁剪图）
+priors: rules_priors.json                               # L3 几何先验（补数据后重算）
+data_yaml: dataset/data.yaml                            # 类别 id 的权威来源
+
+# L1 切片候选
+tile: 320            # 0 = 整图推理；小块放大 = 等效提高分辨率
+overlap: 0.25        # 防止元件被切在缝上
+imgsz: 640
+conf_candidate: 0.10 # 偏低，宁可多报
+
+# L2 分类
+cls_imgsz: 224
+conf_class: 0.30     # 低于此判 unknown（不输出）
+crop_pad: 0.15       # 裁框时留的上下文
+
+# L3 规则
+apply_rules: true
+cross_iou: 0.10      # 跨类去重；密集板建议 0.15
+same_cls_iou: 0.55
+min_side: 6
+
+device: "0"

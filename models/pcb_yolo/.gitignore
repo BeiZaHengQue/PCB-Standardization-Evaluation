@@ -1,0 +1,17 @@
+# 训练/推理产物不入库（权重统一由 models/checkpoint/ 管理，走 Git LFS）
+runs/
+crops*/
+pred*/
+*.log
+*.log.err
+
+__pycache__/
+*.py[cod]
+
+# ultralytics 本地配置与中文绘图字体（运行时自动生成/下载）
+.ultralytics/
+
+# 数据集图片与标签不入库；data.yaml 与 audit_report.txt 保留，用于说明类别定义
+dataset/images/
+dataset/labels/
+dataset/*.cache

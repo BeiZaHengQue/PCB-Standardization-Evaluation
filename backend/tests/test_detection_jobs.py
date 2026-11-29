@@ -1487,3 +1487,54 @@ def test_detection_claim_blocks_execution_and_recovers_stale_marker(
         submit_detection_job(client, kit["id"], image["id"])["job_id"],
     )
     assert again["status"] == "succeeded", again
+
+
+def test_detection_record_rolled_back_when_job_status_write_fails(
+    detection_client: TestClient,
+) -> None:
+    """检测记录先写、任务状态后写；状态落盘失败时记录必须一起撤掉。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    standard = upload_scene(client, kit["id"], make_board_scene()[0], "standard.png")
+    processing = wait_for_job(
+        client,
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": standard["image"]["id"]}
+        )["job_id"],
+    )
+    assert processing["status"] == "succeeded", processing
+    freeze_template(
+        client, kit["id"], processing["result"]["preparation_id"]
+    )
+    mark_kit_published(client, kit["id"])
+    moving = upload_moving_scene(
+        client, kit["id"], make_board_scene(angle=6.0)[0], "moving.png"
+    )
+
+    container = client.app.state.container
+    original_update = container.job_service._update
+
+    def failing_update(job_id: str, **changes) -> None:
+        if changes.get("status") == "succeeded":
+            raise RuntimeError("simulated job status write failure")
+        original_update(job_id, **changes)
+
+    container.job_service._update = failing_update
+
+    created = submit_detection_job(
+        client, kit["id"], moving["image"]["id"]
+    )
+    job_id = created["job_id"]
+
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/v1/detection-jobs/{job_id}")
+        if response.status_code == 404:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("任务状态写入失败后任务未被丢弃")
+
+    assert container.kit_store.list_detection_records(kit["id"]) == []

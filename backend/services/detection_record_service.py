@@ -153,6 +153,29 @@ class DetectionRecordService:
             raise AppError(404, DETECTION_RECORD_NOT_FOUND, "未找到该检测记录")
         return {"record": record, "report": self._load_report(record)}
 
+    def discard_record(self, kit_id: str, record_id: str) -> bool:
+        """物理移除一条记录（不进回收站），返回是否命中。
+
+        用于任务状态落盘失败时的回滚：检测记录先写、任务状态后更新，
+        更新失败会走任务丢弃流程并删掉 run 产物；这条记录必须先移除，
+        否则会留下指向已删产物的孤儿记录。
+        """
+
+        kit = self.kit_store.require(kit_id)
+        canonical = self._canonical_record_id(record_id)
+        if not canonical:
+            return False
+        with self._lock:
+            records = self.kit_store.list_detection_records(kit["id"])
+            kept = [item for item in records if item.get("id") != canonical]
+            if len(kept) == len(records):
+                return False
+            self.kit_store.save_detection_records(kit["id"], kept)
+        logger.info(
+            "回滚检测记录移除 kit_id=%s record_id=%s", kit["id"], canonical
+        )
+        return True
+
     def delete_record(self, kit_id: str, record_id: str) -> dict[str, Any]:
         """删除一条记录：连同任务 JSON 与 run 产物移入回收站，保留期内可还原。"""
 

@@ -861,15 +861,32 @@ class JobService:
             # 先落记录再改任务状态：成功的检测必须留得下一条记录，即使随后
             # 任务落盘失败也不会出现"检测完成但查不到记录"。
             self._record_detection_success(job, result, report)
-            self._update(
-                job_id,
-                status="succeeded",
-                progress=1.0,
-                stage="completed",
-                message=_detection_message(report["evaluation"]),
-                result=result,
-                error=None,
-            )
+            try:
+                self._update(
+                    job_id,
+                    status="succeeded",
+                    progress=1.0,
+                    stage="completed",
+                    message=_detection_message(report["evaluation"]),
+                    result=result,
+                    error=None,
+                )
+            except Exception:
+                # 状态落盘失败会走下面的任务丢弃流程并删掉 run 产物；
+                # 先撤掉刚写入的记录，避免留下指向已删产物的孤儿记录。
+                logger.exception(
+                    "检测任务状态落盘失败，回滚检测记录 job_id=%s", job_id
+                )
+                try:
+                    self.detection_record_service.discard_record(
+                        str(job["kit_id"]),
+                        str(job.get("record_id") or ""),
+                    )
+                except Exception:  # noqa: BLE001 - 回滚失败也要继续丢弃任务
+                    logger.exception(
+                        "回滚检测记录失败 job_id=%s", job_id
+                    )
+                raise
             logger.info(
                 "检测任务完成 job_id=%s image_id=%s template=%s size=%sx%s cache_hit=%s",
                 job_id,

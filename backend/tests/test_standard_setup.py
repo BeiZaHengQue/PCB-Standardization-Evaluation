@@ -111,12 +111,12 @@ def run_processing(
 def freeze_template(
     client: TestClient, kit_id: str, preparation_id: str
 ) -> dict:
-    response = client.post(
-        f"/api/v1/kits/{kit_id}/standard-template",
-        json={"preparation_id": preparation_id},
+    """直接调用服务层冻结模板；手动冻结 HTTP 接口已删除。"""
+
+    container = client.app.state.container
+    return container.job_service.freeze_standard_template(
+        kit_id, preparation_id
     )
-    assert response.status_code == 201, response.text
-    return response.json()["data"]
 
 
 def start_auto_annotation(client: TestClient, kit_id: str) -> dict:

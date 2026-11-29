@@ -48,12 +48,6 @@ class DetectionJobCreate(BaseModel):
         return self
 
 
-class StandardTemplateCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    preparation_id: str
-
-
 class JobCreatedData(BaseModel):
     job_id: str
     status: JobStatus
@@ -132,12 +126,6 @@ class DetectionResultData(BaseModel):
     report_url: str | None = None
     evaluation: dict[str, Any] | None = None
     quality: DetectionQualityData
-
-
-class StandardTemplateData(BaseModel):
-    template: dict[str, Any]
-    image: ImageAsset | None
-    warnings: list[Issue] = Field(default_factory=list)
 
 
 class AutoAnnotationResultData(BaseModel):

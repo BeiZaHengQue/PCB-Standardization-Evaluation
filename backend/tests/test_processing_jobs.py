@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.config.settings import Settings
+from backend.core.errors import AppError
 from backend.main import create_app
 from backend.tests.helpers import (
     add_confirmed_annotation,
@@ -86,12 +87,16 @@ def wait_for_job(
 def freeze_template(
     client: TestClient, kit_id: str, preparation_id: str
 ) -> dict:
-    response = client.post(
-        f"/api/v1/kits/{kit_id}/standard-template",
-        json={"preparation_id": preparation_id},
+    """直接调用服务层冻结模板。
+
+    手动冻结的 HTTP 接口 2026-11-29 已按拍板删除，产品流程只经
+    ``POST /kits/{id}/publish``；用例构造前置状态时走服务方法。
+    """
+
+    container = client.app.state.container
+    return container.job_service.freeze_standard_template(
+        kit_id, preparation_id
     )
-    assert response.status_code == 201, response.text
-    return response.json()["data"]
 
 
 def submit_detection_job(
@@ -296,14 +301,14 @@ def test_detection_upload_cannot_become_standard_template(
     # 待测图的处理只是准备检测输入，不记录标准板的处理结果。
     assert board_processing["result"]["standard_preparation"] is None
 
-    rejected = client.post(
-        f"/api/v1/kits/{kit['id']}/standard-template",
-        json={
-            "preparation_id": board_processing["result"]["preparation_id"]
-        },
-    )
-    assert rejected.status_code == 422
-    assert rejected.json()["error"]["code"] == "standard_source_invalid"
+    with pytest.raises(AppError) as excinfo:
+        freeze_template(
+            client,
+            kit["id"],
+            board_processing["result"]["preparation_id"],
+        )
+    assert excinfo.value.status_code == 422
+    assert excinfo.value.code == "standard_source_invalid"
 
     detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
     assert detail["standard_template"]["id"] == template["id"]
@@ -430,11 +435,7 @@ def test_manual_freeze_syncs_standard_preparation(
     )
     assert first["status"] == "succeeded", first
     first_preparation = first["result"]["preparation_id"]
-    frozen = client.post(
-        f"/api/v1/kits/{kit['id']}/standard-template",
-        json={"preparation_id": first_preparation},
-    )
-    assert frozen.status_code == 201, frozen.text
+    freeze_template(client, kit["id"], first_preparation)
 
     second = wait_for_job(
         client,
@@ -448,11 +449,7 @@ def test_manual_freeze_syncs_standard_preparation(
     assert second_preparation != first_preparation
 
     # 手动切回第一份 preparation，套件坐标系必须跟着回退。
-    back = client.post(
-        f"/api/v1/kits/{kit['id']}/standard-template",
-        json={"preparation_id": first_preparation},
-    )
-    assert back.status_code == 201, back.text
+    freeze_template(client, kit["id"], first_preparation)
     detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
     assert detail["standard_preparation"]["preparation_id"] == first_preparation
     assert detail["standard_template"]["preparation_id"] == first_preparation
@@ -477,11 +474,7 @@ def test_reprocessing_standard_invalidates_old_template(
         )["job_id"],
     )
     assert first["status"] == "succeeded", first
-    frozen = client.post(
-        f"/api/v1/kits/{kit['id']}/standard-template",
-        json={"preparation_id": first["result"]["preparation_id"]},
-    )
-    assert frozen.status_code == 201, frozen.text
+    freeze_template(client, kit["id"], first["result"]["preparation_id"])
     detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
     assert detail["standard_template"] is not None
 
@@ -738,12 +731,10 @@ def test_processing_and_detection_requests_are_validated(
     assert hidden.status_code == 404
     assert hidden.json()["error"]["code"] == "file_not_found"
 
-    missing_preparation = client.post(
-        f"/api/v1/kits/{kit['id']}/standard-template",
-        json={"preparation_id": str(uuid4())},
-    )
-    assert missing_preparation.status_code == 404
-    assert missing_preparation.json()["error"]["code"] == "preparation_not_found"
+    with pytest.raises(AppError) as missing_preparation:
+        freeze_template(client, kit["id"], str(uuid4()))
+    assert missing_preparation.value.status_code == 404
+    assert missing_preparation.value.code == "preparation_not_found"
 
     no_source = client.post(
         f"/api/v1/kits/{kit['id']}/detection-jobs", json={}

@@ -22,6 +22,9 @@ docs/adr/
 docs/plans/
 .scratch/
 
+# 一次性素材与脚本（展架、PPT、临时提取工具，只留本地）
+chore/
+
 # 内部开发文档
 docs/worklog/
 docs/TODO.md

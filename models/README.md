@@ -43,8 +43,10 @@ git lfs pull
 | 置信度阈值 | `PCB_DETECTOR_CONF`，默认 0.15 |
 | 预处理 / NMS | Ultralytics 默认流程；自动标注写库前另做一次同类/跨类去重（`backend/services/box_overlap.py`，同类 IoU 0.6、跨类 0.9），不在此配置 |
 
-`models/load.py` 是模型同事早期的独立去重脚本（同类 IoU 0.4），没有接入产品链路；
-产品侧以 `box_overlap.dedupe_boxes` 为准，阈值不同，换真实样本后再统一标定。
+`models/load.py` 是模型同事的独立去重脚本（2026-11-29 改为 IoS 0.85、
+跨类别处理），没有接入产品链路；产品侧仍以
+`box_overlap.dedupe_boxes`（IoU：同类 0.6、跨类 0.9）为准，两套口径
+待用真实板统计后统一。
 
 以后换成不带元数据的格式（ONNX、TensorRT engine 都不携带类别名）时，才需要同伴文件。
 那时在 `models/` 下建 `<模型名>/` 子目录，把权重、类别表、输入尺寸、归一化参数放在一起，

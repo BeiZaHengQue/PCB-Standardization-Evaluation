@@ -92,7 +92,6 @@ data/kits/{kit_id}/preparations.json 板面处理记录（矫正图、板面几�
 data/kits/{kit_id}/detection_records.json 检测记录摘要（一次检测一条）
 data/kits/{kit_id}/model_results.json 模型结果快照索引（image_id → 文件与模型信息）
 data/kits/{kit_id}/model_results/    模型原始输出叠加图（自动标注成功后按图覆盖）
-data/kits/{kit_id}/detection.claim   检测互斥标记（O_CREAT|O_EXCL，崩溃残留自愈）
 data/kits/{kit_id}/standard/uploads/ 上传的标准原图（upload_{时间}_{短ID}.png|jpg）
 data/kits/{kit_id}/detection/uploads/ 上传的待测原图（不改写标准图引用）
 data/kits/{kit_id}/standard/runs/{时间}_{任务短ID}/   标准侧任务产物
@@ -252,14 +251,13 @@ data/trash/images/{kit_id}/{entry_id}/  图片回收站：原图、缩略图、�
 
 ## 拼接任务（保留模块）
 
-- HTTP 层只做参数校验和任务创建；实际拼接在 `ThreadPoolExecutor(max_workers=job_worker_count)` 中执行，默认 1 个工作线程，避免与相机抓帧线程争抢 CPU。
+- HTTP 层只做参数校验和任务创建；实际任务在 `ThreadPoolExecutor` 中执行，线程数默认按物理核自适应（上限 4），`PCB_JOB_WORKER_COUNT` 可覆盖。
 - 创建任务时先校验套件、`capture_ids` 数量/重复/归属和采集帧文件存在，再写 `data/jobs/{job_id}.json`，最后提交执行器；只有已持久化的任务才会执行。
 - 执行时重新解析每个采集帧；若帧在任务排队后被删除，任务以 `stitching_failed`、`details.reason=capture_missing` 失败。
 - 任务状态：`queued` → `running` → `succeeded` / `failed` / `cancelled`；`stage` 依次为 `queued`、`loading`、`matching`、`saving`、`completed`/`failed`/`cancelled`。
 - 进度和阶段在任务线程内写回 JSON；同一任务的更新由服务级锁串行化，读取方轮询接口看到的是最近一次持久化状态。
 - 取消：排队任务直接删除；运行中任务在阶段检查点收尾删除（`detect_prepared`
-  内部不可打断，延迟取决于当前阶段）。运行中任务的检查点删除与检测互斥共用
-  `detection.claim` 的释放逻辑。
+  内部不可打断，延迟取决于当前阶段）。
 - 删除套件前检查该套件是否有 `queued`/`running` 任务，有则返回 `409 kit_has_running_jobs`，防止任务在套件目录被删后继续写盘。检查通过后任务 JSON 直接物理删除（不归档），套件目录、图片、标注、检测记录与 run 产物一并删除。
 - 成功：写拼接 JPEG（质量 95）到本次任务的 `standard/runs/{运行目录}/stitched/`、登记文件、追加 `images.json`（`kind=standard_stitched`），可选切换标准图；诊断图单独登记，不进入 `images.json`。
 - 每个任务目录同时写 `run.json`（输入、状态、结果摘要），任务结束或失败时更新；不进入文件登记表。

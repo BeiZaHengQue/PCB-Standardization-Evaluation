@@ -64,7 +64,9 @@ class Settings:
     camera_capture_quality: int = 95
     camera_max_preview_width: int = 1920
     camera_read_failure_limit: int = 10
-    job_worker_count: int = 1
+    # 后台任务线程数：0 表示按硬件自适应（物理核折半、封顶 4）；
+    # 显式 >0 时以配置为准。检测任务不用 GPU，并发实测 4 线程 2.38x。
+    job_worker_count: int = 0
     # 单个拼接/处理/检测任务的采集帧上限。显微镜放大后拍摄一块大板可能
     # 需要数百帧；上限只防止误传超大列表，不是拼接能力评估。
     max_capture_frames: int = 500
@@ -285,8 +287,8 @@ def load_settings(
         camera_preferred_fourcc=os.environ.get("PCB_CAMERA_FOURCC", "MJPG"),
         reference_cache_size=_env_int("PCB_REFERENCE_CACHE_SIZE", 8),
         max_capture_frames=_env_int("PCB_MAX_CAPTURE_FRAMES", 500),
-        # 批量检测按提交顺序排队；默认单线程，后续要多线程只改这个值。
-        job_worker_count=_env_int("PCB_JOB_WORKER_COUNT", 1),
+        # 0 = 按物理核自适应（上限 4）；显式 >0 覆盖。
+        job_worker_count=_env_int("PCB_JOB_WORKER_COUNT", 0),
         review_warning_codes=_env_codes("PCB_REVIEW_WARNING_CODES"),
         chain_drift_review_px=_env_float("PCB_CHAIN_DRIFT_REVIEW_PX", 10.0),
         align_review_inlier_ratio=_env_float("PCB_ALIGN_REVIEW_INLIER_RATIO", 0.55),

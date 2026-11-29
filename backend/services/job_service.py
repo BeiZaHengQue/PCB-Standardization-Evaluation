@@ -2,20 +2,16 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import shutil
 import threading
-import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
 from backend.config.settings import Settings
 from backend.core.errors import (
     DETECTION_FAILED,
-    DETECTION_JOB_RUNNING,
     FILE_NOT_FOUND,
     INFERENCE_FAILED,
     INTERNAL_ERROR,
@@ -48,6 +44,7 @@ from backend.storage.file_registry import FileRegistry
 from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
 from backend.utils.time import now_iso
+from backend.utils.workers import adaptive_worker_count
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +55,6 @@ _TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
 # 还在占用工作线程的活跃状态，套件删除时据此拦截。
 _ACTIVE_STATUSES = frozenset({"queued", "running"})
 # 互斥标记没有对应任务时，这段时间内仍视为活跃：文件刚建好、任务尚未落盘。
-_CLAIM_GRACE_SECONDS = 5.0
 
 
 class _JobCancelled(Exception):
@@ -102,8 +98,13 @@ class JobService:
         self._lock = threading.RLock()
         # 运行中任务的取消标记；排队任务直接删记录，不走这里。
         self._cancel_events: dict[str, threading.Event] = {}
+        workers = (
+            settings.job_worker_count
+            if settings.job_worker_count > 0
+            else adaptive_worker_count()
+        )
         self._executor = ThreadPoolExecutor(
-            max_workers=max(1, settings.job_worker_count),
+            max_workers=workers,
             thread_name_prefix="pcb-job",
         )
         self._reconcile_interrupted_jobs()
@@ -340,97 +341,6 @@ class JobService:
                 return job
         return None
 
-    def _claim_path(self, kit_id: str) -> Path:
-        return self.kit_store.kit_dir(kit_id) / "detection.claim"
-
-    def _acquire_detection_claim(self, kit_id: str, job_id: str) -> None:
-        """用 ``O_CREAT|O_EXCL`` 抢套件检测权；文件即锁，跨进程有效。
-
-        检测权在任务真正开跑时抢：一批待测图会排成多个任务，只在执行期间
-        独占同一套件的模板缓存。同一个任务重复调用视为已持有。
-        """
-
-        path = self._claim_path(kit_id)
-        if self._claim_job_id(path) == job_id:
-            return
-        payload = json.dumps(
-            {"job_id": job_id, "acquired_at": now_iso()}, ensure_ascii=False
-        ).encode("utf-8")
-        for attempt in (0, 1):
-            try:
-                handle = os.fdopen(
-                    os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644),
-                    "wb",
-                )
-            except FileExistsError:
-                if attempt == 0 and self._claim_is_stale(path):
-                    # 上次进程被杀等异常留下的标记：清理后重试一次。
-                    logger.info(
-                        "清理陈旧检测互斥标记 kit_id=%s path=%s", kit_id, path
-                    )
-                    path.unlink(missing_ok=True)
-                    continue
-                holder = self._claim_job_id(path)
-                raise AppError(
-                    409,
-                    DETECTION_JOB_RUNNING,
-                    "该套件已有排队或运行中的检测任务，请等待完成",
-                    details={
-                        "job_id": holder,
-                        "status": self._claim_holder_status(holder),
-                    },
-                ) from None
-            try:
-                with handle:
-                    handle.write(payload)
-            except OSError:
-                # 写不进去就别占坑，让后续请求还能正常提交。
-                path.unlink(missing_ok=True)
-                raise
-            return
-
-    def _release_detection_claim(self, kit_id: str, job_id: str) -> None:
-        """只删除属于本任务的标记，避免误删别人的锁。"""
-
-        path = self._claim_path(kit_id)
-        if self._claim_job_id(path) != job_id:
-            return
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            logger.exception(
-                "释放检测互斥标记失败 kit_id=%s path=%s", kit_id, path
-            )
-
-    def _claim_job_id(self, path: Path) -> str | None:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        value = data.get("job_id") if isinstance(data, dict) else None
-        return str(value) if value else None
-
-    def _claim_holder_status(self, holder: str | None) -> str | None:
-        if not holder:
-            return None
-        try:
-            job = self.store.get(holder)
-        except Exception:
-            return None
-        return job.get("status") if job is not None else None
-
-    def _claim_is_stale(self, path: Path) -> bool:
-        holder = self._claim_job_id(path)
-        status = self._claim_holder_status(holder)
-        if status is not None:
-            return status not in _ACTIVE_STATUSES
-        # 没有可核对的任务（内容损坏或写入与落盘之间）：按文件年龄判断。
-        try:
-            age = time.time() - path.stat().st_mtime
-        except OSError:
-            return True
-        return age > _CLAIM_GRACE_SECONDS
-
     def get_job(self, job_id: str) -> dict[str, Any]:
         canonical = self._canonical_id(job_id)
         job = self.store.get(canonical)
@@ -516,8 +426,6 @@ class JobService:
             self.store.delete(canonical)
         # 排队任务的取消标记可一并清掉，避免 worker 稍后误读。
         self._cancel_events.pop(canonical, None)
-        if job.get("type") == "detection" and job.get("kit_id"):
-            self._release_detection_claim(str(job["kit_id"]), canonical)
         self._purge_job_artifacts(job)
         logger.info(
             "取消排队任务并删除 job_id=%s type=%s", canonical, job.get("type")
@@ -754,9 +662,6 @@ class JobService:
         if job is None:
             return
         try:
-            # 执行期间独占该套件：待测池批量检测会排多个任务，逐个抢锁、
-            # 做完即释放，模板缓存不会被两张板同时使用。
-            self._acquire_detection_claim(str(job["kit_id"]), job_id)
             payload = job["payload"]
             source = ProcessingSource(
                 image_id=payload.get("image_id"),
@@ -1036,12 +941,8 @@ class JobService:
             job = self.store.get(job_id)
             if job is None:
                 return
-            try:
-                self._purge_job_artifacts(job)
-                self.store.delete(job_id)
-            finally:
-                if job.get("type") == "detection" and job.get("kit_id"):
-                    self._release_detection_claim(str(job["kit_id"]), job_id)
+            self._purge_job_artifacts(job)
+            self.store.delete(job_id)
         logger.info(
             "删除任务及产物 job_id=%s type=%s", job_id, job.get("type")
         )
@@ -1095,13 +996,6 @@ class JobService:
             if changes.get("status") in _TERMINAL_STATUSES:
                 self._write_run_manifest(job_id, job=job)
             self.store.save(job)
-            # 检测任务结束即释放套件检测权，后续检测才能提交。
-            if (
-                changes.get("status") in _TERMINAL_STATUSES
-                and job.get("type") == "detection"
-                and job.get("kit_id")
-            ):
-                self._release_detection_claim(str(job["kit_id"]), job_id)
 
     def _fail(
         self,

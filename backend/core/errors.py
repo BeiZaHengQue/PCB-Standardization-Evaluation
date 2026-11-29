@@ -54,6 +54,7 @@ IMAGE_QUALITY_REJECTED = "image_quality_rejected"
 KIT_NOT_READY = "kit_not_ready"
 KIT_NOT_PUBLISHABLE = "kit_not_publishable"
 KIT_PUBLISHED_LOCKED = "kit_published_locked"
+# 2026-11-29 起检测任务可并行，不再产生该错误；保留常量兼容旧客户端。
 DETECTION_JOB_RUNNING = "detection_job_running"
 IMAGE_IN_USE = "image_in_use"
 # 标准图只能通过「更换」进入图片回收站，不能直接删除。

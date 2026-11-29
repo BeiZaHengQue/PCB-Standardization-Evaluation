@@ -137,6 +137,9 @@ class YoloDetector:
         self._device = device
         self._model: object | None = None
         self._lock = threading.Lock()
+        # 多 worker 下自动标注会并发调用；同一模型对象在 CUDA 上推理不安全，
+        # 串行化推理（检测任务不用模型，不受影响）。
+        self._infer_lock = threading.Lock()
 
     def available(self) -> bool:
         if not self.weights.is_file():
@@ -174,13 +177,14 @@ class YoloDetector:
             raise DetectorError("检测输入为空")
         model = self._load()
         try:
-            results = model.predict(  # type: ignore[attr-defined]
-                image,
-                imgsz=self.imgsz,
-                conf=self.conf,
-                device=self.device,
-                verbose=False,
-            )
+            with self._infer_lock:
+                results = model.predict(  # type: ignore[attr-defined]
+                    image,
+                    imgsz=self.imgsz,
+                    conf=self.conf,
+                    device=self.device,
+                    verbose=False,
+                )
         except Exception as exc:  # noqa: BLE001
             logger.exception(
                 "检测推理失败 weights=%s device=%s", self.weights, self.device

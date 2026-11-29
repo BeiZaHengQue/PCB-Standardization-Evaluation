@@ -17,6 +17,7 @@ def settings(tmp_path) -> Settings:
         logs_dir=tmp_path / "logs",
         max_upload_bytes=1_000_000,
         max_image_pixels=100_000,
+        job_worker_count=1,
     )
 
 

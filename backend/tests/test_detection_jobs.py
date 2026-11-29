@@ -1439,54 +1439,58 @@ def test_detection_records_are_validated(detection_client: TestClient) -> None:
     assert malformed.json()["error"]["code"] == "validation_error"
 
 
-def test_detection_claim_blocks_execution_and_recovers_stale_marker(
-    detection_client: TestClient,
+@pytest.fixture()
+def concurrent_detection_client(tmp_path) -> Iterator[TestClient]:
+    settings = Settings(
+        project_root=tmp_path,
+        data_dir=tmp_path / "data",
+        logs_dir=tmp_path / "logs",
+        max_upload_bytes=5_000_000,
+        max_image_pixels=2_000_000,
+        job_worker_count=4,
+    )
+    with TestClient(create_app(settings)) as client:
+        yield client
+
+
+def test_concurrent_detection_jobs_on_same_kit_all_succeed(
+    concurrent_detection_client: TestClient,
 ) -> None:
-    """claim 文件是互斥的权威来源；没有对应任务的陈旧标记会被清理。"""
+    """同一套件的多个检测任务并行执行：不再互斥失败，记录一条不少。"""
 
-    client = detection_client
+    client = concurrent_detection_client
     kit = create_kit(client)
-    upload_scene(client, kit["id"], make_board_scene()[0], "standard.png")
-    image = upload_detection_image(
+    standard = upload_scene(client, kit["id"], make_board_scene()[0], "standard.png")
+    processing = wait_for_job(
         client,
-        kit["id"],
-        data=encode_image(make_board_scene(angle=5.0)[0]),
-        filename="moving.png",
-    )["image"]
-
-    claim = detection_claim_path(client, kit["id"])
-    orphan_job_id = str(uuid4())
-    claim.write_text(
-        json.dumps({"job_id": orphan_job_id, "acquired_at": "2026-01-01T00:00:00Z"}),
-        encoding="utf-8",
+        "/api/v1/processing-jobs",
+        submit_processing_job(
+            client, kit["id"], {"image_id": standard["image"]["id"]}
+        )["job_id"],
     )
+    assert processing["status"] == "succeeded", processing
+    freeze_template(client, kit["id"], processing["result"]["preparation_id"])
+    mark_kit_published(client, kit["id"])
 
-    # 提交能排队，但执行时抢不到检测权：任务按互斥冲突失败，标记原样保留。
-    blocked = wait_for_detection_job(
-        client, submit_detection_job(client, kit["id"], image["id"])["job_id"]
-    )
-    assert blocked["status"] == "failed", blocked
-    error = blocked["error"]
-    assert error["code"] == "detection_job_running"
-    assert error["details"]["job_id"] == orphan_job_id
-    assert claim.exists()
+    moving = [
+        upload_moving_scene(
+            client, kit["id"], make_board_scene(angle=4.0 + index)[0], f"m{index}.png"
+        )
+        for index in range(4)
+    ]
+    job_ids = [
+        submit_detection_job(client, kit["id"], item["image"]["id"])["job_id"]
+        for item in moving
+    ]
+    jobs = [wait_for_detection_job(client, job_id) for job_id in job_ids]
 
-    # 超过宽限期仍找不到持有者：按陈旧标记清理，任务正常跑完。
-    stale = time.time() - 3600
-    os.utime(claim, (stale, stale))
-    job = wait_for_detection_job(
-        client,
-        submit_detection_job(client, kit["id"], image["id"])["job_id"],
-    )
-    assert job["status"] == "succeeded", job
-    assert not claim.exists()
-
-    # 前一个任务结束后，新的检测可以正常提交。
-    again = wait_for_detection_job(
-        client,
-        submit_detection_job(client, kit["id"], image["id"])["job_id"],
-    )
-    assert again["status"] == "succeeded", again
+    assert all(job["status"] == "succeeded" for job in jobs), jobs
+    records = client.get(
+        f"/api/v1/kits/{kit['id']}/detection-records"
+    ).json()["data"]
+    assert len(records) == 4
+    detail = client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
+    assert detail["status"] == "ready"
 
 
 def test_detection_record_rolled_back_when_job_status_write_fails(

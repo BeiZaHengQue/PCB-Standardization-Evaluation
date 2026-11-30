@@ -178,6 +178,9 @@ class Container:
                 ),
                 flip_margin=settings.scoring_flip_margin,
                 missing_detail_ratio=settings.scoring_missing_detail_ratio,
+                category_pass_scores=dict(
+                    settings.region_category_pass_scores
+                ),
                 score_ceiling=settings.scoring_score_ceiling,
                 severity_missing=settings.scoring_severity_missing,
                 severity_wrong=settings.scoring_severity_wrong,

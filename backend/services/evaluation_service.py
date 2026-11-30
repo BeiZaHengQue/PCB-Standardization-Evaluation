@@ -43,7 +43,15 @@ EVALUATION_NOT_AVAILABLE = "not_available"
 ENGINE_TEMPLATE_COMPARE = "template_compare"
 STAGE_EVALUATION = "evaluation"
 
-_STATUS_ORDER = (STATUS_PASS, STATUS_SHIFTED, STATUS_CHANGED, STATUS_UNKNOWN)
+_STATUS_ORDER = (
+    STATUS_PASS,
+    STATUS_SHIFTED,
+    "wrong",
+    "missing",
+    "reversed",
+    "needs_review",
+    STATUS_UNKNOWN,
+)
 
 
 @dataclass(slots=True)
@@ -138,16 +146,26 @@ class EvaluationService:
         summary = _summary(items)
         warnings = _warnings(items)
         scoring = score_evaluation(items, self.scoring_options)
+        # 用评分层的最终判定覆盖报告逐项状态（通过/偏移/装反/错装/漏装/待审核）。
+        for item, status in zip(
+            items, scoring.get("item_status") or [], strict=False
+        ):
+            item["status"] = status
+        summary = _summary(items)
+        warnings = _warnings(items)
         logger.info(
             "元件评估完成 kit_id=%s template=%s total=%s pass=%s shifted=%s "
-            "changed=%s unknown=%s skipped=%s",
+            "wrong=%s missing=%s reversed=%s pending=%s unknown=%s skipped=%s",
             kit_id,
             template.template_id,
             summary["total"],
-            summary["pass"],
-            summary["shifted"],
-            summary["changed"],
-            summary["unknown"],
+            summary.get("pass", 0),
+            summary.get("shifted", 0),
+            summary.get("wrong", 0),
+            summary.get("missing", 0),
+            summary.get("reversed", 0),
+            summary.get("needs_review", 0),
+            summary.get("unknown", 0),
             skipped,
         )
         overlay, evidence = _render(
@@ -228,6 +246,11 @@ def _item(record: dict[str, Any], result: RegionEvaluation) -> dict[str, Any]:
         "offset_px": result.offset_px,
         # 电解电容白条纹极角判装反；判不了时为 None。
         "polarity_mismatch": result.polarity_mismatch,
+        # 错装识别与漏装证据，供评分判定链使用。
+        "wrong_as": result.wrong_as,
+        "wrong_score": result.wrong_score,
+        "wrong_gap": result.wrong_gap,
+        "center_delta": result.center_delta,
         "reason": result.reason,
         "evidence_image_url": None,
     }

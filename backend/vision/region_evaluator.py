@@ -93,6 +93,14 @@ class RegionEvalOptions:
     mirror_check: bool = True
     # 电解电容极性（白条纹极角）；只对配置的类别计算，判不了返回 None。
     polarity: PolarityOptions = field(default_factory=PolarityOptions)
+    # 错装识别（2026-11-30）：主模板不合格时，用标准板上其他类别的代表模板
+    # 多尺度匹配；某类别过它自己的阈值且与次高分差够大，就认为错装成了它。
+    wrong_check: bool = True
+    wrong_scales: tuple[float, ...] = (0.8, 1.0, 1.25)
+    wrong_gap: float = 0.05
+    wrong_representatives: int = 3
+    # 漏装证据：框中心与板面背景的 Lab 色差；中心露出板面时色差很小。
+    missing_center_delta: float = 20.0
 
 
 @dataclass(slots=True)
@@ -114,6 +122,12 @@ class RegionEvaluation:
     detail_ratio: float | None = None
     # 电解电容白条纹极角判装反：True 判装反、False 方向一致、None 判不了。
     polarity_mismatch: bool | None = None
+    # 错装识别结果：最像的其他类别、它的分数、与次高分的差。
+    wrong_as: str | None = None
+    wrong_score: float | None = None
+    wrong_gap: float | None = None
+    # 漏装证据：框中心区域与板面背景色的 Lab 色差。
+    center_delta: float | None = None
 
 
 def evaluate_regions(
@@ -145,6 +159,13 @@ def evaluate_regions(
         if opts.enhance_contrast
         else None
     )
+    # 错装识别用的候选模板库：标准板上每个类别的代表 patch（最多 3 个）。
+    templates = (
+        _candidate_templates(reference_gray, annotations, opts.wrong_representatives)
+        if opts.wrong_check
+        else {}
+    )
+    background_lab = _board_background_lab(reference, annotations)
     return [
         _evaluate_one(
             reference,
@@ -154,6 +175,8 @@ def evaluate_regions(
             record,
             opts,
             clahe,
+            templates,
+            background_lab,
         )
         for record in annotations
     ]
@@ -167,6 +190,8 @@ def _evaluate_one(
     record: dict[str, Any],
     options: RegionEvalOptions,
     clahe: cv2.CLAHE | None,
+    templates: dict[str, list[np.ndarray]],
+    background_lab: np.ndarray | None,
 ) -> RegionEvaluation:
     annotation_id = str(record.get("id") or "")
     bbox = record.get("bbox_norm") or {}
@@ -287,6 +312,14 @@ def _evaluate_one(
             polarity_mismatch=polarity,
         )
 
+    # 主模板不合格：做错装识别（其他类别模板）并记录漏装证据（中心色差）。
+    component_name = str(record.get("component_name") or "")
+    wrong_as, wrong_score, wrong_gap = (None, None, None)
+    if options.wrong_check and templates:
+        wrong_as, wrong_score, wrong_gap = _identify_wrong(
+            moving, box, component_name, templates, options
+        )
+    center_delta = _center_delta(moving_color, box, background_lab)
     return RegionEvaluation(
         annotation_id=annotation_id,
         status=STATUS_CHANGED,
@@ -299,6 +332,137 @@ def _evaluate_one(
         flipped_score=flipped_score,
         detail_ratio=detail_ratio,
         polarity_mismatch=polarity,
+        wrong_as=wrong_as,
+        wrong_score=wrong_score,
+        wrong_gap=wrong_gap,
+        center_delta=center_delta,
+    )
+
+
+def _candidate_templates(
+    reference_gray: np.ndarray,
+    annotations: list[dict[str, Any]],
+    limit: int,
+) -> dict[str, list[np.ndarray]]:
+    """按类别收集标准板上的代表模板（尺寸 10/50/90 分位，最多 ``limit`` 个）。"""
+
+    by_class: dict[str, list[np.ndarray]] = {}
+    height, width = reference_gray.shape[:2]
+    for record in annotations:
+        name = str(record.get("component_name") or "")
+        box = _pixel_box(record.get("bbox_norm") or {}, width, height)
+        if not name or box is None:
+            continue
+        x0, y0, x1, y1 = box
+        patch = reference_gray[y0:y1, x0:x1]
+        if patch.size:
+            by_class.setdefault(name, []).append(patch)
+    templates: dict[str, list[np.ndarray]] = {}
+    for name, patches in by_class.items():
+        patches.sort(key=lambda patch: patch.shape[0] * patch.shape[1])
+        count = len(patches)
+        picks = sorted(
+            {min(count - 1, max(0, round(count * ratio))) for ratio in (0.1, 0.5, 0.9)}
+        )
+        templates[name] = [patches[index] for index in picks[: max(1, limit)]]
+    return templates
+
+
+def _board_background_lab(
+    reference_color: np.ndarray, annotations: list[dict[str, Any]]
+) -> np.ndarray | None:
+    """采样标准板上没有被标注覆盖的区域，作为板面背景色（Lab）。"""
+
+    if getattr(reference_color, "ndim", 0) < 3:
+        return None
+    height, width = reference_color.shape[:2]
+    covered = np.zeros((height, width), dtype=bool)
+    for record in annotations:
+        box = _pixel_box(record.get("bbox_norm") or {}, width, height)
+        if box is None:
+            continue
+        x0, y0, x1, y1 = box
+        covered[
+            max(0, y0 - 4):min(height, y1 + 4),
+            max(0, x0 - 4):min(width, x1 + 4),
+        ] = True
+    lab = cv2.cvtColor(reference_color, cv2.COLOR_BGR2LAB)
+    pixels = lab[~covered]
+    if pixels.size == 0:
+        return None
+    return np.median(pixels, axis=0).astype(np.float32)
+
+
+def _identify_wrong(
+    moving_gray: np.ndarray,
+    box: tuple[int, int, int, int],
+    own_name: str,
+    templates: dict[str, list[np.ndarray]],
+    options: RegionEvalOptions,
+) -> tuple[str | None, float | None, float | None]:
+    """主模板不合格时，找最像的其他类别；返回（类别、分数、与次高分差）。"""
+
+    x0, y0, x1, y1 = box
+    height, width = moving_gray.shape[:2]
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    scores: list[tuple[str, float]] = []
+    for name, patches in templates.items():
+        if name == own_name:
+            continue
+        best = -1.0
+        for template in patches:
+            for scale in options.wrong_scales:
+                tw = max(4, int(round(template.shape[1] * scale)))
+                th = max(4, int(round(template.shape[0] * scale)))
+                if tw >= width or th >= height:
+                    continue
+                pad_x, pad_y = int(tw * 0.15), int(th * 0.15)
+                sx0 = max(0, int(round(cx - tw / 2 - pad_x)))
+                sy0 = max(0, int(round(cy - th / 2 - pad_y)))
+                sx1 = min(width, int(round(cx + tw / 2 + pad_x)))
+                sy1 = min(height, int(round(cy + th / 2 + pad_y)))
+                search = moving_gray[sy0:sy1, sx0:sx1]
+                if search.shape[0] < th or search.shape[1] < tw:
+                    continue
+                resized = cv2.resize(template, (tw, th), interpolation=cv2.INTER_AREA)
+                result = cv2.matchTemplate(
+                    search, resized, cv2.TM_CCOEFF_NORMED
+                )
+                value = float(
+                    np.nan_to_num(
+                        result, nan=-1.0, posinf=-1.0, neginf=-1.0
+                    ).max()
+                )
+                best = max(best, value)
+        scores.append((name, best))
+    if not scores:
+        return None, None, None
+    scores.sort(key=lambda item: item[1], reverse=True)
+    top1 = scores[0]
+    top2 = scores[1] if len(scores) > 1 else ("", -1.0)
+    return top1[0], round(top1[1], 4), round(top1[1] - top2[1], 4)
+
+
+def _center_delta(
+    moving_color: np.ndarray,
+    box: tuple[int, int, int, int],
+    background_lab: np.ndarray | None,
+) -> float | None:
+    """框中心区域与板面背景色的 Lab 色差；漏装时中心露出板面，色差很小。"""
+
+    if background_lab is None or getattr(moving_color, "ndim", 0) < 3:
+        return None
+    x0, y0, x1, y1 = box
+    bw, bh = x1 - x0, y1 - y0
+    if bw < 6 or bh < 6:
+        return None
+    patch = moving_color[y0 + bh // 4:y1 - bh // 4, x0 + bw // 4:x1 - bw // 4]
+    if patch.size == 0:
+        return None
+    lab = cv2.cvtColor(patch, cv2.COLOR_BGR2LAB)
+    center = np.median(lab.reshape(-1, 3), axis=0)
+    return round(
+        float(np.linalg.norm(center.astype(np.float32) - background_lab)), 1
     )
 
 

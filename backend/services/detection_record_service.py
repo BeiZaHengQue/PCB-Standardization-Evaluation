@@ -25,6 +25,23 @@ from backend.utils.time import now_iso
 
 logger = logging.getLogger(__name__)
 
+# 人工审核缺陷类型 → 扣分系数（与 scoring 的严重度口径一致）。
+_REVIEW_DEFECT_FACTORS = {
+    "missing": 1.0,
+    "wrong": 1.0,
+    "reversed": 0.8,
+    "shifted_obvious": 0.5,
+    "shifted_slight": 0.3,
+}
+# 人工缺陷类型 → 报告状态。
+_REVIEW_STATUS = {
+    "missing": "missing",
+    "wrong": "wrong",
+    "reversed": "reversed",
+    "shifted_obvious": "shifted",
+    "shifted_slight": "shifted",
+}
+
 
 class DetectionRecordService:
     """套件检测记录：一次检测一条记录，详情按需回读报告快照。
@@ -88,6 +105,21 @@ class DetectionRecordService:
             },
             "warnings_count": len(report.get("warnings") or []),
             "review_required": bool(report.get("review_required")),
+            "review": {
+                "status": (
+                    "pending"
+                    if int(
+                        (evaluation.get("scoring") or {}).get(
+                            "pending_review", 0
+                        )
+                        or 0
+                    )
+                    else "not_required"
+                ),
+                "items": {},
+                "completed_at": None,
+                "score": None,
+            },
             "error": None,
         }
         return self._upsert(str(job["kit_id"]), record)
@@ -152,6 +184,175 @@ class DetectionRecordService:
         if record is None:
             raise AppError(404, DETECTION_RECORD_NOT_FOUND, "未找到该检测记录")
         return {"record": record, "report": self._load_report(record)}
+
+    def review_items(
+        self, kit_id: str, record_id: str
+    ) -> dict[str, Any]:
+        """返回一条检测记录的待审核项与当前审核状态。"""
+
+        _kit, record = self._find_record(kit_id, record_id)
+        report = self._load_report(record) or {}
+        evaluation = report.get("evaluation") or {}
+        items = [
+            {
+                key: item.get(key)
+                for key in (
+                    "annotation_id",
+                    "component_name",
+                    "reference_designator",
+                    "bbox_norm",
+                    "bbox_px",
+                    "status",
+                    "score",
+                    "detail_ratio",
+                    "offset_px",
+                    "wrong_as",
+                    "wrong_score",
+                    "center_delta",
+                    "evidence_image_url",
+                )
+            }
+            for item in evaluation.get("items") or []
+            if item.get("status") == "needs_review"
+        ]
+        return {
+            "record": record,
+            "review": record.get("review") or {},
+            "items": items,
+        }
+
+    def submit_review(
+        self, kit_id: str, record_id: str, decisions: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """提交人工审核结论并重算总分；审核完成不可重审。"""
+
+        kit, record = self._find_record(kit_id, record_id)
+        review = record.get("review") or {}
+        if review.get("status") == "completed":
+            raise AppError(
+                409, "review_already_completed", "该记录已完成审核，不能重审"
+            )
+        report = self._load_report(record)
+        if report is None:
+            raise AppError(
+                404, DETECTION_RECORD_NOT_FOUND, "检测报告缺失，无法审核"
+            )
+        evaluation = report.get("evaluation") or {}
+        items = evaluation.get("items") or []
+        pending = {
+            str(item.get("annotation_id")): item
+            for item in items
+            if item.get("status") == "needs_review"
+        }
+        if not pending:
+            raise AppError(409, "review_not_required", "该记录没有待审核项")
+        decided = {
+            str(decision.get("annotation_id")): decision
+            for decision in decisions
+        }
+        if set(decided) != set(pending):
+            raise AppError(
+                422,
+                VALIDATION_ERROR,
+                "审核结论必须覆盖全部待审核项",
+                details={
+                    "missing": sorted(set(pending) - set(decided)),
+                    "unknown": sorted(set(decided) - set(pending)),
+                },
+            )
+        for decision in decided.values():
+            result = decision.get("result")
+            if result not in ("pass", "defect"):
+                raise AppError(422, VALIDATION_ERROR, "result 必须是 pass 或 defect")
+            if result == "defect" and decision.get("defect_type") not in (
+                _REVIEW_DEFECT_FACTORS
+            ):
+                raise AppError(
+                    422, VALIDATION_ERROR, "defect_type 不在允许的缺陷类型内"
+                )
+
+        scoring = evaluation.get("scoring") or {}
+        component_points = float(scoring.get("component_points") or 0.0)
+        total_deduction = float(scoring.get("total_deduction") or 0.0)
+        ceiling = float(scoring.get("score_ceiling") or 98.0)
+        pass_threshold = float(scoring.get("pass_threshold") or 60.0)
+        manual_deduction = 0.0
+        defects = list(scoring.get("defects") or [])
+        for annotation_id, item in pending.items():
+            decision = decided[annotation_id]
+            if decision["result"] == "pass":
+                item["status"] = "pass"
+                continue
+            defect_type = str(decision["defect_type"])
+            factor = _REVIEW_DEFECT_FACTORS[defect_type]
+            manual_deduction += factor * component_points
+            item["status"] = _REVIEW_STATUS[defect_type]
+            defects.append(
+                {
+                    "annotation_id": item.get("annotation_id"),
+                    "reference_designator": item.get("reference_designator"),
+                    "component_name": item.get("component_name"),
+                    "types": [_REVIEW_STATUS[defect_type]],
+                }
+            )
+        score = round(
+            min(ceiling, max(0.0, 100.0 - (total_deduction + manual_deduction))),
+            2,
+        )
+        scoring.update(
+            {
+                "status": "applicable",
+                "score": score,
+                "passed": score >= pass_threshold,
+                "review_required": False,
+                "pending_review": 0,
+                "defects": defects,
+                "total_deduction": round(total_deduction + manual_deduction, 2),
+            }
+        )
+        evaluation["scoring"] = scoring
+        evaluation["review_required"] = False
+        report["evaluation"] = evaluation
+        report["review_required"] = False
+        file_id = record.get("report_file_id")
+        if file_id:
+            _, path = self.image_service.resolve_file(str(file_id))
+            path.write_text(
+                json.dumps(report, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        record["review"] = {
+            "status": "completed",
+            "items": {key: dict(value) for key, value in decided.items()},
+            "completed_at": now_iso(),
+            "score": score,
+        }
+        record["review_required"] = False
+        self._upsert(kit["id"], record)
+        logger.info(
+            "检测记录审核完成 kit_id=%s record_id=%s score=%s",
+            kit["id"],
+            record.get("id"),
+            score,
+        )
+        return {"record": record, "review": record["review"]}
+
+    def _find_record(
+        self, kit_id: str, record_id: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        kit = self.kit_store.require(kit_id)
+        canonical = self._canonical_record_id(record_id)
+        record = next(
+            (
+                item
+                for item in self.kit_store.list_detection_records(kit["id"])
+                if item.get("id") == canonical
+            ),
+            None,
+        )
+        if record is None:
+            raise AppError(404, DETECTION_RECORD_NOT_FOUND, "未找到该检测记录")
+        return kit, record
 
     def discard_record(self, kit_id: str, record_id: str) -> bool:
         """物理移除一条记录（不进回收站），返回是否命中。

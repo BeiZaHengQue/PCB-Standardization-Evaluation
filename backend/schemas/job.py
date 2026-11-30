@@ -236,6 +236,24 @@ class BulkDeleteDetectionRecordsData(BaseModel):
     trashed: int = 0
 
 
+class ReviewDecision(BaseModel):
+    """人工审核单条结论：通过，或指定缺陷类型。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    annotation_id: str
+    result: Literal["pass", "defect"]
+    defect_type: Literal[
+        "missing", "wrong", "reversed", "shifted_obvious", "shifted_slight"
+    ] | None = None
+
+
+class ReviewSubmit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ReviewDecision] = Field(default_factory=list)
+
+
 class TrashRecordSummary(BaseModel):
     """回收站条目：原记录的摘要 + 删除时间，不含完整报告。"""
 

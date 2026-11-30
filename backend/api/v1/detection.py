@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Query
@@ -21,6 +21,7 @@ from backend.schemas.job import (
     PurgeTrashRecordData,
     ReportData,
     RestoreTrashRecordData,
+    ReviewSubmit,
     TrashRecordSummary,
 )
 
@@ -215,6 +216,47 @@ def get_detection_record(
         ),
         request_id=request_id,
     )
+
+
+@router.get(
+    "/kits/{kit_id}/detection-records/{record_id}/review",
+    response_model=SingleResponse[dict[str, Any]],
+    responses=DETECTION_ERROR_RESPONSES,
+)
+def get_detection_review(
+    kit_id: UUID,
+    record_id: UUID,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+) -> SingleResponse[dict[str, Any]]:
+    """待审核项与当前审核状态；只有判不准的件进队列。"""
+
+    data = container.detection_record_service.review_items(
+        str(kit_id), str(record_id)
+    )
+    return SingleResponse[dict[str, Any]](data=data, request_id=request_id)
+
+
+@router.post(
+    "/kits/{kit_id}/detection-records/{record_id}/review",
+    response_model=SingleResponse[dict[str, Any]],
+    responses=DETECTION_ERROR_RESPONSES,
+)
+def submit_detection_review(
+    kit_id: UUID,
+    record_id: UUID,
+    payload: ReviewSubmit,
+    container: ContainerDep,
+    request_id: RequestIdDep,
+) -> SingleResponse[dict[str, Any]]:
+    """提交人工审核结论并重算总分；审完不可重审。"""
+
+    data = container.detection_record_service.submit_review(
+        str(kit_id),
+        str(record_id),
+        [decision.model_dump() for decision in payload.items],
+    )
+    return SingleResponse[dict[str, Any]](data=data, request_id=request_id)
 
 
 @router.delete(

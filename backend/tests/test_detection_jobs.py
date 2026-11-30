@@ -724,7 +724,7 @@ def test_detection_report_evaluates_confirmed_annotations(
 def test_detection_report_flags_modified_region(
     detection_client: TestClient,
 ) -> None:
-    """待测板对应区域被涂掉时，逐框结论应为 changed。"""
+    """待测板对应区域被涂掉时，逐框结论应为漏装（空位）。"""
 
     client = detection_client
     kit = create_kit(client)
@@ -752,10 +752,10 @@ def test_detection_report_flags_modified_region(
     evaluation = report["evaluation"]
     assert evaluation["status"] == "available", evaluation
     [item] = evaluation["items"]
-    assert item["status"] == "changed", item
+    assert item["status"] == "missing", item
     assert item["score"] is not None and item["score"] < 0.45
 
-    # changed 项必须带逐项证据图，且图能下载。
+    # 非通过项必须带逐项证据图，且图能下载。
     evidence_url = item["evidence_image_url"]
     assert evidence_url, item
     evidence = client.get(evidence_url)

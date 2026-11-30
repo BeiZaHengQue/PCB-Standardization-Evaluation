@@ -25,7 +25,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Mapping
 
 from backend.vision.region_evaluator import (
     STATUS_SHIFTED,
@@ -105,6 +105,12 @@ class ScoringOptions:
     )
     flip_margin: float = 0.05
     missing_detail_ratio: float = 0.35
+    # 按类匹配阈值（与元件评估同一个表），用于判定错装候选是否真的像该类别。
+    category_pass_scores: Mapping[str, float] = field(default_factory=dict)
+    # 错装识别：候选最高分要过对方阈值，且与次高分差达到该值才判错装。
+    wrong_gap: float = 0.05
+    # 漏装证据：框中心与板面背景色的 Lab 色差低于该值判漏装。
+    missing_center_delta: float = 20.0
     round_digits: int = 2
     # 扣分制：每个元件满分 100 / 总元件数，按缺陷严重度扣份额。
     max_score: float = 100.0
@@ -128,6 +134,8 @@ class _Assessment:
     defects: list[str] = field(default_factory=list)
     # 偏移严重度："obvious" / "slight"；无偏移或四维判合格但轻微时为 None。
     shift_severity: str | None = None
+    # 判不准、需要人工审核：计入待审数，总分挂起。
+    pending_review: bool = False
 
 
 def score_evaluation(
@@ -168,13 +176,17 @@ def score_evaluation(
         dimensions[dimension]["status"] == DIMENSION_STATUS_NOT_EVALUABLE
         for dimension in _DIMENSIONS
     )
+    # 有待审核项时总分挂起，等人工逐项审核完再重算。
+    pending_review = sum(
+        1 for _item, assessment in assessments if assessment.pending_review
+    )
 
     deductions, total_deduction, component_points = _deductions(
         assessments, opts
     )
 
     score: float | None = None
-    if not not_evaluable and evaluable:
+    if not pending_review and not not_evaluable and evaluable:
         score = round(
             min(
                 opts.score_ceiling,
@@ -183,12 +195,22 @@ def score_evaluation(
             opts.round_digits,
         )
 
+    item_status = [
+        _item_status(assessment) for _item, assessment in assessments
+    ]
+
     return {
-        "status": _overall_status(evaluable, not_evaluable),
+        "status": (
+            "pending_review"
+            if pending_review
+            else _overall_status(evaluable, not_evaluable)
+        ),
         "score": score,
+        "item_status": item_status,
         "pass_threshold": opts.pass_threshold,
         "passed": None if score is None else score >= opts.pass_threshold,
-        "review_required": not_evaluable,
+        "review_required": not_evaluable or pending_review > 0,
+        "pending_review": pending_review,
         "dimensions": dimensions,
         "defects": defects,
         "deductions": deductions,
@@ -277,15 +299,19 @@ def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
     component_name = str(item.get("component_name") or "")
     has_direction = component_name in options.direction_categories
     status = str(item.get("status") or "")
+    own_threshold = float(
+        options.category_pass_scores.get(component_name, options.pass_score)
+    )
 
     if status == STATUS_UNKNOWN:
-        # “看不清”不等于“通过”，整件转人工复核。
+        # “看不清”不等于“通过”，整件转人工审核。
         return _Assessment(
             installed=None,
             identity_correct=None,
             orientation_correct=None,
             position_correct=None,
             has_direction=has_direction,
+            pending_review=True,
         )
 
     score = item.get("score")
@@ -305,9 +331,9 @@ def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
     # 2026-11-30 北子定：先看 0° 是否合格，不合格才用镜像结果判装反；
     # 「0° 碰巧及格、其实是反的」这种情况暂不处理。
     flipped_reversed = (
-        score < options.pass_score
+        score < own_threshold
         and flipped is not None
-        and flipped >= options.pass_score
+        and flipped >= own_threshold
         and flipped > score + options.flip_margin
     )
     reversed_orientation = has_direction and (
@@ -319,21 +345,48 @@ def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
     orientation_correct = True
     defects: list[str] = []
 
-    if not reversed_orientation and effective_score < options.pass_score:
-        # 不像标准件：先看是不是空位（漏装），否则算错装。
+    if not reversed_orientation and effective_score < own_threshold:
+        # 判定链（2026-11-30）：装反优先，其次错装、漏装，都判不准就转人工审核。
         detail_ratio = item.get("detail_ratio")
-        if (
-            detail_ratio is not None
-            and float(detail_ratio) < options.missing_detail_ratio
-        ):
+        center_delta = item.get("center_delta")
+        wrong_as = item.get("wrong_as")
+        wrong_score = item.get("wrong_score")
+        wrong_gap = item.get("wrong_gap")
+        wrong_threshold = float(
+            options.category_pass_scores.get(str(wrong_as), options.pass_score)
+        )
+        wrong_confirmed = (
+            wrong_as is not None
+            and wrong_score is not None
+            and float(wrong_score) >= wrong_threshold
+            and wrong_gap is not None
+            and float(wrong_gap) >= options.wrong_gap
+        )
+        missing_confirmed = (
+            (detail_ratio is not None
+             and float(detail_ratio) < options.missing_detail_ratio)
+            or (center_delta is not None
+                and float(center_delta) < options.missing_center_delta)
+        )
+        if wrong_confirmed:
+            identity_correct = False
+            orientation_correct = None
+            defects.append(DEFECT_WRONG)
+        elif missing_confirmed:
             installed = False
             identity_correct = None
             orientation_correct = None
             defects.append(DEFECT_MISSING)
-        else:
-            identity_correct = False
-            orientation_correct = None
-            defects.append(DEFECT_WRONG)
+        elif status != STATUS_UNKNOWN:
+            # 不像标准件、不像别的类别、也不像空位：判不准，转人工审核。
+            return _Assessment(
+                installed=None,
+                identity_correct=None,
+                orientation_correct=None,
+                position_correct=None,
+                has_direction=has_direction,
+                pending_review=True,
+            )
 
     if installed is False or identity_correct is False:
         return _Assessment(
@@ -385,6 +438,22 @@ def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
         defects=defects,
         shift_severity=shift_severity,
     )
+
+
+def _item_status(assessment: _Assessment) -> str:
+    """把逐件判定折算成报告里的最终状态。"""
+
+    if assessment.pending_review:
+        return "needs_review"
+    if assessment.installed is False:
+        return "missing"
+    if assessment.identity_correct is False:
+        return "wrong"
+    if assessment.orientation_correct is False:
+        return "reversed"
+    if assessment.position_correct is False:
+        return "shifted"
+    return "pass"
 
 
 def _dimension(

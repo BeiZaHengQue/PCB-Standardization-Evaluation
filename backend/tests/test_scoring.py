@@ -30,6 +30,10 @@ def _item(
     offset_px: float | None = 1.0,
     designator: str | None = None,
     polarity_mismatch: bool | None = None,
+    wrong_as: str | None = None,
+    wrong_score: float | None = None,
+    wrong_gap: float | None = None,
+    center_delta: float | None = None,
 ) -> dict:
     return {
         "annotation_id": annotation_id,
@@ -41,6 +45,10 @@ def _item(
         "detail_ratio": detail_ratio,
         "offset_px": offset_px,
         "polarity_mismatch": polarity_mismatch,
+        "wrong_as": wrong_as,
+        "wrong_score": wrong_score,
+        "wrong_gap": wrong_gap,
+        "center_delta": center_delta,
     }
 
 
@@ -115,6 +123,10 @@ def test_wrong_component_deducts_full_share() -> None:
             status=STATUS_CHANGED,
             score=0.2,
             detail_ratio=0.8,
+            # 候选识别确认错装成贴片电阻（对方阈值 0.63，分差够）。
+            wrong_as="贴片电阻",
+            wrong_score=0.9,
+            wrong_gap=0.2,
         ),
     ]
 
@@ -129,6 +141,23 @@ def test_wrong_component_deducts_full_share() -> None:
     assert dimensions["position"]["denominator"] == 1
     assert result["defects"][0]["types"] == [DEFECT_WRONG]
     assert result["score"] == 50.0
+
+
+def test_unclear_component_goes_to_pending_review() -> None:
+    """不像标准件、没有错装/漏装证据时转人工，总分挂起。"""
+
+    items = [
+        _item("a"),
+        _item("b", status=STATUS_CHANGED, score=0.2, detail_ratio=0.8),
+    ]
+
+    result = score_evaluation(items)
+
+    assert result["status"] == "pending_review"
+    assert result["score"] is None
+    assert result["pending_review"] == 1
+    assert result["review_required"] is True
+    assert result["defects"] == []
 
 
 def test_reversed_component_deducts_eighty_percent_and_skips_position() -> None:
@@ -263,7 +292,9 @@ def test_unknown_component_blocks_final_score() -> None:
 
     result = score_evaluation(items)
 
-    assert result["status"] == DIMENSION_STATUS_NOT_EVALUABLE
+    # 2026-11-30 起「看不清」的件也进人工审核队列，总分挂起。
+    assert result["status"] == "pending_review"
+    assert result["pending_review"] == 1
     assert result["score"] is None
     assert result["passed"] is None
     assert result["review_required"] is True
@@ -364,7 +395,15 @@ def test_poster_example_matches_manual_deduction() -> None:
     items += [
         _item("missing-1", status=STATUS_CHANGED, score=0.1, detail_ratio=0.05),
         _item("missing-2", status=STATUS_CHANGED, score=0.1, detail_ratio=0.05),
-        _item("wrong-1", status=STATUS_CHANGED, score=0.2, detail_ratio=0.8),
+        _item(
+            "wrong-1",
+            status=STATUS_CHANGED,
+            score=0.2,
+            detail_ratio=0.8,
+            wrong_as="贴片电阻",
+            wrong_score=0.9,
+            wrong_gap=0.2,
+        ),
         _item(
             "reversed-1",
             "LED灯",

@@ -390,38 +390,6 @@ onBeforeUnmount(cancelInteraction)
         <button type="button" class="annotate-view__refresh" :disabled="loading" @click="loadKit">
           刷新
         </button>
-        <button
-          type="button"
-          class="annotate-view__tool"
-          :class="{ 'is-active': drawMode || creating }"
-          :disabled="annotationLocked"
-          title="在图上拖框新增一个标注"
-          @click="toggleDraw"
-        >
-          {{ drawMode || creating ? '取消画框' : '新增标注' }}
-        </button>
-        <button
-          type="button"
-          class="annotate-view__tool"
-          :disabled="actionLoading || !currentImageId || annotationLocked"
-          title="运行模型生成候选框，结果仍需要人工确认"
-          @click="runAuto"
-        >
-          {{ actionLoading ? '处理中…' : '自动标注' }}
-        </button>
-        <button
-          type="button"
-          class="annotate-view__tool is-confirm"
-          :disabled="
-            actionLoading ||
-            annotationLocked ||
-            !imageAnnotations.some((annotation) => annotation.status !== 'confirmed')
-          "
-          title="将所有候选框标记为已确认，确认后位置会被冻结"
-          @click="confirmAllAnnotations"
-        >
-          {{ actionLoading ? '处理中…' : '一键确认' }}
-        </button>
       </div>
       <div v-else class="annotate-view__toolbar">
         <button type="button" class="annotate-view__refresh" :disabled="loadingKits" @click="loadKits">
@@ -548,6 +516,49 @@ onBeforeUnmount(cancelInteraction)
         </div>
 
                 <aside class="annotate-view__panel">
+          <section class="annotate-view__action-card">
+            <div class="annotate-view__panel-head">
+              <div>
+                <p class="annotate-view__panel-title">标注操作</p>
+                <p class="annotate-view__panel-sub">新增、自动识别与批量确认</p>
+              </div>
+            </div>
+            <div class="annotate-view__action-grid">
+              <button
+                type="button"
+                class="annotate-view__tool"
+                :class="{ 'is-active': drawMode || creating }"
+                :disabled="annotationLocked"
+                title="在图上拖框新增一个标注"
+                @click="toggleDraw"
+              >
+                {{ drawMode || creating ? '取消画框' : '新增标注' }}
+              </button>
+              <button
+                type="button"
+                class="annotate-view__tool"
+                :disabled="actionLoading || !currentImageId || annotationLocked"
+                title="运行模型生成候选框，结果仍需要人工确认"
+                @click="runAuto"
+              >
+                {{ actionLoading ? '处理中…' : '自动标注' }}
+              </button>
+              <button
+                type="button"
+                class="annotate-view__tool is-confirm"
+                :disabled="
+                  actionLoading ||
+                  annotationLocked ||
+                  !imageAnnotations.some((annotation) => annotation.status !== 'confirmed')
+                "
+                title="将所有候选框标记为已确认，确认后位置会被冻结"
+                @click="confirmAllAnnotations"
+              >
+                {{ actionLoading ? '处理中…' : '一键确认' }}
+              </button>
+            </div>
+          </section>
+
           <Transition name="panel-switch" mode="out-in">
             <section v-if="panelView === 'list'" key="list" class="panel-card">
               <div class="annotate-view__panel-head">
@@ -1206,8 +1217,10 @@ onBeforeUnmount(cancelInteraction)
 }
 
 .annotate-view__panel {
-  position: relative;
+  position: sticky;
+  top: 60px;
   display: grid;
+  align-self: start;
   gap: 12px;
   align-content: start;
   padding: 16px;
@@ -1219,6 +1232,38 @@ onBeforeUnmount(cancelInteraction)
 .panel-card {
   display: grid;
   gap: 12px;
+}
+
+.annotate-view__action-card {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.04);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.annotate-view__action-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.annotate-view__action-grid .annotate-view__tool {
+  height: 34px;
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 10px;
+}
+
+.annotate-view__action-grid .annotate-view__tool.is-confirm {
+  margin-left: 0;
 }
 
 .panel-card--editor {
@@ -1256,20 +1301,20 @@ onBeforeUnmount(cancelInteraction)
   width: 22px;
   height: 46px;
   place-items: center;
-  border: 1px solid rgba(0, 0, 0, 0.1);
+  border: 1px solid #16795f;
   border-right: 0;
   border-radius: 999px 0 0 999px;
-  background: #fff;
-  box-shadow: -2px 0 8px rgba(0, 0, 0, 0.06);
-  color: #5d6561;
+  background: #16795f;
+  box-shadow: -2px 0 8px rgba(22, 121, 95, 0.2);
+  color: #fff;
   font-size: 14px;
   cursor: pointer;
   transform: translateY(-50%);
 }
 
 .annotate-view__panel-arrow:hover {
-  background: #f3f6f4;
-  color: #16795f;
+  background: #12654f;
+  color: #fff;
 }
 
 .annotate-view__panel-head {
@@ -1598,7 +1643,12 @@ onBeforeUnmount(cancelInteraction)
   }
 
   .annotate-view__panel {
+    position: static;
     max-width: none;
+  }
+
+  .annotate-view__action-card {
+    position: static;
   }
 }
 

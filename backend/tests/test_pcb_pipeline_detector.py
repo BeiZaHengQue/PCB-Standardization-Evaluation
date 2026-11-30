@@ -8,7 +8,10 @@ import pytest
 from backend.config.settings import Settings
 from backend.services.container import Container
 from backend.vision.detector import DetectorError
-from backend.vision.pcb_pipeline_detector import PcbPipelineDetector
+from backend.vision.pcb_pipeline_detector import (
+    PcbPipelineDetector,
+    tile_for_shape,
+)
 
 
 class FakeDetection:
@@ -149,6 +152,29 @@ def test_available_requires_config_and_weights(tmp_path: Path, monkeypatch) -> N
     weights.write_bytes(b"%fake")
     assert detector.available() is True
     assert detector.weights == weights
+
+
+def test_tile_adapts_to_image_short_side(tmp_path: Path) -> None:
+    assert tile_for_shape((1116, 1774, 3)) == 640
+    assert tile_for_shape((1651, 2636, 3)) == 320
+    assert tile_for_shape((3072, 4096, 3)) == 320
+
+    class FakeConfig:
+        tile = 999
+
+    class InspectorWithCfg(FakeInspector):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.cfg = FakeConfig()
+
+    config = write_config(tmp_path)
+    inspector = InspectorWithCfg()
+    detector = PcbPipelineDetector(config, inspector_factory=lambda _: inspector)
+
+    detector.detect(np.zeros((1116, 1774, 3), dtype=np.uint8))
+    assert inspector.cfg.tile == 640
+    detector.detect(np.zeros((1651, 2636, 3), dtype=np.uint8))
+    assert inspector.cfg.tile == 320
 
 
 def test_available_rejects_lfs_pointer_weights(tmp_path: Path, monkeypatch) -> None:

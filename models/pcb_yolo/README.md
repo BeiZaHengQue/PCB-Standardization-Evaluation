@@ -7,6 +7,7 @@
 |---|---|
 | **[WORKFLOW.md](WORKFLOW.md)** | **操作手册**：拍图 → 标注 → 体检 → 建数据集 → 训练 → 评估 → 部署 → 迭代，每步命令与验收标准 |
 | [PIPELINE.md](PIPELINE.md) | 架构设计、实测对比、参数取舍的理由、已知短板 |
+| [PARAM_FORENSICS.md](PARAM_FORENSICS.md) | 参数取证：还原别人跑的权重 / tile / imgsz / conf，附 `identify_run.py` 反查工具 |
 
 - 代码在本目录；**权重在 `models/checkpoint/`**（Git LFS），一个权重只留一份。
 - 依赖：`ultralytics`、`torch`、`pillow`、`numpy`、`pyyaml`（不加进 `backend/requirements.txt`，

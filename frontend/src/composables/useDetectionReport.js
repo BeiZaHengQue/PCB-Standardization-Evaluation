@@ -29,42 +29,39 @@ export function useDetectionReport(kitId, recordId) {
   const scoring = computed(() => evaluation.value?.scoring || null)
   const items = computed(() => evaluation.value?.items || [])
 
-  const artifactImages = computed(() => {
+  const mainImage = computed(() => {
     const artifacts = report.value?.artifacts || {}
-    return [
-      {
-        key: 'aligned',
-        label: '对齐后的待测板',
-        url: record.value?.aligned_image_url || artifacts.aligned_image_url || null,
-      },
-      {
-        key: 'overlay',
-        label: '标准 vs 待测叠加',
-        url: record.value?.overlay_image_url || artifacts.overlay_image_url || null,
-      },
-      {
-        key: 'rectified',
-        label: '矫正后的待测板',
-        url: artifacts.rectified_image_url || null,
-      },
-    ].filter((item) => item.url)
+    const url =
+      record.value?.aligned_image_url
+      || artifacts.aligned_image_url
+      || record.value?.overlay_image_url
+      || artifacts.overlay_image_url
+      || artifacts.rectified_image_url
+      || null
+    return url ? { key: 'aligned', label: '检测结果图', url } : null
   })
 
   const score = computed(() => scoring.value?.score ?? null)
+  const pendingReview = computed(() => scoring.value?.pending_review ?? 0)
   const scoreText = computed(() =>
     score.value == null ? '—' : Number(score.value).toFixed(2),
   )
   const scoreStatus = computed(() => {
-    if (scoring.value?.passed === true) return '良好'
-    if (scoring.value?.review_required) return '待复核'
-    if (scoring.value?.passed === false) return '不合格'
-    return '未评分'
+    if (scoring.value?.status === 'pending_review') return '待审核'
+    if (scoring.value?.status === 'environment_unreliable') return '环境不可靠'
+    if (score.value == null) return '未评分'
+    if (score.value >= 85) return '优秀'
+    if (score.value >= 70) return '良好'
+    if (score.value >= 60) return '要继续努力'
+    return '有待提高'
   })
   const scoreTone = computed(() => {
-    if (scoring.value?.passed === true) return 'good'
-    if (scoring.value?.passed === false) return 'bad'
-    if (scoring.value?.review_required) return 'review'
-    return 'neutral'
+    if (scoring.value?.status === 'environment_unreliable') return 'bad'
+    if (scoring.value?.status === 'pending_review') return 'review'
+    if (score.value == null) return 'neutral'
+    if (score.value >= 70) return 'good'
+    if (score.value >= 60) return 'review'
+    return 'bad'
   })
 
   const dimensions = computed(() =>
@@ -137,10 +134,11 @@ export function useDetectionReport(kitId, recordId) {
     record,
     report,
     evaluation,
-    artifactImages,
+    mainImage,
     scoreText,
     scoreStatus,
     scoreTone,
+    pendingReview,
     dimensions,
     defects,
     loading,

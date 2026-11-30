@@ -10,7 +10,7 @@ import DetectionView from '../views/workspace/DetectionView.vue'
 import AnnotateView from '../views/workspace/AnnotateView.vue'
 import ReportsView from '../views/workspace/ReportsView.vue'
 import DetectionReportView from '../views/workspace/DetectionReportView.vue'
-import SystemView from '../views/workspace/SystemView.vue'
+import DetectionReviewView from '../views/workspace/DetectionReviewView.vue'
 
 const routes = [
   {
@@ -88,10 +88,10 @@ const routes = [
         meta: { title: '检测报告' },
       },
       {
-        path: 'system',
-        name: 'workspace-system',
-        component: SystemView,
-        meta: { title: '系统状态' },
+        path: 'reports/:kitId/:recordId/review',
+        name: 'workspace-detection-review',
+        component: DetectionReviewView,
+        meta: { title: '人工审核' },
       },
     ],
   },

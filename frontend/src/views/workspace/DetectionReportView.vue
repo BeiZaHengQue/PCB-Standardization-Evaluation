@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, RouterLink } from 'vue-router'
 import AsyncState from '../../components/AsyncState.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
 import { useDetectionReport } from '../../composables/useDetectionReport.js'
@@ -18,11 +18,11 @@ const failedImages = ref([])
 const {
   record,
   report,
-  evaluation,
-  artifactImages,
+  mainImage,
   scoreText,
   scoreStatus,
   scoreTone,
+  pendingReview,
   dimensions,
   defects,
   loading,
@@ -35,12 +35,6 @@ const reportNo = computed(() => {
   const id = record.value?.id || ''
   return id ? `D-${id.slice(0, 8).toUpperCase()}` : '—'
 })
-
-const mainImage = computed(() =>
-  artifactImages.value.find((item) => item.key === 'aligned')
-  || artifactImages.value[0]
-  || null,
-)
 
 function activate(key) {
   hovered.value = key
@@ -133,6 +127,17 @@ onMounted(load)
                   </div>
                 </div>
               </div>
+
+              <RouterLink
+                v-if="pendingReview"
+                class="report-review-link"
+                :to="{
+                  name: 'workspace-detection-review',
+                  params: { kitId, recordId },
+                }"
+              >
+                待审核 {{ pendingReview }} 项 · 开始审核
+              </RouterLink>
             </section>
 
             <section class="defect-card">
@@ -161,49 +166,7 @@ onMounted(load)
           </aside>
         </section>
 
-        <section v-if="evaluation?.message" class="report-note">
-          <p>{{ evaluation.message }}</p>
-          <p v-if="evaluation.reason" class="report-note__reason">
-            {{ evaluation.reason }}
-          </p>
-        </section>
-        <section class="report-images-section">
-          <header class="report-images__head">
-            <div>
-              <p class="report-images__title">检测图像报告</p>
-              <p class="report-images__sub">对齐、叠加与矫正结果</p>
-            </div>
-            <a
-              v-if="record.report_url"
-              class="report-images__download"
-              :href="fileUrl(record.report_url)"
-              target="_blank"
-              rel="noreferrer"
-            >
-              下载完整报告 JSON
-            </a>
-          </header>
-
-          <div v-if="artifactImages.length" class="report-images">
-            <figure
-              v-for="artifact in artifactImages"
-              :key="artifact.key"
-              class="report-image-item"
-            >
-              <div class="report-figure">
-                <img
-                  v-if="!isImageFailed(artifact.key)"
-                  :src="fileUrl(artifact.url)"
-                  :alt="artifact.label"
-                  @error="markImageFailed(artifact.key)"
-                />
-                <div v-else class="report-figure__empty">图像不可访问</div>
-              </div>
-              <figcaption>{{ artifact.label }}</figcaption>
-            </figure>
-          </div>
-          <p v-else class="report-figure__empty">本次没有检测结果图</p>
-        </section>      </div>
+      </div>
       <div v-else class="report-empty">
         该检测记录没有可用报告，可能检测失败或报告文件已丢失。
       </div>
@@ -287,7 +250,7 @@ onMounted(load)
 .report-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 300px;
-  align-items: start;
+  align-items: stretch;
   gap: 50px;
 }
 
@@ -297,70 +260,9 @@ onMounted(load)
 
 .report-side {
   display: grid;
-  gap: 12px;
-}
-
-.report-images-section {
-  display: grid;
-  gap: 8px;
-  padding-top: 16px;
-  border-top: 1px solid rgba(0, 0, 0, 0.08);
-}
-
-.report-images__head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.report-images__title {
-  color: #111413;
-  font-size: 14px;
-  font-weight: 400;
-}
-
-.report-images__sub {
-  margin-top: 3px;
-  color: #a0a6a2;
-  font-size: 10px;
-  font-weight: 300;
-}
-
-.report-images__download {
-  color: #16795f;
-  font-size: 10px;
-  text-decoration: none;
-}
-
-.report-images {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.report-image-item {
-  display: grid;
-  align-content: start;
-  gap: 6px;
-  min-width: 0;
-  margin: 0;
-}
-
-.report-image-item .report-figure {
-  aspect-ratio: 16 / 9;
-}
-
-.report-image-item .report-figure img {
-  width: 100%;
   height: 100%;
-  object-fit: cover;
-}
-
-.report-image-item figcaption {
-  color: #8a8f8c;
-  font-size: 10px;
-  font-weight: 300;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 12px;
 }
 
 .report-figure {
@@ -426,8 +328,7 @@ onMounted(load)
   font-weight: 300;
 }
 
-.defect-card,
-.report-note {
+.defect-card {
   border: 1px solid rgba(0, 0, 0, 0.08);
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.72);
@@ -483,6 +384,21 @@ onMounted(load)
   gap: 10px;
 }
 
+.report-review-link {
+  display: block;
+  padding: 8px 10px;
+  border: 1px solid rgba(22, 121, 95, 0.25);
+  border-radius: 8px;
+  color: #16795f;
+  font-size: 11px;
+  text-align: center;
+  text-decoration: none;
+}
+
+.report-review-link:hover {
+  background: rgba(22, 121, 95, 0.06);
+}
+
 .score-bar {
   display: grid;
   gap: 5px;
@@ -519,8 +435,8 @@ onMounted(load)
 
 .defect-card {
   display: grid;
+  min-height: 0;
   gap: 8px;
-  max-height: 380px;
   padding: 14px;
   overflow: hidden;
 }
@@ -546,6 +462,7 @@ onMounted(load)
 
 .defect-list {
   display: grid;
+  min-height: 0;
   gap: 2px;
   margin: 0;
   padding: 0;
@@ -593,21 +510,6 @@ onMounted(load)
   padding: 12px 0;
   color: #a0a6a2;
   font-size: 10px;
-}
-
-.report-note {
-  padding: 12px 14px;
-  color: #6f7672;
-  font-size: 10px;
-  font-weight: 300;
-  line-height: 1.7;
-}
-
-.report-note__reason {
-  margin-top: 4px;
-  color: #a0a6a2;
-  font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace;
-  font-size: 8px;
 }
 
 .report-empty {
@@ -668,14 +570,8 @@ onMounted(load)
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .report-images {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .report-images__head {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 6px;
+  .report-side {
+    height: auto;
   }
 }
 </style>

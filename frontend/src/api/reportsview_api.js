@@ -14,4 +14,15 @@ export const reportsViewApi = {
   getRecord(kitId, recordId) {
     return request(`/kits/${id(kitId)}/detection-records/${id(recordId)}`)
   },
+
+  getReview(kitId, recordId) {
+    return request(`/kits/${id(kitId)}/detection-records/${id(recordId)}/review`)
+  },
+
+  submitReview(kitId, recordId, items) {
+    return request(`/kits/${id(kitId)}/detection-records/${id(recordId)}/review`, {
+      method: 'POST',
+      body: { items },
+    })
+  },
 }

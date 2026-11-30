@@ -9,16 +9,6 @@ import { formatDate } from '../../utils/format.js'
 
 const { groups, stats, loading, error, load, isExpanded, toggleGroup } = useReports()
 
-function evaluationText(record) {
-  const evaluation = record?.evaluation
-  if (!evaluation) return '未输出元件结论'
-  if (evaluation.status === 'available') {
-    const parts = Object.entries(evaluation.summary || {}).map(([key, value]) => `${key} ${value}`)
-    return parts.join(' · ') || '已输出元件结论'
-  }
-  return evaluation.message || evaluation.reason || '未输出元件结论'
-}
-
 onMounted(load)
 </script>
 
@@ -90,7 +80,6 @@ onMounted(load)
             >
               <StatusBadge :status="record.status" />
               <span class="reports-record__time">{{ formatDate(record.finished_at) }}</span>
-              <span class="reports-record__evaluation">{{ evaluationText(record) }}</span>
               <RouterLink
                 v-if="record.status === 'succeeded'"
                 class="reports-record__link"

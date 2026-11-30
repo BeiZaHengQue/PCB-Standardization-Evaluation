@@ -1218,7 +1218,7 @@ onBeforeUnmount(cancelInteraction)
 
 .annotate-view__panel {
   position: sticky;
-  top: 60px;
+  top: 30px;
   display: grid;
   align-self: start;
   gap: 12px;

@@ -204,3 +204,21 @@ MountingHole（误检明显上升），暂不作为默认。（上表与这句�
   替换 backend 默认权重前必须先对齐库表映射
 - 加载：`pcb_yolo/configs/pcb_inspect.yaml` 已指向上述权重，
   `from pcb_api import load_inspector`；backend 的 `PCB_DETECTOR_WEIGHTS` 默认值未改动
+
+
+### PcbYolo26n-640-189-Field（2026-11-30 更新，现场数据版，当前默认）
+
+| 文件 | 大小 | SHA256 前 12 位 | 用途 |
+|---|---|---|---|
+| `checkpoint/PcbYolo26n-640-189-Field-Best.pt` | 5,496,446 B | `7B6A3D6C6687` | **当前默认**：L1 候选检测（22 类，适配 1000~2200px 现场手机照片） |
+| `checkpoint/PcbYolo26n-640-189-Field-Last.pt` | 5,496,446 B | `9B53B789667B` | 同上最后一轮，续训用 |
+
+- 训练数据：31 张（15 张原 640px 板图 + 16 张现场照片），验证 6 张（2 旧 + 4 新）
+- 训练配置：`imgsz 640`、`batch 4`、189 轮（patience 40 早停，best@150），
+  验证 mAP50 0.866 / mAP50-95 0.584
+- 实测（6 张 val / 257 个真值框，`tile 640`）：**召回 0.735、类别正确 0.673、误报 57**
+  - 同条件下旧版 `640-156` 为 0.638 / 0.595 / 63；`tile 320` 时两者都显著更差
+- **必须配 `tile: 640`**（现场图短边 1000~2200px）；若输入是 640px 小图，
+  仍用 `PcbYolo26n-640-156-Best.pt` + `tile 320` 更稳
+- 类别仍是 22 类；与 backend 默认 14 类权重的类名差异见上一节
+- 完整流程、现场数据接入与光照实测见 `pcb_yolo/PIPELINE.md` 第 13 节

@@ -3,13 +3,17 @@
 # 相对路径以本文件所在目录（models/pcb_yolo）为基准。
 
 # 模型：权重统一放在 models/checkpoint/，走 Git LFS（见 models/README.md）
-det_weights: ../checkpoint/PcbYolo26n-640-156-Best.pt   # L1 候选（22 类检测）
-cls_weights: ../checkpoint/PcbClsYolo26n-224-60-Best.pt # L2 分类（元件裁剪图）
+# 默认用现场数据版：31 张图（15 张 640px 板 + 16 张现场照片）训练，适配 1000~2200px 的手机照片
+det_weights: ../checkpoint/PcbYolo26n-640-189-Field-Best.pt
+# 旧版权重（只适配 640px 图，保留备查）：../checkpoint/PcbYolo26n-640-156-Best.pt
+cls_weights: ../checkpoint/PcbClsYolo26n-224-60-Best.pt
 priors: rules_priors.json                               # L3 几何先验（补数据后重算）
 data_yaml: dataset/data.yaml                            # 类别 id 的权威来源
 
-# L1 切片候选
-tile: 320            # 0 = 整图推理；小块放大 = 等效提高分辨率
+# L1 切片候选：必须和图像分辨率匹配
+#   现场照片（短边 1000~2200px）→ 640
+#   原 640px 小图 → 320（想更细可 480）
+tile: 640
 overlap: 0.25        # 防止元件被切在缝上
 imgsz: 640
 conf_candidate: 0.10 # 偏低，宁可多报

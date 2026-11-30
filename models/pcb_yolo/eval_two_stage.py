@@ -52,6 +52,8 @@ def main():
     ap.add_argument("--det", default=str(ROOT / "runs/pcb26n_b4/weights/best.pt"))
     ap.add_argument("--cls", default=str(ROOT / "runs/pcb_cls/weights/best.pt"))
     ap.add_argument("--split", default="val")
+    ap.add_argument("--dataset", default="dataset",
+                    help="数据集目录（含 data.yaml / images / labels），默认 dataset")
     ap.add_argument("--tile", type=int, default=320)
     ap.add_argument("--overlap", type=float, default=0.25)
     ap.add_argument("--conf1", type=float, default=0.10, help="候选层阈值（偏低，保召回）")
@@ -72,7 +74,9 @@ def main():
     det = YOLO(args.det)
     cls = YOLO(args.cls)
     single = len(det.names) == 1
-    ds = ROOT / "dataset"
+    ds = Path(args.dataset)
+    if not ds.is_absolute():
+        ds = ROOT / ds
     names = yaml.safe_load((ds / "data.yaml").read_text(encoding="utf-8"))["names"]
     if isinstance(names, dict):
         names = [names[i] for i in sorted(names)]

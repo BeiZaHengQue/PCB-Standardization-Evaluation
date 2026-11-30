@@ -379,11 +379,15 @@ def _cli():
     ap.add_argument("--overlay", default=None, help="单图叠加图输出路径")
     ap.add_argument("--overlay-dir", default=None)
     ap.add_argument("--conf", type=float, default=None, help="覆盖 conf_class")
+    ap.add_argument("--tile", type=int, default=None,
+                    help="切片边长（0=整图）；现场照片分辨率高时调大，如 640")
     args = ap.parse_args()
 
     insp = load_inspector(args.config)
     if args.conf is not None:
         insp.cfg.conf_class = args.conf
+    if args.tile is not None:
+        insp.cfg.tile = args.tile
 
     files = []
     if args.images:

@@ -12,29 +12,11 @@
 > 数据只有 17 张图 / 22 类（13 类 <20 实例），这个数字是**当前数据量下的上限附近**，
 > 换全新板型会下降。补数据流程见第 7 节。
 
-**在仓库里的位置**
-
-```text
-models/
-├─ checkpoint/                                   # 权重（Git LFS），整个仓库只此一份
-│  ├─ PcbYolo26n-640-156-Best.pt                 # L1 检测
-│  ├─ PcbYolo26n-640-156-Last.pt
-│  ├─ PcbClsYolo26n-224-60-Best.pt               # L2 分类
-│  └─ PcbClsYolo26n-224-60-Last.pt
-└─ pcb_yolo/                                     # 本流程代码与文档
-   ├─ pcb_api.py  pipeline.py  rules.py  … 
-   ├─ configs/pcb_inspect.yaml                   # 权重路径指向 ../../checkpoint
-   ├─ rules_priors.json
-   ├─ dataset/data.yaml  dataset/audit_report.txt
-   └─ PIPELINE.md  README.md
-```
-
 ---
 
 ## 1. 快速开始
 
 ```powershell
-cd models\pcb_yolo
 pip install ultralytics opencv-python pillow numpy pyyaml
 
 # 单图推理（Python API）
@@ -56,7 +38,7 @@ pcb_yolo/
 ├─ pcb_api.py            # ★ 对外接口（PCBInspector / load_inspector / CLI）
 ├─ pipeline.py           # ★ 流水线编排（refresh / train / eval / all）
 ├─ configs/
-│  └─ pcb_inspect.yaml   # 推理配置（权重路径 + 全部阈值）
+│  └─ pcb_inspect.yaml   # 推理配置（模型路径 + 全部阈值）
 ├─ rules.py              # L3 规则层：先验统计 + 过滤
 ├─ rules_priors.json     # 每类几何先验（补数据后自动重算）
 ├─ labelme2yolo.py       # 数据转换 + 体检
@@ -69,16 +51,14 @@ pcb_yolo/
 ├─ predict_show.py       # 可视化：左 GT / 右预测（eval、crop_sheet 复用）
 ├─ crop_sheet.py         # 抽查裁剪图是否裁对（加数据时用）
 ├─ validate_dataset.py   # 数据集独立校验
-├─ dataset/              # data.yaml（类别定义）+ audit_report.txt；图片/标签不入库
-├─ crops22/              # 分类裁剪图（refresh 生成，不入库）
-├─ runs/                 # 训练产物（不入库）
-├─ PIPELINE.md           # 本文（完整说明）
-├─ README.md             # 简明用法
+├─ dataset/              # 22 类数据集（train/val）
+├─ crops22/              # 分类裁剪图（由 refresh 生成，可随时重建）
+├─ runs/                 # 训练产物（best.pt / results.csv）
+├─ PIPELINE.md           # 本文（唯一文档）
 └─ .gitignore
 ```
 
-> `dataset/images`、`dataset/labels`、`crops22/`、`runs/` 由脚本生成，不入库（见本目录 `.gitignore`）。
-> 权重不在本目录，统一在 `models/checkpoint/`，走 Git LFS。
+> `dataset/`、`crops22/`、`runs/` 都由脚本生成，仓库里不提交（见 `.gitignore`）。
 
 ---
 
@@ -279,11 +259,9 @@ copy D:\new_boards\*.json D:\datasets\pcb_rectified\
 # 2) 一把梭：重新切分 -> 重建裁剪图 -> 重算先验 -> 重训两模型 -> 评估
 python pipeline.py all --src D:\datasets\pcb_rectified --epochs 250 --cls-epochs 60 --seq-scan
 
-# 3) 训练产物在 runs/（不入库）。入库要按 models/README.md 的命名规则放进 checkpoint/：
-#    copy runs\pcb_det\weights\best.pt ..\checkpoint\PcbYolo26n-<imgsz>-<轮次>-Best.pt
-#    copy runs\pcb_cls\weights\best.pt ..\checkpoint\PcbClsYolo26n-<imgsz>-<轮次>-Best.pt
-#    git add ..\checkpoint\*.pt          (走 LFS，勿用 git add -f)
-# 4) 改 configs/pcb_inspect.yaml 的两个权重路径，并更新 models/README.md 的权重表
+# 3) 把 configs/pcb_inspect.yaml 里的权重指到新产物
+#    det_weights: runs/pcb_det/weights/best.pt
+#    cls_weights: runs/pcb_cls/weights/best.pt
 ```
 
 注意事项：
@@ -442,3 +420,78 @@ yolo export model=runs/pcb_det/weights/best.pt format=engine imgsz=640 quantize=
 
 体积参考：17 张图约 2MB，权重 5.2MB + 5.5MB。若要连数据集一起提交，
 建议用 git-lfs 或只提交 `data.yaml` + 转换脚本。
+
+---
+
+## 13. 现场数据接入（2026-11-30 更新）
+
+第 1~12 节是 640px 板图那一版（`PcbYolo26n-640-156-Best.pt`，召回 0.955 / 类别 0.909）。
+本节记录接入**现场手机照片**（1000~2200px）后的变化与工具链，部署默认已切到新版权重。
+
+### 13.1 新增工具
+
+| 脚本 | 用途 |
+|---|---|
+| `check_new_labels.py` | 标注体检：类别名是否在体系内、缺图/缺 json、每类实例数 |
+| `prelabel.py` | 预标注：用现有模型生成 LabelMe json，人工只改类别/补漏框 |
+| `build_field_dataset.py` | 把现场标注并入训练集（固定切分 + 类别别名映射） |
+| `stress_light.py` | 光照/成像压力测试：亮度、色温、噪声、失焦、压缩 |
+
+### 13.2 加一批现场数据的标准流程
+
+```powershell
+# 1) 标注完先体检：必须"所有类别名都在现有体系内"
+python check_new_labels.py --src D:\datasets\field
+
+# 2) 人工修正（labelme 直接打开，低置信度框带 flags.low_conf）
+labelme D:\datasets\field
+
+# 3) 并入训练集（旧 15 张 train + 旧 2 张 val 保持不变，新图按 --val-new 留几张做 val）
+python build_field_dataset.py --new D:\datasets\field --out dataset_field --val-new 4
+
+# 4) 训练 + 评估
+python train.py --data dataset_field/data.yaml --model yolo26n.pt `
+  --epochs 250 --batch 4 --imgsz 640 --multi-scale 0.5 --seq-scan --name pcb_field
+python eval_two_stage.py --dataset dataset_field --det runs/pcb_field/weights/best.pt `
+  --tile 640 --conf1 0.10 --conf2 0.30 --rules --cross-iou 0.10
+```
+
+`build_field_dataset.py` 顶部有 `ALIAS`（如 `贴片电解电容 → 电解电容`）和 `DROP`（如 `短接帽`），
+类别名不一致时改这里重跑，**不要**直接改 data.yaml 加新类——长尾类会把指标拖垮。
+
+### 13.3 关键结论：tile 必须跟分辨率匹配
+
+同一批现场图（6 张 val：2 张旧板 + 4 张新板，257 个真值框）：
+
+| 配置 | 召回 | 类别正确 | 误报 |
+|---|---|---|---|
+| 旧模型 + tile 320 | 0.436 | 0.412 | 136 |
+| 旧模型 + tile 640 | 0.638 | 0.595 | 63 |
+| 新模型 + tile 320 | 0.510 | 0.490 | 136 |
+| **新模型 + tile 640** | **0.735** | **0.673** | **57** |
+
+- 新模型（31 张图训练，best@150，mAP50 0.866 / mAP50-95 0.584）
+- **加数据 +30 点召回，切片尺寸再 +22 点**，两者缺一不可
+- 旧板无回退：`192124` 42/44 检出，`192127` 38/44（略降）
+
+### 13.4 光照/成像鲁棒性（`stress_light.py` 实测）
+
+对 640px 版的 2 张 val 图施加扰动（基线召回 0.955）：
+
+| 现场条件 | 召回 | 判定 |
+|---|---|---|
+| 亮度 +35% / 顶部高光 / 低对比度 / 暖色偏 | 0.92~0.96 | ✅ 无影响 |
+| 亮度 −45%、冷色偏、亮度 ×0.6 | 0.85~0.91 | ⚠️ 可用，类别开始错 |
+| 失焦 r=0.6 / 0.9 | 0.93 / 0.88 | ⚠️ 对焦要准 |
+| JPEG q60 / q45 | 0.84 / 0.75 | ⚠️ 别二次压缩 |
+| 噪声 σ=6 / σ=10 | 0.76 / 0.43 | ❌ 崩 |
+| 暗光 + 高 ISO 噪声 | 0.07 | ❌ 全废 |
+
+**结论：亮度、色温、反光都能扛；真正的杀手是暗光噪声。** 现场只要能用 1/60s、ISO≤400
+拍清楚就能用，不需要专门打光；不够亮时补一盏环形灯，比任何算法优化都有效。
+
+### 13.5 已知短板
+
+- `cda83c63...` 这类板 44 个真值只检出 11 个、33 个误报，模型学不会 —— 需补同款板 3~5 张。
+- 训练 `imgsz=640`，而现场图 1000~2200px，训练/推理尺度仍不完全对齐；下一步试 `--imgsz 960`。
+- 22 类里 13 类实例 <30，类别仍靠 L2 分类器撑；长尾类建议合并。

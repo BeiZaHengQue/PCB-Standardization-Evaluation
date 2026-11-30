@@ -59,7 +59,7 @@ def cmd_train(a):
     det_argv = ["--data", f"{a.dataset}/data.yaml", "--model", a.det_model,
                 "--epochs", a.epochs, "--imgsz", a.imgsz, "--batch", a.batch,
                 "--workers", a.workers, "--name", a.det_name,
-                "--patience", a.patience]
+                "--patience", a.patience, "--multi-scale", a.multi_scale]
     if a.seq_scan:
         det_argv.append("--seq-scan")
     _call("train", det_argv)
@@ -117,6 +117,7 @@ def main():
     p.add_argument("--cls-batch", default=32)
     p.add_argument("--workers", default=0)
     p.add_argument("--patience", default=40)
+    p.add_argument("--multi-scale", default=0.0, help="多尺度训练幅度；混尺度数据建议 0.5")
     p.add_argument("--det-name", default="pcb_det")
     p.add_argument("--cls-name", default="pcb_cls")
     p.add_argument("--seq-scan", action="store_true", help="无命名管道环境（DSH 沙箱）")
@@ -152,6 +153,7 @@ def main():
     p.add_argument("--cls-batch", default=32)
     p.add_argument("--workers", default=0)
     p.add_argument("--patience", default=40)
+    p.add_argument("--multi-scale", default=0.0, help="多尺度训练幅度；混尺度数据建议 0.5")
     p.add_argument("--det-name", default="pcb_det")
     p.add_argument("--cls-name", default="pcb_cls")
     p.add_argument("--seq-scan", action="store_true")

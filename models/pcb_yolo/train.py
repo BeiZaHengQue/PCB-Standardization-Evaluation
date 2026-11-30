@@ -66,6 +66,8 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seq-scan", action="store_true", help="无命名管道环境用（DSH 沙箱）")
     ap.add_argument("--resume", default=None, help="从 last.pt 续训，只需给权重路径")
+    ap.add_argument("--multi-scale", type=float, default=0.0,
+                    help="多尺度训练幅度（如 0.5 = imgsz±50%%），混尺度数据时建议 0.5")
     ap.add_argument("--plots", action="store_true", help="画图（中文类别名需配字体）")
     args = ap.parse_args()
 
@@ -94,6 +96,7 @@ def main():
         plots=args.plots,
         cache="ram",
         seed=args.seed,
+        multi_scale=args.multi_scale,
     )
 
 

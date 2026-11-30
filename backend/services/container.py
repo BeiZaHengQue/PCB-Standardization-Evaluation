@@ -145,6 +145,32 @@ class Container:
             detector,
             model_result_service=model_result_service,
         )
+        scoring_options = ScoringOptions(
+            pass_threshold=settings.scoring_pass_threshold,
+            pass_score=settings.region_pass_score,
+            shift_px=settings.region_shift_px,
+            shift_slight_px=settings.scoring_shift_slight_px,
+            shift_obvious_px=settings.scoring_shift_obvious_px,
+            direction_categories=frozenset(
+                settings.scoring_direction_categories
+            ),
+            flip_margin=settings.scoring_flip_margin,
+            missing_detail_ratio=settings.scoring_missing_detail_ratio,
+            category_pass_scores=dict(
+                settings.region_category_pass_scores
+            ),
+            category_shift_px=dict(settings.region_category_shift_px),
+            score_ceiling=settings.scoring_score_ceiling,
+            severity_missing=settings.scoring_severity_missing,
+            severity_wrong=settings.scoring_severity_wrong,
+            severity_reversed=settings.scoring_severity_reversed,
+            severity_shifted_obvious=(
+                settings.scoring_severity_shifted_obvious
+            ),
+            severity_shifted_slight=(
+                settings.scoring_severity_shifted_slight
+            ),
+        )
         evaluation_service = EvaluationService(
             annotation_service,
             enabled=settings.region_eval_enabled,
@@ -168,32 +194,7 @@ class Container:
                     ),
                 ),
             ),
-            scoring_options=ScoringOptions(
-                pass_threshold=settings.scoring_pass_threshold,
-                pass_score=settings.region_pass_score,
-                shift_px=settings.region_shift_px,
-                shift_slight_px=settings.scoring_shift_slight_px,
-                shift_obvious_px=settings.scoring_shift_obvious_px,
-                direction_categories=frozenset(
-                    settings.scoring_direction_categories
-                ),
-                flip_margin=settings.scoring_flip_margin,
-                missing_detail_ratio=settings.scoring_missing_detail_ratio,
-                category_pass_scores=dict(
-                    settings.region_category_pass_scores
-                ),
-                category_shift_px=dict(settings.region_category_shift_px),
-                score_ceiling=settings.scoring_score_ceiling,
-                severity_missing=settings.scoring_severity_missing,
-                severity_wrong=settings.scoring_severity_wrong,
-                severity_reversed=settings.scoring_severity_reversed,
-                severity_shifted_obvious=(
-                    settings.scoring_severity_shifted_obvious
-                ),
-                severity_shifted_slight=(
-                    settings.scoring_severity_shifted_slight
-                ),
-            ),
+            scoring_options=scoring_options,
         )
         processing_pipeline = ProcessingPipeline(
             kit_service,
@@ -211,6 +212,7 @@ class Container:
             trash_store=trash_store,
             registry=registry,
             settings=settings,
+            scoring_options=scoring_options,
         )
 
         job_service = JobService(

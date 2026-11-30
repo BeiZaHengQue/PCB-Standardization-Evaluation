@@ -230,7 +230,10 @@ def score_evaluation(
         "environment_unreliable": environment_unreliable,
         "pass_threshold": opts.pass_threshold,
         "passed": None if score is None else score >= opts.pass_threshold,
-        "review_required": not_evaluable or pending_review > 0,
+        # 环境不可靠时不进逐项审核，也不应显示「待复核」。
+        "review_required": (
+            (not_evaluable or pending_review > 0) and not environment_unreliable
+        ),
         "pending_review": pending_review,
         "dimensions": dimensions,
         "defects": defects,
@@ -324,6 +327,57 @@ def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
         options.category_pass_scores.get(component_name, options.pass_score)
     )
 
+    # 人工审核结论优先：审核后重算总分时按结论固定逐件判定。
+    review_result = str(item.get("review_result") or "")
+    if review_result:
+        if review_result == "pass":
+            return _Assessment(
+                installed=True,
+                identity_correct=True,
+                orientation_correct=True,
+                position_correct=True,
+                has_direction=has_direction,
+            )
+        if review_result == "missing":
+            return _Assessment(
+                installed=False,
+                identity_correct=None,
+                orientation_correct=None,
+                position_correct=None,
+                has_direction=has_direction,
+                defects=[DEFECT_MISSING],
+            )
+        if review_result == "wrong":
+            return _Assessment(
+                installed=True,
+                identity_correct=False,
+                orientation_correct=None,
+                position_correct=None,
+                has_direction=has_direction,
+                defects=[DEFECT_WRONG],
+            )
+        if review_result == "reversed":
+            return _Assessment(
+                installed=True,
+                identity_correct=True,
+                orientation_correct=False,
+                position_correct=None,
+                has_direction=has_direction,
+                defects=[DEFECT_REVERSED],
+            )
+        if review_result in ("shifted_obvious", "shifted_slight"):
+            return _Assessment(
+                installed=True,
+                identity_correct=True,
+                orientation_correct=True,
+                position_correct=False,
+                has_direction=has_direction,
+                defects=[DEFECT_SHIFTED],
+                shift_severity=(
+                    "obvious" if review_result == "shifted_obvious" else "slight"
+                ),
+            )
+
     if status == STATUS_UNKNOWN:
         # “看不清”不等于“通过”，整件转人工审核。
         return _Assessment(
@@ -383,11 +437,17 @@ def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
             and wrong_gap is not None
             and float(wrong_gap) >= options.wrong_gap
         )
+        # detail 明显正常（>=0.8）时不看中心色：元件还在，只是中心颜色贴近板面。
         missing_confirmed = (
-            (detail_ratio is not None
-             and float(detail_ratio) < options.missing_detail_ratio)
-            or (center_delta is not None
-                and float(center_delta) < options.missing_center_delta)
+            detail_ratio is not None
+            and (
+                float(detail_ratio) < options.missing_detail_ratio
+                or (
+                    float(detail_ratio) < 0.8
+                    and center_delta is not None
+                    and float(center_delta) < options.missing_center_delta
+                )
+            )
         )
         if wrong_confirmed:
             identity_correct = False

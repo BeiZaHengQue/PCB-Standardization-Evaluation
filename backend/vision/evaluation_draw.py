@@ -29,12 +29,21 @@ _BGR = {
     STATUS_SHIFTED: (0, 200, 255),
     STATUS_CHANGED: (0, 90, 255),
     STATUS_UNKNOWN: (150, 150, 150),
+    # 2026-11-30 判定链最终状态（评分层改写后绘制用）。
+    "wrong": (0, 90, 255),
+    "missing": (0, 0, 255),
+    "reversed": (255, 0, 255),
+    "needs_review": (0, 200, 255),
 }
 _SHORT = {
     STATUS_PASS: "PASS",
     STATUS_SHIFTED: "SHIFT",
     STATUS_CHANGED: "CHANGED",
     STATUS_UNKNOWN: "UNKNOWN",
+    "wrong": "WRONG",
+    "missing": "MISSING",
+    "reversed": "REVERSED",
+    "needs_review": "REVIEW",
 }
 _REASON_SHORT = {
     "reference_region_has_low_detail": "low_detail",

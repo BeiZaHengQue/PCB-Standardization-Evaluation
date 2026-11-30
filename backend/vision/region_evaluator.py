@@ -409,7 +409,15 @@ def _identify_wrong(
 
     x0, y0, x1, y1 = box
     height, width = moving_gray.shape[:2]
-    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    bw, bh = max(1, x1 - x0), max(1, y1 - y0)
+    # 搜索窗限制在目标框外侧一圈，避免大模板滑到相邻元件上。
+    pad_x = max(4, int(round(bw * 0.5)))
+    pad_y = max(4, int(round(bh * 0.5)))
+    sx0 = max(0, x0 - pad_x)
+    sy0 = max(0, y0 - pad_y)
+    sx1 = min(width, x1 + pad_x)
+    sy1 = min(height, y1 + pad_y)
+    search = moving_gray[sy0:sy1, sx0:sx1]
     scores: list[tuple[str, float]] = []
     for name, patches in templates.items():
         if name == own_name:
@@ -419,14 +427,9 @@ def _identify_wrong(
             for scale in options.wrong_scales:
                 tw = max(4, int(round(template.shape[1] * scale)))
                 th = max(4, int(round(template.shape[0] * scale)))
-                if tw >= width or th >= height:
+                # 模板远大于目标框时跳过：那是相邻元件的尺寸，不是这个位置的。
+                if tw > bw * 1.6 or th > bh * 1.6:
                     continue
-                pad_x, pad_y = int(tw * 0.15), int(th * 0.15)
-                sx0 = max(0, int(round(cx - tw / 2 - pad_x)))
-                sy0 = max(0, int(round(cy - th / 2 - pad_y)))
-                sx1 = min(width, int(round(cx + tw / 2 + pad_x)))
-                sy1 = min(height, int(round(cy + th / 2 + pad_y)))
-                search = moving_gray[sy0:sy1, sx0:sx1]
                 if search.shape[0] < th or search.shape[1] < tw:
                     continue
                 resized = cv2.resize(template, (tw, th), interpolation=cv2.INTER_AREA)
@@ -440,11 +443,12 @@ def _identify_wrong(
                 )
                 best = max(best, value)
         scores.append((name, best))
-    if not scores:
+    # 至少两个有效候选类别才谈得上「更像谁」，否则分差没有意义。
+    if len(scores) < 2 or any(score < 0 for _name, score in scores):
         return None, None, None
     scores.sort(key=lambda item: item[1], reverse=True)
     top1 = scores[0]
-    top2 = scores[1] if len(scores) > 1 else ("", -1.0)
+    top2 = scores[1]
     return top1[0], round(top1[1], 4), round(top1[1] - top2[1], 4)
 
 

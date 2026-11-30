@@ -172,3 +172,9 @@ def test_review_completes_and_recalculates_score(
     assert scoring["score"] == 0.0
     assert scoring["pending_review"] == 0
     assert scoring["defects"][0]["types"] == ["wrong"]
+    # 审核后四维、汇总、逐项状态一起重算，不能只改总分。
+    assert scoring["status"] == "applicable"
+    assert scoring["dimensions"]["correctness"]["status"] == "applicable"
+    assert scoring["dimensions"]["correctness"]["score"] == 0.0
+    assert "needs_review" not in scoring["item_status"]
+    assert detail["report"]["evaluation"]["summary"]["needs_review"] == 0

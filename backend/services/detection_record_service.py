@@ -22,6 +22,7 @@ from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
 from backend.storage.trash_store import TrashStore
 from backend.utils.time import now_iso
+from backend.vision.scoring import ScoringOptions, score_evaluation
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,7 @@ class DetectionRecordService:
         trash_store: TrashStore,
         registry: FileRegistry,
         settings: Settings,
+        scoring_options: ScoringOptions | None = None,
     ) -> None:
         self.kit_store = kit_store
         self.image_service = image_service
@@ -67,6 +69,8 @@ class DetectionRecordService:
         self.trash_store = trash_store
         self.registry = registry
         self.settings = settings
+        # 审核重算沿用自动评分的扣分系数/阈值，避免两套口径。
+        self.scoring_options = scoring_options or ScoringOptions()
         # 同一套件的检测任务互斥，但记录写入可能落在互斥释放之后；
         # 读改写用进程内锁串行化，避免并发覆盖整个 JSON。
         self._lock = threading.RLock()
@@ -182,33 +186,41 @@ class DetectionRecordService:
         """返回一条检测记录的待审核项与当前审核状态。"""
 
         _kit, record = self._find_record(kit_id, record_id)
+        review = record.get("review") or {}
         report = self._load_report(record) or {}
         evaluation = report.get("evaluation") or {}
-        items = [
-            {
-                key: item.get(key)
-                for key in (
-                    "annotation_id",
-                    "component_name",
-                    "reference_designator",
-                    "bbox_norm",
-                    "bbox_px",
-                    "status",
-                    "score",
-                    "detail_ratio",
-                    "offset_px",
-                    "wrong_as",
-                    "wrong_score",
-                    "center_delta",
-                    "evidence_image_url",
-                )
-            }
-            for item in evaluation.get("items") or []
-            if item.get("status") == "needs_review"
-        ]
+        # 只有 pending 才返回待审项；环境不可靠/已完成/无待审时返回空，
+        # 避免前端在 not_required 状态下误进审核页。
+        items = (
+            [
+                {
+                    key: item.get(key)
+                    for key in (
+                        "annotation_id",
+                        "component_name",
+                        "reference_designator",
+                        "bbox_norm",
+                        "bbox_px",
+                        "status",
+                        "score",
+                        "detail_ratio",
+                        "offset_px",
+                        "wrong_as",
+                        "wrong_score",
+                        "wrong_gap",
+                        "center_delta",
+                        "evidence_image_url",
+                    )
+                }
+                for item in evaluation.get("items") or []
+                if item.get("status") == "needs_review"
+            ]
+            if review.get("status") == "pending"
+            else []
+        )
         return {
             "record": record,
-            "review": record.get("review") or {},
+            "review": review,
             "items": items,
         }
 
@@ -267,56 +279,49 @@ class DetectionRecordService:
                     422, VALIDATION_ERROR, "defect_type 不在允许的缺陷类型内"
                 )
 
-        scoring = evaluation.get("scoring") or {}
-        component_points = float(scoring.get("component_points") or 0.0)
-        total_deduction = float(scoring.get("total_deduction") or 0.0)
-        ceiling = float(scoring.get("score_ceiling") or 98.0)
-        pass_threshold = float(scoring.get("pass_threshold") or 60.0)
-        manual_deduction = 0.0
-        defects = list(scoring.get("defects") or [])
+        # 人工结论写回逐项数据，交给评分层统一重算：扣分系数、四维、
+        # 缺陷列表、汇总都与自动评分同一套口径。
         for annotation_id, item in pending.items():
             decision = decided[annotation_id]
-            if decision["result"] == "pass":
-                item["status"] = "pass"
-                continue
-            defect_type = str(decision["defect_type"])
-            factor = _REVIEW_DEFECT_FACTORS[defect_type]
-            manual_deduction += factor * component_points
-            item["status"] = _REVIEW_STATUS[defect_type]
-            defects.append(
-                {
-                    "annotation_id": item.get("annotation_id"),
-                    "reference_designator": item.get("reference_designator"),
-                    "component_name": item.get("component_name"),
-                    "types": [_REVIEW_STATUS[defect_type]],
-                }
+            item["review_result"] = (
+                "pass"
+                if decision["result"] == "pass"
+                else str(decision["defect_type"])
             )
-        score = round(
-            min(ceiling, max(0.0, 100.0 - (total_deduction + manual_deduction))),
-            2,
-        )
-        scoring.update(
-            {
-                "status": "applicable",
-                "score": score,
-                "passed": score >= pass_threshold,
-                "review_required": False,
-                "pending_review": 0,
-                "defects": defects,
-                "total_deduction": round(total_deduction + manual_deduction, 2),
-            }
-        )
-        evaluation["scoring"] = scoring
+        new_scoring = score_evaluation(items, self.scoring_options)
+        for item, status in zip(
+            items, new_scoring.get("item_status") or [], strict=False
+        ):
+            item["status"] = status
+        summary = {"total": len(items)}
+        for status_value in (
+            "pass",
+            "shifted",
+            "wrong",
+            "missing",
+            "reversed",
+            "needs_review",
+            "unknown",
+        ):
+            summary[status_value] = sum(
+                1 for item in items if item.get("status") == status_value
+            )
+        evaluation["summary"] = summary
+        evaluation["scoring"] = new_scoring
         evaluation["review_required"] = False
         report["evaluation"] = evaluation
         report["review_required"] = False
+        score = new_scoring.get("score")
         file_id = record.get("report_file_id")
         if file_id:
             _, path = self.image_service.resolve_file(str(file_id))
-            path.write_text(
+            # 原子写：先写临时文件再替换，避免中途失败把报告截断。
+            temp_path = path.with_suffix(path.suffix + ".tmp")
+            temp_path.write_text(
                 json.dumps(report, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
+            temp_path.replace(path)
         record["review"] = {
             "status": "completed",
             "items": {key: dict(value) for key, value in decided.items()},
@@ -324,6 +329,10 @@ class DetectionRecordService:
             "score": score,
         }
         record["review_required"] = False
+        record["evaluation"] = {
+            **(record.get("evaluation") or {}),
+            "summary": summary,
+        }
         self._upsert(kit["id"], record)
         logger.info(
             "检测记录审核完成 kit_id=%s record_id=%s score=%s",

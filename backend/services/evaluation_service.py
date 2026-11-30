@@ -168,6 +168,11 @@ class EvaluationService:
             summary.get("unknown", 0),
             skipped,
         )
+        # 把评分层的最终状态写回评估结果，证据图/总览图与报告保持一致。
+        for result, status in zip(
+            results, scoring.get("item_status") or [], strict=False
+        ):
+            result.status = status
         overlay, evidence = _render(
             template.image, outcome.aligned_image, evaluable, results
         )

@@ -71,7 +71,12 @@ class PcbPipelineDetector:
         if importlib.util.find_spec("PIL") is None:
             return False
         weights = self._det_weights()
-        return weights is not None and weights.is_file()
+        if weights is None or not weights.is_file():
+            return False
+        # Git LFS 未拉取时 .pt 只是指针文本，不能当可用权重。
+        from backend.vision.detector import _is_lfs_pointer
+
+        return not _is_lfs_pointer(weights)
 
     @property
     def weights(self) -> Path | None:

@@ -406,16 +406,22 @@ class AnnotationService:
         ]
         pairs, unmatched_old, unmatched_new = match_boxes(matchable, detected)
         for old, new in pairs:
-            if old.get("source") == "detector" and old.get("status") != "rejected":
-                old.update(
-                    {
-                        "bbox_norm": new["bbox_norm"],
-                        "component_name": new["component_name"],
-                        "class_id": new["class_id"],
-                        "confidence": new["confidence"],
-                        "updated_at": timestamp,
-                    }
-                )
+            if old.get("source") == "detector":
+                if old.get("status") in ("confirmed", "needs_review"):
+                    # 人工确认/待复核的框位置与类别冻结，重跑只刷新置信度，
+                    # 避免自动标注悄悄改掉人工确认的结果。
+                    old["confidence"] = new["confidence"]
+                    old["updated_at"] = timestamp
+                elif old.get("status") != "rejected":
+                    old.update(
+                        {
+                            "bbox_norm": new["bbox_norm"],
+                            "component_name": new["component_name"],
+                            "class_id": new["class_id"],
+                            "confidence": new["confidence"],
+                            "updated_at": timestamp,
+                        }
+                    )
             kept.append(old)
         # 人工框和拒绝记录不随重跑删除；其余未匹配的检测框视为本次没检出。
         surviving = [

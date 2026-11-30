@@ -216,10 +216,12 @@ def align_to_reference(
     )
     # 首次内点偏低时补跑完整轮次，取最优；内点够高只跑一次（默认 1 轮）。
     if (
-        attempts
-        and opts.retry_runs > opts.stability_runs
-        and max(attempt.inlier_ratio for attempt in attempts)
-        < opts.retry_inlier_ratio
+        opts.retry_runs > opts.stability_runs
+        and (
+            not attempts
+            or max(attempt.inlier_ratio for attempt in attempts)
+            < opts.retry_inlier_ratio
+        )
     ):
         retry_options = replace(opts, stability_runs=opts.retry_runs)
         more_attempts, more_matches = _solve_repeatedly(

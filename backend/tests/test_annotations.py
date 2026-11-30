@@ -726,6 +726,8 @@ def test_auto_annotation_reuses_box_by_position(client: TestClient) -> None:
         json={"status": "confirmed", "reference_designator": "U2"},
     )
     assert response.status_code == 200, response.text
+    # 已确认框的位置冻结，重跑只能刷新置信度（2026-11-30 审计修复）。
+    original_bbox = body["bbox_norm"]
 
     # 重跑：body 位置微移（IoU≈0.75）复用，joint 消失，新增 MountingHole。
     detector.boxes = [
@@ -764,7 +766,8 @@ def test_auto_annotation_reuses_box_by_position(client: TestClient) -> None:
     assert body_after["reference_designator"] == "U2"
     assert body_after["status"] == "confirmed"
     assert body_after["confidence"] == 0.95
-    assert body_after["bbox_norm"] == bbox(0.140625, 0.145833, 0.25, 0.25)
+    # 位置不被自动标注覆盖，保留人工确认时的框。
+    assert body_after["bbox_norm"] == original_bbox
     assert any(item["component_name"] == "MountingHole" for item in records)
 
 

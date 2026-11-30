@@ -38,6 +38,31 @@
 > 也就是说：**如果他是在 backend 里点的自动标注，`imgsz=1920`、`conf=0.15` 才是他的组合**，
 > 拿 640/tile 320/conf 0.30 去比，本来就不可能一致。
 
+### 2.1 他的 tile 不是固定值，是自适应的（2026-11-30 已进仓库）
+
+`17a5548 fix(backend): 模型切片尺寸按输入短边自适应` 之后，backend 会**覆盖**配置里的 `tile`：
+
+```python
+# backend/vision/pcb_pipeline_detector.py
+TILE_SMALL_IMAGE_MAX_SHORT_SIDE = 1200
+TILE_SMALL_IMAGE = 640      # 短边 ≤ 1200 用 640
+TILE_LARGE_IMAGE = 320      # 短边 > 1200 用 320
+```
+
+提交里记录的实测（同一权重、不同输入尺寸）：
+
+| 输入 | tile 640 | tile 320 |
+|---|---|---|
+| 矫正图 1116 短边 | **命中 42/54、误报 3** | 37/54、误报 13 |
+| 2636×1651 | 只出 22 框 | **57 框** |
+| 4096×3072 | 27 框 | **66 框** |
+
+结论：**"完美结果"里的 tile 是自动算出来的**，不是他手填的。
+本仓库的 `pcb_api.py` 已同步这套规则：配置里写 `tile: -1` 即按短边自适应（`resolve_tile()`）。
+
+> 注意：≤800px 的小图按这条规则会得到 640（等于不切片），而旧 640px 板图实测 320 更好。
+> 所以 `configs/pcb_inspect.yaml` 默认仍写死 640；只有输入尺寸跨 1200 时才建议用 `-1`。
+
 ⚠️ 能力自检接口（`backend/services/capabilities_service.py:149-157`）只返回
 `weights / engine / config / device`，**不返回 imgsz 和 conf**，别指望从界面看出来。
 

@@ -361,6 +361,7 @@ export function useDetection({ pageSize = 60 } = {}) {
     setSelection,
     loadAll,
     loadPool,
+    loadRecords,
     selectKit,
     clearKit,
     uploadFiles,

@@ -1,7 +1,7 @@
 <script setup>
 
 defineOptions({ name: 'DetectionView' })
-import { computed, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useDetection } from '../../composables/useDetection.js'
 import { fileUrl } from '../../api/client.js'
@@ -36,6 +36,7 @@ const {
   setSelection,
   loadAll,
   loadPool,
+  loadRecords,
   selectKit,
   clearKit,
   uploadFiles,
@@ -249,7 +250,20 @@ function showReview(job) {
   })
 }
 
-onMounted(loadAll)
+let hasMounted = false
+onMounted(async () => {
+  await loadAll()
+  hasMounted = true
+})
+onActivated(async () => {
+  if (!hasMounted) return
+  if (activeJobs.value.length) {
+    await loadRecords()
+    return
+  }
+  await loadAll()
+  if (jobs.value.length) await loadRecords()
+})
 </script>
 
 <template>

@@ -802,7 +802,8 @@ def test_marginal_alignment_marks_detection_for_manual_review(tmp_path) -> None:
             if item["code"] == "align_marginally_stable"
         )
         assert warning["stage"] == "alignment"
-        assert quality["alignment"]["stability_runs"] == 3
+        # 2026-11-30 起默认先跑 1 轮，内点不低于 0.45 就不再补跑。
+        assert quality["alignment"]["stability_runs"] == 1
 
         report = client.get(
             f"/api/v1/detection-jobs/{detection['id']}/report"

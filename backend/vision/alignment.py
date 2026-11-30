@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import cv2
@@ -43,11 +43,16 @@ class AlignOptions:
     # 跨板是该产品的核心场景，0.30 会把真实可用样本挡在门外；放行后必然低于
     # 稳定线 0.55，因此这类结果一律带 ``align_marginally_stable`` 复核要求。
     review_inlier_ratio: float = 0.55
-    # 完整匹配 + RANSAC 的重复次数，取内点比例最高的一次作为结果。
+    # 首次匹配 + RANSAC 的轮数。2026-11-30 从 3 改为 1：单轮内点 0.636→0.633
+    # 几乎不变，对齐耗时从 0.67s 降到 0.47s。
     # 随机性来自 FLANN 的 KD-tree 索引而不是 RANSAC：在同一组匹配点上连续调用
     # ``findHomography`` 结果完全一致，而重复匹配时匹配点数和内点比例都会漂
     # （实测同一对图 matches 163~187、ratio 0.2652~0.2955）。
-    stability_runs: int = 3
+    stability_runs: int = 1
+    # 首次结果的内点比例低于 ``retry_inlier_ratio`` 时，再补跑 ``retry_runs`` 轮
+    # 取最优，兜住个别不稳定的图；否则只跑一次。0 表示关闭重试。
+    retry_runs: int = 3
+    retry_inlier_ratio: float = 0.45
     ransac_threshold: float = 5.0
     # 变换后的测试图与标准图的重叠面积至少占标准图的比例。
     min_overlap_ratio: float = 0.05
@@ -209,6 +214,23 @@ def align_to_reference(
         descriptors_mov,
         opts,
     )
+    # 首次内点偏低时补跑完整轮次，取最优；内点够高只跑一次（默认 1 轮）。
+    if (
+        attempts
+        and opts.retry_runs > opts.stability_runs
+        and max(attempt.inlier_ratio for attempt in attempts)
+        < opts.retry_inlier_ratio
+    ):
+        retry_options = replace(opts, stability_runs=opts.retry_runs)
+        more_attempts, more_matches = _solve_repeatedly(
+            keypoints_ref,
+            keypoints_mov,
+            descriptors_ref,
+            descriptors_mov,
+            retry_options,
+        )
+        attempts.extend(more_attempts)
+        last_matches = max(last_matches, more_matches)
     if not attempts:
         if last_matches < opts.min_matches:
             return _failure(

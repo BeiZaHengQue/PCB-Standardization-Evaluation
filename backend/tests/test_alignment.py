@@ -123,6 +123,34 @@ def test_repeated_matching_keeps_best_attempt(monkeypatch: pytest.MonkeyPatch) -
     assert result.quality.inlier_ratio_min < result.quality.inlier_ratio_max
 
 
+def test_low_first_inlier_ratio_triggers_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """首次内点低于 0.45 时补跑完整轮次，取最优结果。"""
+
+    reference = make_pcb_canvas()
+    moving = rotate_with_border(reference, angle=-7.0, scale=0.92)
+    original_find = alignment_module._find_homography
+    calls = {"count": 0}
+
+    def fake_find(source_points, target_points, ransac_threshold):
+        calls["count"] += 1
+        homography, mask = original_find(source_points, target_points, ransac_threshold)
+        if calls["count"] == 1 and mask is not None:
+            sparse = np.zeros_like(mask)
+            sparse[:2] = mask[:2]
+            return homography, sparse
+        return homography, mask
+
+    monkeypatch.setattr(alignment_module, "_find_homography", fake_find)
+
+    result = align_to_reference(reference, moving, AlignOptions())
+
+    assert result.quality.passed is True, result.quality.failure_message
+    # 实际尝试次数 = 首次 1 轮 + 重试 3 轮。
+    assert result.quality.stability_runs == 4
+    assert calls["count"] == 4
+    assert result.quality.inliers > 2
+
+
 def test_feature_scaling_keeps_full_resolution_output_accurate() -> None:
     reference = make_pcb_canvas(width=1600, height=1200, seed=11)
     moving = rotate_with_border(reference, angle=5.0, scale=1.05)

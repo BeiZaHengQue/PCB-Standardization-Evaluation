@@ -38,7 +38,6 @@ export const workspaceNavGroups = [
     label: '系统',
     items: [
       { key: 'reports', label: '检测报告', route: 'workspace-reports' },
-      { key: 'system', label: '系统状态', route: 'workspace-system' },
     ],
   },
 ]

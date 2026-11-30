@@ -157,7 +157,6 @@ async function unpublishKit() {
     const payload = await kitDetailViewApi.unpublish(kitId.value)
     kit.value = payload?.data || kit.value
     await load()
-    router.push({ name: 'workspace-kits' })
   } catch (err) {
     publishError.value = err
   } finally {
@@ -269,6 +268,15 @@ onBeforeUnmount(() => {
           "
         >
           {{ standardImage ? '更换标准图' : '上传标准图' }}
+        </button>
+        <button
+          v-if="!locked && standardImage"
+          type="button"
+          class="kit-detail__annotate"
+          title="保留已有标注，继续增框、改框或确认"
+          @click="continueKit"
+        >
+          继续标注
         </button>
         <button
           v-if="!locked"
@@ -401,9 +409,6 @@ onBeforeUnmount(() => {
                 ></span>
               </div>
             </div>
-            <p class="kit-annotation-preview__hint">
-              只显示标注框，不显示分类、位号等文字。
-            </p>
           </div>
 
           <div v-if="testImages.length" class="kit-images__grid">
@@ -613,7 +618,8 @@ onBeforeUnmount(() => {
   margin-top: 4px;
 }
 
-.kit-detail__upload {
+.kit-detail__upload,
+.kit-detail__annotate {
   height: 34px;
   padding: 0 16px;
   border: 1px solid rgba(22, 121, 95, 0.25);
@@ -624,7 +630,8 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-.kit-detail__upload:hover {
+.kit-detail__upload:hover,
+.kit-detail__annotate:hover {
   background: rgba(22, 121, 95, 0.06);
 }
 

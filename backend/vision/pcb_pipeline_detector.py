@@ -32,6 +32,24 @@ logger = logging.getLogger(__name__)
 # 个别部署若确实需要统一叫法，可在构造时传 class_aliases 覆盖。
 CLASS_ALIASES: dict[str, str] = {}
 
+# 切片尺寸按输入短边自适应（2026-11-30 实测）：
+# - 短边 ≤1200（矫正图 1116）用 640，命中 42/54、误报 3；用 320 只有 37/54、误报 13
+# - 短边 >1200（g2 矫正图 1651、4K 原图 3072）用 320，否则大量小电阻漏检
+#   （2636x1651 上 640 只出 22 框，320 出 57 框；4096x3072 上 640 出 27 框，320 出 66 框）
+# 配置里的 tile 是默认值；自适应规则覆盖它，避免一种尺寸通吃导致严重漏检。
+TILE_SMALL_IMAGE_MAX_SHORT_SIDE = 1200
+TILE_SMALL_IMAGE = 640
+TILE_LARGE_IMAGE = 320
+
+
+def tile_for_shape(shape: tuple[int, ...]) -> int:
+    """按图像短边选择切片尺寸；输入是 (height, width, ...)。"""
+
+    short_side = min(int(shape[0]), int(shape[1]))
+    if short_side <= TILE_SMALL_IMAGE_MAX_SHORT_SIDE:
+        return TILE_SMALL_IMAGE
+    return TILE_LARGE_IMAGE
+
 
 class _Inspectable(Protocol):
     """pcb_api.PCBInspector 的最小接口，测试可注入假实现。"""
@@ -82,10 +100,19 @@ class PcbPipelineDetector:
     def weights(self) -> Path | None:
         """配置里声明的检测权重；能力自检与日志用。"""
 
-        return self._det_weights()
+        return self._weights("det_weights")
+
+    @property
+    def classification_weights(self) -> Path | None:
+        """配置里声明的分类权重；缺失时 pcb_api 会静默退化为检测器自带类别。"""
+
+        return self._weights("cls_weights")
 
     def _det_weights(self) -> Path | None:
-        """从推理配置里读出检测权重路径；路径相对 pcb_api 所在目录。"""
+        return self._weights("det_weights")
+
+    def _weights(self, key: str) -> Path | None:
+        """从推理配置里读出权重路径；路径相对 pcb_api 所在目录。"""
 
         try:
             import yaml
@@ -94,7 +121,7 @@ class PcbPipelineDetector:
         except Exception:  # noqa: BLE001 - 配置坏了按不可用处理，由上层报错
             logger.exception("读取模型推理配置失败 path=%s", self.config_path)
             return None
-        value = raw.get("det_weights")
+        value = raw.get(key)
         if not value:
             return None
         path = Path(value)
@@ -134,6 +161,10 @@ class PcbPipelineDetector:
         inspector = self._load()
         try:
             with self._infer_lock:
+                # 按输入短边自动选切片：小图用大 tile，大图用小 tile。
+                cfg = getattr(inspector, "cfg", None)
+                if cfg is not None and hasattr(cfg, "tile"):
+                    cfg.tile = tile_for_shape(image.shape)
                 detections = inspector.inspect(image)
         except DetectorError:
             raise

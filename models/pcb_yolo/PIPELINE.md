@@ -12,18 +12,33 @@
 > 数据只有 17 张图 / 22 类（13 类 <20 实例），这个数字是**当前数据量下的上限附近**，
 > 换全新板型会下降。补数据流程见第 7 节。
 
+**文档分工**：本文讲架构与取舍理由；**逐步操作命令与验收标准见 [WORKFLOW.md](WORKFLOW.md)**。
+
+**在仓库里的位置**
+
+```text
+models/
+├─ checkpoint/                                   # 权重（Git LFS），整个仓库只此一份
+└─ pcb_yolo/                                     # 本流程代码与文档
+   ├─ pcb_api.py  pipeline.py  rules.py  …
+   ├─ configs/pcb_inspect.yaml                   # 权重路径指向 ../checkpoint
+   ├─ dataset/data.yaml  dataset/audit_report.txt
+   └─ PIPELINE.md  WORKFLOW.md  README.md
+```
+
 ---
 
 ## 1. 快速开始
 
 ```powershell
+cd models\pcb_yolo
 pip install ultralytics opencv-python pillow numpy pyyaml
 
 # 单图推理（Python API）
 python -c "from pcb_api import load_inspector; i = load_inspector('configs/pcb_inspect.yaml'); print(i.to_json(i.inspect(r'D:\datasets\pcb_rectified\IMG20261125192124.jpg')))"
 
-# 命令行推理 + 叠加图 + JSON
-python pcb_api.py --image D:\board.jpg --overlay out.png --json out.json
+# 命令行推理 + 叠加图 + JSON（现场照片记得 --tile 640）
+python pcb_api.py --image D:\board.jpg --tile 640 --overlay out.png --json out.json
 
 # 整目录批量
 python pcb_api.py --images D:\boards --overlay-dir out\png --json-dir out\json
@@ -54,7 +69,9 @@ pcb_yolo/
 ├─ dataset/              # 22 类数据集（train/val）
 ├─ crops22/              # 分类裁剪图（由 refresh 生成，可随时重建）
 ├─ runs/                 # 训练产物（best.pt / results.csv）
-├─ PIPELINE.md           # 本文（唯一文档）
+├─ PIPELINE.md           # 本文（架构 / 实测 / 取舍理由）
+├─ WORKFLOW.md           # 操作手册：从拍图到部署，逐步命令 + 验收标准
+├─ README.md             # 简明用法
 └─ .gitignore
 ```
 

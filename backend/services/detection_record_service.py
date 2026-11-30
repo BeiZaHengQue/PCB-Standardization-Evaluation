@@ -316,6 +316,7 @@ class DetectionRecordService:
         if file_id:
             _, path = self.image_service.resolve_file(str(file_id))
             # 原子写：先写临时文件再替换，避免中途失败把报告截断。
+            path.parent.mkdir(parents=True, exist_ok=True)
             temp_path = path.with_suffix(path.suffix + ".tmp")
             temp_path.write_text(
                 json.dumps(report, ensure_ascii=False, indent=2),

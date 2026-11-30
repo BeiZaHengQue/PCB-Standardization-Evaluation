@@ -200,6 +200,7 @@ class DetectionRecordSummary(BaseModel):
     evaluation: dict[str, Any] | None = None
     warnings_count: int = 0
     review_required: bool = False
+    review: dict[str, Any] | None = None
     error: JobErrorData | None = None
 
 

@@ -64,3 +64,5 @@ Desktop.ini
 htmlcov/
 # 本地实测样本（北子拍摄，只留本地，不进仓库）
 tests/tests img/
+# 本地收尾清单（不跟踪）
+docs/收尾清单_*.md

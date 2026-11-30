@@ -7,6 +7,7 @@ import { useDetection } from '../../composables/useDetection.js'
 import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
 import CaptureDialog from '../../components/CaptureDialog.vue'
+import ComputerCameraDialog from '../../components/ComputerCameraDialog.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
 import { annotationSummaryText } from '../../utils/display.js'
 import { formatDate, formatFileSize } from '../../utils/format.js'
@@ -45,6 +46,7 @@ const {
 
 const takingOffline = ref(false)
 const captureOpen = ref(false)
+const cameraOpen = ref(false)
 const fileInput = ref(null)
 const router = useRouter()
 const gridRef = ref(null)
@@ -192,6 +194,12 @@ async function onCaptureUploaded() {
   await loadPool()
 }
 
+async function onCameraImported() {
+  cameraOpen.value = false
+  actionMessage.value = '已导入摄像头待测图'
+  await loadPool()
+}
+
 function showDetail(job) {
   if (!job.record) return
   router.push({
@@ -309,6 +317,15 @@ onMounted(loadAll)
             @click="fileInput?.click()"
           >
             {{ uploading ? '上传中…' : '电脑传待测图' }}
+          </button>
+          <button
+            type="button"
+            class="detection-toolbar__ghost"
+            :disabled="uploading"
+            title="用电脑摄像头拍待测图"
+            @click="cameraOpen = true"
+          >
+            电脑摄像头
           </button>
           <input
             ref="fileInput"
@@ -473,6 +490,16 @@ onMounted(loadAll)
       role="detection"
       @close="captureOpen = false"
       @uploaded="onCaptureUploaded"
+    />
+
+    <ComputerCameraDialog
+      v-if="kitId"
+      :open="cameraOpen"
+      :kit-id="kitId"
+      :kit-name="selectedKit?.name || ''"
+      role="detection"
+      @close="cameraOpen = false"
+      @imported="onCameraImported"
     />
   </section>
 </template>

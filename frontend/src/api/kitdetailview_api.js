@@ -38,6 +38,22 @@ export const kitDetailViewApi = {
     })
   },
 
+  /** 把已登记文件（电脑摄像头拍照）导入为标准图。 */
+  importStandardImageFromFile(kitId, fileId, { autoAnnotate = false } = {}) {
+    return request(`/kits/${id(kitId)}/standard-image/from-file`, {
+      method: 'POST',
+      body: { file_id: fileId, auto_annotate: Boolean(autoAnnotate) },
+    })
+  },
+
+  /** 把已登记文件（电脑摄像头拍照）导入为待测图。 */
+  importDetectionImageFromFile(kitId, fileId) {
+    return request(`/kits/${id(kitId)}/images/from-file`, {
+      method: 'POST',
+      body: { file_id: fileId },
+    })
+  },
+
   /** 删除待测图会移入图片回收站，不是物理删除。 */
   deleteImage(kitId, imageId) {
     return request(`/kits/${id(kitId)}/images/${id(imageId)}`, { method: 'DELETE' })

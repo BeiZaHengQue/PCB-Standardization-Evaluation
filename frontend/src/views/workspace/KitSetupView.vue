@@ -1,14 +1,16 @@
 <script setup>
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
 import CaptureDialog from '../../components/CaptureDialog.vue'
+import ComputerCameraDialog from '../../components/ComputerCameraDialog.vue'
 import { useKitSetup } from '../../composables/useKitSetup.js'
 
 const route = useRoute()
 const router = useRouter()
 const kitId = computed(() => route.params.kitId)
+const cameraOpen = ref(false)
 
 const {
   kit,
@@ -34,6 +36,11 @@ function openDetail() {
 
 async function handlePcUpload(event) {
   await uploadPc(event)
+}
+
+async function handleCameraImported() {
+  cameraOpen.value = false
+  await load()
 }
 
 async function handleCaptureUploaded(payload) {
@@ -98,6 +105,15 @@ onMounted(load)
                 />
                 <span>电脑传标准图</span>
               </label>
+              <button
+                type="button"
+                class="setup-camera-button"
+                :disabled="uploading"
+                title="用电脑摄像头拍标准图"
+                @click="cameraOpen = true"
+              >
+                电脑摄像头
+              </button>
             </div>
           </div>
 
@@ -181,6 +197,15 @@ onMounted(load)
       role="standard"
       @close="captureOpen = false"
       @uploaded="handleCaptureUploaded"
+    />
+
+    <ComputerCameraDialog
+      :open="cameraOpen"
+      :kit-id="kitId"
+      :kit-name="kit?.name || ''"
+      role="standard"
+      @close="cameraOpen = false"
+      @imported="handleCameraImported"
     />
   </section>
 </template>
@@ -303,6 +328,27 @@ onMounted(load)
 
 .setup-filebox:hover {
   border-color: rgba(22, 121, 95, 0.5);
+}
+
+.setup-camera-button {
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid rgba(22, 121, 95, 0.25);
+  border-radius: 9px;
+  background: transparent;
+  color: #16795f;
+  font-size: 11px;
+  font-weight: 300;
+  cursor: pointer;
+}
+
+.setup-camera-button:hover:not(:disabled) {
+  background: rgba(22, 121, 95, 0.06);
+}
+
+.setup-camera-button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .setup-filebox input {

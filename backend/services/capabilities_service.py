@@ -146,11 +146,20 @@ class CapabilitiesService:
                     "Pillow 未安装"
                 ),
             }
+        cls_weights = detector.classification_weights
+        degradation = (
+            "；分类权重缺失，类别将退化为检测器自带"
+            if cls_weights is None or not cls_weights.is_file()
+            else ""
+        )
         return {
             "status": "available",
             "reason_code": None,
-            "message": f"两级流水线检测可用：{weights.name}",
+            "message": f"两级流水线检测可用：{weights.name}{degradation}",
             "weights": weights.name,
+            "classification_weights": (
+                cls_weights.name if cls_weights is not None else None
+            ),
             "engine": "pcb_yolo",
             "config": str(config),
             "device": _probe_runtime().get("gpu_name") or "cpu",

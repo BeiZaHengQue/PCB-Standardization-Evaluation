@@ -82,10 +82,19 @@ class PcbPipelineDetector:
     def weights(self) -> Path | None:
         """配置里声明的检测权重；能力自检与日志用。"""
 
-        return self._det_weights()
+        return self._weights("det_weights")
+
+    @property
+    def classification_weights(self) -> Path | None:
+        """配置里声明的分类权重；缺失时 pcb_api 会静默退化为检测器自带类别。"""
+
+        return self._weights("cls_weights")
 
     def _det_weights(self) -> Path | None:
-        """从推理配置里读出检测权重路径；路径相对 pcb_api 所在目录。"""
+        return self._weights("det_weights")
+
+    def _weights(self, key: str) -> Path | None:
+        """从推理配置里读出权重路径；路径相对 pcb_api 所在目录。"""
 
         try:
             import yaml
@@ -94,7 +103,7 @@ class PcbPipelineDetector:
         except Exception:  # noqa: BLE001 - 配置坏了按不可用处理，由上层报错
             logger.exception("读取模型推理配置失败 path=%s", self.config_path)
             return None
-        value = raw.get("det_weights")
+        value = raw.get(key)
         if not value:
             return None
         path = Path(value)

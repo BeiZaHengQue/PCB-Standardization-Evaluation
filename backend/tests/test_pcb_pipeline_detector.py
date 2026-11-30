@@ -29,13 +29,19 @@ class FakeInspector:
         return list(self.detections)
 
 
-def write_config(tmp_path: Path, weights: Path | None = None) -> Path:
+def write_config(
+    tmp_path: Path,
+    weights: Path | None = None,
+    cls_weights: Path | None = None,
+) -> Path:
     weights = weights or (tmp_path / "checkpoint" / "det.pt")
     config = tmp_path / "configs" / "pcb_inspect.yaml"
     config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(
-        f"det_weights: {weights.as_posix()}\ntile: 320\n", encoding="utf-8"
-    )
+    lines = [f"det_weights: {weights.as_posix()}"]
+    if cls_weights is not None:
+        lines.append(f"cls_weights: {cls_weights.as_posix()}")
+    lines.append("tile: 320")
+    config.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return config
 
 
@@ -111,6 +117,18 @@ def test_detect_wraps_inspector_errors(tmp_path: Path) -> None:
         detector.detect(np.zeros((4, 4, 3), dtype=np.uint8))
 
 
+def test_reads_detection_and_classification_weights(tmp_path: Path) -> None:
+    config = write_config(
+        tmp_path,
+        weights=tmp_path / "checkpoint" / "det.pt",
+        cls_weights=tmp_path / "checkpoint" / "cls.pt",
+    )
+    detector = PcbPipelineDetector(config)
+
+    assert detector.weights == tmp_path / "checkpoint" / "det.pt"
+    assert detector.classification_weights == tmp_path / "checkpoint" / "cls.pt"
+
+
 def test_available_requires_config_and_weights(tmp_path: Path, monkeypatch) -> None:
     import backend.vision.pcb_pipeline_detector as module
 
@@ -131,6 +149,24 @@ def test_available_requires_config_and_weights(tmp_path: Path, monkeypatch) -> N
     weights.write_bytes(b"%fake")
     assert detector.available() is True
     assert detector.weights == weights
+
+
+def test_available_rejects_lfs_pointer_weights(tmp_path: Path, monkeypatch) -> None:
+    import backend.vision.pcb_pipeline_detector as module
+
+    monkeypatch.setattr(
+        module.importlib.util,
+        "find_spec",
+        lambda name: object() if name in {"ultralytics", "yaml", "PIL"} else None,
+    )
+    config = write_config(tmp_path)
+    weights = tmp_path / "checkpoint" / "det.pt"
+    weights.parent.mkdir(parents=True)
+    weights.write_bytes(
+        b"version https://git-lfs.github.com/spec/v1\noid sha256:deadbeef\n"
+    )
+
+    assert PcbPipelineDetector(config).available() is False
 
 
 def test_container_uses_pipeline_engine(tmp_path: Path) -> None:

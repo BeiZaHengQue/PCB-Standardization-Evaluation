@@ -101,6 +101,8 @@ class RegionEvalOptions:
     wrong_representatives: int = 3
     # 漏装证据：框中心与板面背景的 Lab 色差；中心露出板面时色差很小。
     missing_center_delta: float = 20.0
+    # 按类别的偏移合格线；未命中的类别用 shift_px。
+    category_shift_px: Mapping[str, float] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -283,8 +285,11 @@ def _evaluate_one(
     pass_score = float(
         options.category_pass_scores.get(component_name, options.pass_score)
     )
+    shift_threshold = float(
+        options.category_shift_px.get(component_name, options.shift_px)
+    )
     if score >= pass_score:
-        if offset > options.shift_px:
+        if offset > shift_threshold:
             return RegionEvaluation(
                 annotation_id=annotation_id,
                 status=STATUS_SHIFTED,

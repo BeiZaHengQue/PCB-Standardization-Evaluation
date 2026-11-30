@@ -146,6 +146,10 @@ class Settings:
     # 跨板拼接与单应残差实测 0~14.32px（中位 5.1、p90 13.89），小于该量的位移
     # 分不清是形变还是元件偏移，取 15 不报 shifted；同板重拍 3~4px 不受影响。
     region_shift_px: float = 15.0
+    # 按类别的偏移合格线（像素）；未命中的类别用 region_shift_px。
+    # 斜拍时有高度的元件会产生投影偏移（高件实测 17~42px），可按类别放宽；
+    # 放宽会漏判真实偏移，默认空表，等真实板标定后再填。
+    region_category_shift_px: tuple[tuple[str, float], ...] = ()
     region_min_size_px: int = 8
     # 参考框内近黑像素占比达到该比例即判为板外黑边，不参与结论。
     # 实测板内框 0~0.03，板边/四角框 0.49~0.77，取 0.3 留出余量。
@@ -369,6 +373,9 @@ def load_settings(
             ),
         ),
         region_shift_px=_env_float("PCB_REGION_SHIFT_PX", 15.0),
+        region_category_shift_px=_env_category_scores(
+            "PCB_REGION_CATEGORY_SHIFT_PX", ()
+        ),
         region_min_size_px=_env_int("PCB_REGION_MIN_SIZE_PX", 8),
         region_outside_dark_ratio=_env_float(
             "PCB_REGION_OUTSIDE_DARK_RATIO", 0.3

@@ -154,6 +154,7 @@ class Container:
                     settings.region_category_pass_scores
                 ),
                 shift_px=settings.region_shift_px,
+                category_shift_px=dict(settings.region_category_shift_px),
                 min_region_px=settings.region_min_size_px,
                 outside_dark_ratio=settings.region_outside_dark_ratio,
                 polarity=PolarityOptions(
@@ -181,6 +182,7 @@ class Container:
                 category_pass_scores=dict(
                     settings.region_category_pass_scores
                 ),
+                category_shift_px=dict(settings.region_category_shift_px),
                 score_ceiling=settings.scoring_score_ceiling,
                 severity_missing=settings.scoring_severity_missing,
                 severity_wrong=settings.scoring_severity_wrong,

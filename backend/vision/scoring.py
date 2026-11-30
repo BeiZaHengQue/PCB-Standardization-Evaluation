@@ -100,6 +100,8 @@ class ScoringOptions:
     shift_px: float = 15.0
     shift_slight_px: float = 8.0
     shift_obvious_px: float = 15.0
+    # 按类别的偏移合格线；未命中的类别用 shift_px。
+    category_shift_px: Mapping[str, float] = field(default_factory=dict)
     direction_categories: frozenset[str] = field(
         default_factory=lambda: DEFAULT_DIRECTION_CATEGORIES
     )
@@ -111,6 +113,10 @@ class ScoringOptions:
     wrong_gap: float = 0.05
     # 漏装证据：框中心与板面背景色的 Lab 色差低于该值判漏装。
     missing_center_delta: float = 20.0
+    # 待审核项占总数超过该比例时，判定为环境/采集不可靠，整张不进逐项审核；
+    # 元件太少时比例没有意义，至少达到该件数才启用。
+    pending_ratio_limit: float = 0.5
+    unreliable_min_components: int = 5
     round_digits: int = 2
     # 扣分制：每个元件满分 100 / 总元件数，按缺陷严重度扣份额。
     max_score: float = 100.0
@@ -176,9 +182,14 @@ def score_evaluation(
         dimensions[dimension]["status"] == DIMENSION_STATUS_NOT_EVALUABLE
         for dimension in _DIMENSIONS
     )
-    # 有待审核项时总分挂起，等人工逐项审核完再重算。
+    # 有待审核项时总分挂起，等人工逐项审核完再重算；
+    # 待审比例过高说明采集环境不可靠，整张不进逐项审核。
     pending_review = sum(
         1 for _item, assessment in assessments if assessment.pending_review
+    )
+    environment_unreliable = bool(
+        len(assessments) >= opts.unreliable_min_components
+        and pending_review / len(assessments) > opts.pending_ratio_limit
     )
 
     deductions, total_deduction, component_points = _deductions(
@@ -186,7 +197,12 @@ def score_evaluation(
     )
 
     score: float | None = None
-    if not pending_review and not not_evaluable and evaluable:
+    if (
+        not environment_unreliable
+        and not pending_review
+        and not not_evaluable
+        and evaluable
+    ):
         score = round(
             min(
                 opts.score_ceiling,
@@ -201,12 +217,17 @@ def score_evaluation(
 
     return {
         "status": (
-            "pending_review"
-            if pending_review
-            else _overall_status(evaluable, not_evaluable)
+            "environment_unreliable"
+            if environment_unreliable
+            else (
+                "pending_review"
+                if pending_review
+                else _overall_status(evaluable, not_evaluable)
+            )
         ),
         "score": score,
         "item_status": item_status,
+        "environment_unreliable": environment_unreliable,
         "pass_threshold": opts.pass_threshold,
         "passed": None if score is None else score >= opts.pass_threshold,
         "review_required": not_evaluable or pending_review > 0,
@@ -412,15 +433,24 @@ def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
     position_correct = None
     shift_severity: str | None = None
     if offset is not None:
-        position_correct = offset <= options.shift_px
+        shift_threshold = float(
+            options.category_shift_px.get(component_name, options.shift_px)
+        )
+        # 扣分分档按类别阈值同比例缩放（默认表为空时与全局一致）。
+        scale = (
+            shift_threshold / options.shift_px
+            if options.shift_px > 0
+            else 1.0
+        )
+        obvious_threshold = options.shift_obvious_px * scale
+        slight_threshold = options.shift_slight_px * scale
+        position_correct = offset <= shift_threshold
         if not position_correct:
             defects.append(DEFECT_SHIFTED)
             shift_severity = (
-                "obvious"
-                if offset > options.shift_obvious_px
-                else "slight"
+                "obvious" if offset > obvious_threshold else "slight"
             )
-        elif offset > options.shift_slight_px:
+        elif offset > slight_threshold:
             # 四维位置仍判合格，但扣分制按轻微偏移扣分。
             shift_severity = "slight"
     elif status == STATUS_SHIFTED:

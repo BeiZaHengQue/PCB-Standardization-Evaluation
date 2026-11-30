@@ -33,6 +33,69 @@ def _make_unclear_region() -> np.ndarray:
     return scene
 
 
+def test_high_pending_ratio_marks_environment_unreliable(
+    detection_client: TestClient,
+) -> None:
+    """待审比例超过一半（且元件数够多）时整张标环境不可靠，不进逐项审核。"""
+
+    client = detection_client
+    kit = create_kit(client)
+    template = freeze_standard_template(client, kit["id"], make_board_scene()[0])
+    noisy_boxes = [
+        BOX,
+        {"x": 0.6, "y": 0.6, "width": 0.12, "height": 0.12},
+        {"x": 0.6, "y": 0.3, "width": 0.12, "height": 0.12},
+        {"x": 0.3, "y": 0.6, "width": 0.12, "height": 0.12},
+    ]
+    normal_boxes = [
+        {"x": 0.12, "y": 0.12, "width": 0.08, "height": 0.08},
+        {"x": 0.78, "y": 0.12, "width": 0.08, "height": 0.08},
+    ]
+    for index, box in enumerate(noisy_boxes + normal_boxes):
+        create_confirmed_annotation(
+            client, kit["id"], template["rectified_image_id"], box,
+            component_name=f"C{index}",
+        )
+    scene = make_board_scene()[0]
+    rng = np.random.default_rng(5)
+    board_x, board_y = 190, 190
+    for box in noisy_boxes:
+        x0 = board_x + int(box["x"] * 720)
+        y0 = board_y + int(box["y"] * 520)
+        x1 = board_x + int((box["x"] + box["width"]) * 720)
+        y1 = board_y + int((box["y"] + box["height"]) * 520)
+        scene[y0:y1, x0:x1] = rng.integers(
+            0, 255, (y1 - y0, x1 - x0, 3), dtype=np.uint8
+        )
+    moving = upload_detection_image(
+        client, kit["id"], data=encode_image(scene), filename="moving-noisy.png"
+    )
+    report = run_detection_report(client, kit["id"], moving["image"]["id"])
+
+    scoring = report["evaluation"]["scoring"]
+    assert scoring["pending_review"] >= 4, scoring
+    assert scoring["status"] == "environment_unreliable"
+    assert scoring["environment_unreliable"] is True
+    assert scoring["score"] is None
+
+    records = client.get(
+        f"/api/v1/kits/{kit['id']}/detection-records"
+    ).json()["data"]
+    record_id = next(
+        entry["id"] for entry in records if entry["status"] == "succeeded"
+    )
+    review = client.get(
+        f"/api/v1/kits/{kit['id']}/detection-records/{record_id}/review"
+    ).json()["data"]
+    assert review["review"]["status"] == "not_required"
+
+    response = client.post(
+        f"/api/v1/kits/{kit['id']}/detection-records/{record_id}/review",
+        json={"items": []},
+    )
+    assert response.status_code == 409
+
+
 def test_review_completes_and_recalculates_score(
     detection_client: TestClient,
 ) -> None:

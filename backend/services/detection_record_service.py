@@ -106,16 +106,7 @@ class DetectionRecordService:
             "warnings_count": len(report.get("warnings") or []),
             "review_required": bool(report.get("review_required")),
             "review": {
-                "status": (
-                    "pending"
-                    if int(
-                        (evaluation.get("scoring") or {}).get(
-                            "pending_review", 0
-                        )
-                        or 0
-                    )
-                    else "not_required"
-                ),
+                "status": _initial_review_status(evaluation),
                 "items": {},
                 "completed_at": None,
                 "score": None,
@@ -231,6 +222,11 @@ class DetectionRecordService:
         if review.get("status") == "completed":
             raise AppError(
                 409, "review_already_completed", "该记录已完成审核，不能重审"
+            )
+        if review.get("status") != "pending":
+            # 环境不可靠（待审比例过高）或本来就没有待审项。
+            raise AppError(
+                409, "review_not_required", "该记录没有待审核项"
             )
         report = self._load_report(record)
         if report is None:
@@ -678,6 +674,16 @@ class DetectionRecordService:
             raise AppError(
                 422, VALIDATION_ERROR, "kit_id 必须是 UUID"
             ) from exc
+
+
+def _initial_review_status(evaluation: dict[str, Any]) -> str:
+    """有待审项进 pending；环境不可靠或没有待审项都不进逐项审核。"""
+
+    scoring = evaluation.get("scoring") or {}
+    if scoring.get("environment_unreliable"):
+        return "not_required"
+    pending = int(scoring.get("pending_review", 0) or 0)
+    return "pending" if pending else "not_required"
 
 
 def _source_summary(

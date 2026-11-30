@@ -302,13 +302,16 @@ def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
 
     # 电解电容的白条纹极角判不了时返回 None，不影响原有 flip 判据。
     polarity_reversed = item.get("polarity_mismatch") is True
+    # 2026-11-30 北子定：先看 0° 是否合格，不合格才用镜像结果判装反；
+    # 「0° 碰巧及格、其实是反的」这种情况暂不处理。
+    flipped_reversed = (
+        score < options.pass_score
+        and flipped is not None
+        and flipped >= options.pass_score
+        and flipped > score + options.flip_margin
+    )
     reversed_orientation = has_direction and (
-        polarity_reversed
-        or (
-            flipped is not None
-            and flipped >= options.pass_score
-            and flipped > score + options.flip_margin
-        )
+        polarity_reversed or flipped_reversed
     )
 
     installed = True

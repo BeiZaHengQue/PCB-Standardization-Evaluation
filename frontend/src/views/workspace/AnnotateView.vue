@@ -49,6 +49,7 @@ const creating = ref(false)
 const draft = ref(null)
 const startPoint = ref(null)
 const moving = ref(null)
+const panelView = ref('list')
 
 const editor = reactive({
   component_name: '',
@@ -70,6 +71,12 @@ const drawingHint = computed(() => {
   if (creating.value) return '框选完成，可调整数值后保存'
   return '在图片上按住鼠标拖出矩形'
 })
+
+const panelTitle = computed(() =>
+  creating.value || (drawMode.value && !selectedAnnotation.value)
+    ? '新增标注'
+    : '编辑标注',
+)
 
 function clamp(value, min = 0, max = 1) {
   return Math.min(max, Math.max(min, value))
@@ -113,6 +120,7 @@ watch(
 
 watch(currentImageId, () => {
   cancelInteraction()
+  panelView.value = 'list'
 })
 
 function chooseKit(id) {
@@ -133,6 +141,7 @@ function chooseAnnotation(annotationId) {
   draft.value = null
   drawMode.value = false
   selectAnnotation(annotationId)
+  panelView.value = 'editor'
 }
 
 function toggleDraw() {
@@ -144,7 +153,13 @@ function toggleDraw() {
   creating.value = false
   draft.value = null
   selectAnnotation('')
+  panelView.value = 'editor'
   drawMode.value = true
+}
+
+function backToPanelList() {
+  if (drawMode.value || creating.value) cancelDraft()
+  panelView.value = 'list'
 }
 
 function beginDraw(event) {
@@ -200,6 +215,7 @@ function cancelDraft() {
   creating.value = false
   draft.value = null
   drawMode.value = false
+  panelView.value = 'list'
 }
 
 function beginMove(annotation, event) {
@@ -290,6 +306,7 @@ async function saveNew() {
     creating.value = false
     draft.value = null
     drawMode.value = false
+    panelView.value = 'list'
   }
 }
 
@@ -312,8 +329,10 @@ async function saveEdit() {
   await updateAnnotation(selectedAnnotation.value.id, payload)
 }
 
-function removeSelected() {
-  if (!annotationLocked.value && selectedAnnotation.value) deleteAnnotation(selectedAnnotation.value.id)
+async function removeSelected() {
+  if (annotationLocked.value || !selectedAnnotation.value) return
+  const removed = await deleteAnnotation(selectedAnnotation.value.id)
+  if (removed) panelView.value = 'list'
 }
 
 function confirmSelected() {
@@ -528,30 +547,195 @@ onBeforeUnmount(cancelInteraction)
           </div>
         </div>
 
-        <aside class="annotate-view__panel">
-          <div class="annotate-view__panel-head">
-            <p class="annotate-view__panel-title">标注列表</p>
-            <span class="annotate-view__muted">{{ imageAnnotations.length }} 个</span>
-          </div>
+                <aside class="annotate-view__panel">
+          <Transition name="panel-switch" mode="out-in">
+            <section v-if="panelView === 'list'" key="list" class="panel-card">
+              <div class="annotate-view__panel-head">
+                <div>
+                  <p class="annotate-view__panel-title">标注列表</p>
+                  <p class="annotate-view__panel-sub">选择一项进入编辑</p>
+                </div>
+                <span class="annotate-view__muted">{{ imageAnnotations.length }} 个</span>
+              </div>
 
-          <div v-if="imageAnnotations.length" class="annotation-list">
-            <button
-              v-for="annotation in imageAnnotations"
-              :key="annotation.id"
-              type="button"
-              class="annotation-list__item"
-              :class="{ 'is-active': annotation.id === selectedAnnotationId }"
-              @click="chooseAnnotation(annotation.id)"
-            >
-              <span class="annotation-list__name">{{ annotation.component_name || '未命名' }}</span>
-              <StatusBadge :status="annotation.status" />
-              <span class="annotation-list__meta">
-                {{ annotation.reference_designator || '位号未知' }}
-                <template v-if="annotation.value"> · {{ annotation.value }}</template>
-              </span>
-            </button>
-          </div>
-          <p v-else class="annotate-view__empty">这张图还没有标注。</p>
+              <div v-if="imageAnnotations.length" class="annotation-list">
+                <button
+                  v-for="annotation in imageAnnotations"
+                  :key="annotation.id"
+                  type="button"
+                  class="annotation-list__item"
+                  :class="{ 'is-active': annotation.id === selectedAnnotationId }"
+                  @click="chooseAnnotation(annotation.id)"
+                >
+                  <span class="annotation-list__name">{{ annotation.component_name || '未命名' }}</span>
+                  <StatusBadge :status="annotation.status" />
+                  <span class="annotation-list__meta">
+                    {{ annotation.reference_designator || '位号未知' }}
+                    <template v-if="annotation.value"> · {{ annotation.value }}</template>
+                  </span>
+                </button>
+              </div>
+              <p v-else class="annotate-view__empty">这张图还没有标注。</p>
+
+              <p class="annotate-view__hint">
+                点击框或列表项进入编辑；或点「新增标注」拖框。
+              </p>
+            </section>
+
+            <section v-else key="editor" class="panel-card panel-card--editor">
+              <div class="annotate-view__panel-head">
+                <div>
+                  <p class="annotate-view__panel-title">{{ panelTitle }}</p>
+                  <p class="annotate-view__panel-sub">
+                    {{ creating || drawMode ? '在左侧图上拖出矩形' : '修改后保存' }}
+                  </p>
+                </div>
+                <span class="annotate-view__muted">
+                  {{ creating || drawMode ? '新框' : '已选' }}
+                </span>
+              </div>
+
+              <div v-if="drawMode && !creating" class="annotation-editor__draw">
+                <p>在左侧图片上按住鼠标拖出矩形框。</p>
+                <p class="annotate-view__hint">松开鼠标后填写名称并保存。</p>
+                <button type="button" class="annotation-editor__cancel" @click="cancelDraft">
+                  取消画框
+                </button>
+              </div>
+
+              <div v-else-if="creating || selectedAnnotation" class="annotation-editor">
+                <label class="annotation-editor__field">
+                  <span>名称</span>
+                  <input v-model="editor.component_name" maxlength="100" placeholder="例如：色环电阻" />
+                </label>
+                <label class="annotation-editor__field">
+                  <span>位号</span>
+                  <input v-model="editor.reference_designator" maxlength="50" placeholder="例如：R1" />
+                </label>
+                <div class="annotation-editor__row">
+                  <label class="annotation-editor__field">
+                    <span>参数</span>
+                    <input v-model="editor.value" />
+                  </label>
+                  <label class="annotation-editor__field">
+                    <span>封装</span>
+                    <input v-model="editor.package" />
+                  </label>
+                </div>
+                <label class="annotation-editor__field">
+                  <span>状态</span>
+                  <select v-model="editor.status">
+                    <option value="candidate">候选</option>
+                    <option value="needs_review">需复核</option>
+                    <option value="confirmed">已确认</option>
+                    <option value="rejected">已拒绝</option>
+                  </select>
+                </label>
+
+                <div class="annotation-editor__bbox">
+                  <label class="annotation-editor__field">
+                    <span>X</span>
+                    <input
+                      v-model.number="editor.bbox.x"
+                      type="number"
+                      step="0.001"
+                      min="0"
+                      max="1"
+                      :disabled="bboxLocked"
+                    />
+                  </label>
+                  <label class="annotation-editor__field">
+                    <span>Y</span>
+                    <input
+                      v-model.number="editor.bbox.y"
+                      type="number"
+                      step="0.001"
+                      min="0"
+                      max="1"
+                      :disabled="bboxLocked"
+                    />
+                  </label>
+                  <label class="annotation-editor__field">
+                    <span>宽</span>
+                    <input
+                      v-model.number="editor.bbox.width"
+                      type="number"
+                      step="0.001"
+                      min="0.001"
+                      max="1"
+                      :disabled="bboxLocked"
+                    />
+                  </label>
+                  <label class="annotation-editor__field">
+                    <span>高</span>
+                    <input
+                      v-model.number="editor.bbox.height"
+                      type="number"
+                      step="0.001"
+                      min="0.001"
+                      max="1"
+                      :disabled="bboxLocked"
+                    />
+                  </label>
+                </div>
+                <p v-if="selectedAnnotation?.status === 'confirmed'" class="annotation-editor__hint">
+                  已确认框位置已冻结，先改为候选并保存后再移动。
+                </p>
+
+                <div class="annotation-editor__actions">
+                  <template v-if="creating">
+                    <button type="button" @click="cancelDraft">取消</button>
+                    <button
+                      type="button"
+                      class="is-primary"
+                      :disabled="actionLoading || annotationLocked || !draftBox"
+                      title="保存当前新框"
+                      @click="saveNew"
+                    >
+                      保存新增
+                    </button>
+                  </template>
+                  <template v-else>
+                    <button
+                      type="button"
+                      class="is-danger"
+                      :disabled="actionLoading || annotationLocked"
+                      title="删除当前标注框"
+                      @click="removeSelected"
+                    >
+                      删除
+                    </button>
+                    <button
+                      type="button"
+                      class="is-primary"
+                      :disabled="actionLoading || annotationLocked"
+                      title="保存当前框的修改"
+                      @click="saveEdit"
+                    >
+                      保存修改
+                    </button>
+                  </template>
+                </div>
+                <p class="annotate-view__hint">
+                  拖框内部可移动；改宽高可直接改数值；删框即时生效。
+                </p>
+              </div>
+
+              <p v-else class="annotate-view__hint">
+                点击左侧框或列表项选择标注。
+              </p>
+
+              <button
+                type="button"
+                class="annotate-view__panel-arrow"
+                aria-label="返回标注列表"
+                title="返回标注列表"
+                @click="backToPanelList"
+              >
+                ←
+              </button>
+            </section>
+          </Transition>
 
           <p v-if="actionMessage" class="annotate-view__feedback is-success">
             {{ actionMessage }}
@@ -559,142 +743,6 @@ onBeforeUnmount(cancelInteraction)
           <p v-if="actionError" class="annotate-view__feedback is-error">
             {{ actionError.message || actionError }}
           </p>
-
-          <div v-if="creating || selectedAnnotation" class="annotation-editor">
-            <p class="annotate-view__panel-title">{{ creating ? '新增标注' : '编辑标注' }}</p>
-
-            <label class="annotation-editor__field">
-              <span>名称</span>
-              <input v-model="editor.component_name" maxlength="100" placeholder="例如：色环电阻" />
-            </label>
-            <label class="annotation-editor__field">
-              <span>位号</span>
-              <input v-model="editor.reference_designator" maxlength="50" placeholder="例如：R1" />
-            </label>
-            <div class="annotation-editor__row">
-              <label class="annotation-editor__field">
-                <span>参数</span>
-                <input v-model="editor.value" />
-              </label>
-              <label class="annotation-editor__field">
-                <span>封装</span>
-                <input v-model="editor.package" />
-              </label>
-            </div>
-            <label class="annotation-editor__field">
-              <span>状态</span>
-              <select v-model="editor.status">
-                <option value="candidate">候选</option>
-                <option value="needs_review">需复核</option>
-                <option value="confirmed">已确认</option>
-                <option value="rejected">已拒绝</option>
-              </select>
-            </label>
-
-            <div class="annotation-editor__bbox">
-              <label class="annotation-editor__field">
-                <span>X</span>
-                <input
-                  v-model.number="editor.bbox.x"
-                  type="number"
-                  step="0.001"
-                  min="0"
-                  max="1"
-                  :disabled="bboxLocked"
-                />
-              </label>
-              <label class="annotation-editor__field">
-                <span>Y</span>
-                <input
-                  v-model.number="editor.bbox.y"
-                  type="number"
-                  step="0.001"
-                  min="0"
-                  max="1"
-                  :disabled="bboxLocked"
-                />
-              </label>
-              <label class="annotation-editor__field">
-                <span>宽</span>
-                <input
-                  v-model.number="editor.bbox.width"
-                  type="number"
-                  step="0.001"
-                  min="0.001"
-                  max="1"
-                  :disabled="bboxLocked"
-                />
-              </label>
-              <label class="annotation-editor__field">
-                <span>高</span>
-                <input
-                  v-model.number="editor.bbox.height"
-                  type="number"
-                  step="0.001"
-                  min="0.001"
-                  max="1"
-                  :disabled="bboxLocked"
-                />
-              </label>
-            </div>
-            <p v-if="selectedAnnotation?.status === 'confirmed'" class="annotation-editor__hint">
-              已确认框位置已冻结，先改为候选并保存后再移动。
-            </p>
-
-            <div class="annotation-editor__actions">
-              <template v-if="creating">
-                <button type="button" @click="cancelDraft">取消</button>
-                <button
-                  type="button"
-                  class="is-primary"
-                  :disabled="actionLoading || annotationLocked || !draftBox"
-                  title="保存当前新框"
-                  @click="saveNew"
-                >
-                  保存新增
-                </button>
-              </template>
-              <template v-else>
-                <button
-                  type="button"
-                  class="is-danger"
-                  :disabled="actionLoading || annotationLocked"
-                  title="删除当前标注框"
-                  @click="removeSelected"
-                >
-                  删除
-                </button>
-                <button
-                  type="button"
-                  :disabled="actionLoading || annotationLocked"
-                  @click="rejectSelected"
-                >
-                  拒绝
-                </button>
-                <button
-                  type="button"
-                  :disabled="actionLoading || annotationLocked"
-                  @click="confirmSelected"
-                >
-                  确认
-                </button>
-                <button
-                  type="button"
-                  class="is-primary"
-                  :disabled="actionLoading || annotationLocked"
-                  title="保存当前框的修改"
-                  @click="saveEdit"
-                >
-                  保存修改
-                </button>
-              </template>
-            </div>
-            <p class="annotate-view__hint">
-              拖框内部可移动；改宽高可直接改数值；删框即时生效。
-            </p>
-          </div>
-
-          <p v-else class="annotate-view__hint">点击框或列表项编辑；或点「新增标注」拖框。</p>
 
           <div class="model-result">
             <div class="model-result__head">
@@ -1158,6 +1206,7 @@ onBeforeUnmount(cancelInteraction)
 }
 
 .annotate-view__panel {
+  position: relative;
   display: grid;
   gap: 12px;
   align-content: start;
@@ -1165,6 +1214,62 @@ onBeforeUnmount(cancelInteraction)
   border: 1px solid rgba(0, 0, 0, 0.07);
   border-radius: 16px;
   background: rgba(255, 255, 255, 0.66);
+}
+
+.panel-card {
+  display: grid;
+  gap: 12px;
+}
+
+.panel-card--editor {
+  position: relative;
+}
+
+.annotate-view__panel-sub {
+  margin-top: 3px;
+  color: #a0a6a2;
+  font-size: 10px;
+  font-weight: 300;
+}
+
+.panel-switch-enter-active,
+.panel-switch-leave-active {
+  transition: opacity 0.18s ease, transform 0.2s ease;
+}
+
+.panel-switch-enter-from {
+  opacity: 0;
+  transform: translateX(10px);
+}
+
+.panel-switch-leave-to {
+  opacity: 0;
+  transform: translateX(-10px);
+}
+
+.annotate-view__panel-arrow {
+  position: absolute;
+  top: 50%;
+  right: -27px;
+  z-index: 2;
+  display: grid;
+  width: 22px;
+  height: 46px;
+  place-items: center;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-right: 0;
+  border-radius: 999px 0 0 999px;
+  background: #fff;
+  box-shadow: -2px 0 8px rgba(0, 0, 0, 0.06);
+  color: #5d6561;
+  font-size: 14px;
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.annotate-view__panel-arrow:hover {
+  background: #f3f6f4;
+  color: #16795f;
 }
 
 .annotate-view__panel-head {
@@ -1306,6 +1411,34 @@ onBeforeUnmount(cancelInteraction)
   gap: 8px;
   padding-top: 12px;
   border-top: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.panel-card--editor .annotation-editor {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.annotation-editor__draw {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border: 1px dashed rgba(22, 121, 95, 0.28);
+  border-radius: 10px;
+  background: rgba(22, 121, 95, 0.04);
+  color: #5d6561;
+  font-size: 11px;
+  font-weight: 300;
+}
+
+.annotation-editor__cancel {
+  justify-self: start;
+  padding: 5px 10px;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 999px;
+  background: transparent;
+  color: #5d6561;
+  font-size: 10px;
+  cursor: pointer;
 }
 
 .annotation-editor__field {

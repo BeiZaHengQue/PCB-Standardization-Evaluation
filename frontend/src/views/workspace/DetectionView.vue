@@ -9,7 +9,6 @@ import AsyncState from '../../components/AsyncState.vue'
 import CaptureDialog from '../../components/CaptureDialog.vue'
 import ComputerCameraDialog from '../../components/ComputerCameraDialog.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
-import { annotationSummaryText } from '../../utils/display.js'
 import { formatDate, formatFileSize } from '../../utils/format.js'
 
 const {
@@ -47,6 +46,7 @@ const {
 const takingOffline = ref(false)
 const captureOpen = ref(false)
 const cameraOpen = ref(false)
+const offlineId = ref('')
 const fileInput = ref(null)
 const router = useRouter()
 const gridRef = ref(null)
@@ -163,6 +163,35 @@ function cancelMarquee(event) {
 const feedback = computed(() => actionError.value || actionMessage.value)
 const feedbackTone = computed(() => (actionError.value ? 'error' : 'success'))
 
+const visibleImages = computed(() =>
+  images.value.filter(
+    (image) => !jobs.value.some((job) => job.image_id === image.file_id),
+  ),
+)
+
+const allVisibleSelected = computed(
+  () =>
+    visibleImages.value.length > 0
+    && visibleImages.value.every((image) => isSelected(image.file_id)),
+)
+
+function toggleSelectAll() {
+  if (allVisibleSelected.value) {
+    setSelection([])
+    return
+  }
+  setSelection(visibleImages.value.map((image) => image.file_id))
+}
+
+async function takeKitOffline(kit) {
+  if (!kit?.id || offlineId.value) return
+  if (!window.confirm(`下线「${kit.name}」？下线后回到套件库继续编辑。`)) return
+  offlineId.value = kit.id
+  const ok = await unpublishKit(kit.id)
+  offlineId.value = ''
+  if (ok) actionMessage.value = `已下线「${kit.name}」`
+}
+
 async function openKit(kit) {
   await selectKit(kit.id)
 }
@@ -204,6 +233,18 @@ function showDetail(job) {
   if (!job.record) return
   router.push({
     name: 'workspace-detection-report',
+    params: { kitId: kitId.value, recordId: job.record.id },
+  })
+}
+
+function isReviewPending(job) {
+  return job.record?.review?.status === 'pending'
+}
+
+function showReview(job) {
+  if (!job.record) return
+  router.push({
+    name: 'workspace-detection-review',
     params: { kitId: kitId.value, recordId: job.record.id },
   })
 }
@@ -284,13 +325,26 @@ onMounted(loadAll)
             <p v-if="kit.description" class="detection-kit-card__desc">
               {{ kit.description }}
             </p>
-            <p class="detection-kit-card__meta">
-              标注：{{ annotationSummaryText(kit.annotation_summary) }}
-            </p>
-            <p class="detection-kit-card__meta">
+            <div class="detection-kit-card__actions">
+              <button
+                type="button"
+                class="detection-kit-card__offline"
+                :disabled="offlineId === kit.id"
+                @click.stop="takeKitOffline(kit)"
+              >
+                {{ offlineId === kit.id ? '下线中…' : '下线' }}
+              </button>
+              <button
+                type="button"
+                class="detection-kit-card__enter"
+                @click.stop="openKit(kit)"
+              >
+                进入检测
+              </button>
+            </div>
+            <p class="detection-kit-card__meta is-updated">
               更新：{{ formatDate(kit.updated_at) }}
             </p>
-            <span class="detection-kit-card__enter">进入检测 →</span>
           </div>
         </article>
       </div>
@@ -365,10 +419,20 @@ onMounted(loadAll)
           empty-text="当前套件还没有待测图：在检测页扫码或从电脑上传。"
           @retry="loadPool"
         >
-          <p class="detection-view__pool-hint">
-            套件内待测图共 {{ meta.total }} 张 · 检测记录会保留在套件里
-            <span class="detection-view__pool-tip">按住空白拖动可框选多张</span>
-          </p>
+          <div class="detection-pool-head">
+            <p class="detection-view__pool-hint">
+              套件内待测图共 {{ meta.total }} 张 · 检测记录会保留在套件里
+              <span class="detection-view__pool-tip">按住空白拖动可框选多张</span>
+            </p>
+            <button
+              type="button"
+              class="detection-select-all"
+              :disabled="!visibleImages.length"
+              @click="toggleSelectAll"
+            >
+              {{ allVisibleSelected ? '取消全选' : '全选' }}
+            </button>
+          </div>
           <div
             ref="gridRef"
             class="detection-grid"
@@ -390,7 +454,7 @@ onMounted(loadAll)
             ></div>
 
             <article
-              v-for="image in images"
+              v-for="image in visibleImages"
               :key="image.file_id"
               class="detection-card"
               :class="{ 'is-selected': isSelected(image.file_id) }"
@@ -415,6 +479,9 @@ onMounted(loadAll)
               </div>
             </article>
           </div>
+          <p v-if="images.length && !visibleImages.length" class="detection-view__pool-empty">
+            已提交检测的图片已从列表隐藏。
+          </p>
         </AsyncState>
 
       <section v-if="jobs.length" class="detection-jobs">
@@ -456,6 +523,9 @@ onMounted(loadAll)
                 <p class="detection-job__name">{{ job.filename }}</p>
                 <StatusBadge :status="job.status" />
                 <span v-if="job.deduplicated" class="detection-job__tag">复用原任务</span>
+                <span v-if="isReviewPending(job)" class="detection-job__tag is-review">
+                  待审核
+                </span>
               </div>
               <p class="detection-job__message">
                 {{ job.error?.message || job.message || job.stage || '排队中' }}
@@ -467,14 +537,24 @@ onMounted(loadAll)
                 <span :style="{ width: `${Math.round((job.progress || 0) * 100)}%` }"></span>
               </div>
             </div>
-            <button
-              v-if="job.record"
-              type="button"
-              class="detection-job__detail"
-              @click="showDetail(job)"
-            >
-              查看报告
-            </button>
+            <div class="detection-job__actions">
+              <button
+                v-if="job.record"
+                type="button"
+                class="detection-job__detail"
+                @click="showDetail(job)"
+              >
+                查看报告
+              </button>
+              <button
+                v-if="isReviewPending(job)"
+                type="button"
+                class="detection-job__review"
+                @click="showReview(job)"
+              >
+                人工审核
+              </button>
+            </div>
           </li>
         </ul>
 
@@ -568,8 +648,43 @@ onMounted(loadAll)
 }
 
 .detection-view__pool-hint {
-  margin-bottom: 12px;
+  margin-bottom: 0;
   color: #8a8f8c;
+  font-size: 11px;
+  font-weight: 300;
+}
+
+.detection-pool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.detection-select-all {
+  flex: none;
+  padding: 5px 12px;
+  border: 1px solid rgba(22, 121, 95, 0.28);
+  border-radius: 999px;
+  background: transparent;
+  color: #16795f;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.detection-select-all:hover:not(:disabled) {
+  background: rgba(22, 121, 95, 0.06);
+}
+
+.detection-select-all:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.detection-view__pool-empty {
+  padding: 12px 0;
+  color: #a0a6a2;
   font-size: 11px;
   font-weight: 300;
 }
@@ -667,10 +782,49 @@ onMounted(loadAll)
   font-weight: 300;
 }
 
+.detection-kit-card__meta.is-updated {
+  text-align: right;
+}
+
+.detection-kit-card__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.detection-kit-card__offline,
 .detection-kit-card__enter {
-  margin-top: 3px;
-  color: #16795f;
-  font-size: 11px;
+  min-height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.detection-kit-card__offline {
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  background: transparent;
+  color: #5d6561;
+}
+
+.detection-kit-card__offline:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.detection-kit-card__enter {
+  border: 1px solid #16795f;
+  background: #16795f;
+  color: #fff;
+}
+
+.detection-kit-card__enter:hover {
+  background: #12654f;
+}
+
+.detection-kit-card__offline:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .detection-toolbar {
@@ -940,6 +1094,13 @@ onMounted(loadAll)
   font-size: 10px;
 }
 
+.detection-job__tag.is-review {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(245, 185, 66, 0.16);
+  color: #8a5a17;
+}
+
 .detection-job__message {
   color: #8a8f8c;
   font-size: 11px;
@@ -969,6 +1130,28 @@ onMounted(loadAll)
   color: #111413;
   font-size: 11px;
   cursor: pointer;
+}
+
+.detection-job__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.detection-job__review {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #16795f;
+  border-radius: 999px;
+  background: #16795f;
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.detection-job__review:hover {
+  background: #12654f;
 }
 
 .detection-job__detail:hover:not(:disabled) {

@@ -240,11 +240,13 @@ export function useDetection({ pageSize = 60 } = {}) {
     }
   }
 
-  async function unpublishKit() {
-    if (!kitId.value) return false
+  async function unpublishKit(targetKitId = kitId.value) {
+    const id = targetKitId || kitId.value
+    if (!id) return false
     clearAction()
     try {
-      await kitDetailViewApi.unpublish(kitId.value)
+      await kitDetailViewApi.unpublish(id)
+      await loadKits()
       return true
     } catch (err) {
       actionError.value = err

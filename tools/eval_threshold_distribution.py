@@ -59,6 +59,7 @@ class Sample:
     status: str
     offset_px: float | None
     inlier_ratio: float
+    detail_ratio: float | None = None
 
 
 @dataclass(slots=True)
@@ -268,13 +269,13 @@ def process_kit(
     ]
     gray = cv2.cvtColor(reference, cv2.COLOR_BGR2GRAY)
 
-    # 类别标签：模型在模板矫正图上推理一次。
-    try:
-        detections = detector.detect(reference)
-        class_info = match_classes(ann_boxes, detections, width, height)
-    except DetectorError as exc:
-        result.skipped.append({"reason": f"detector_error: {exc}"})
-        class_info = [("未匹配", False, 0.0) for _ in confirmed]
+    # 类别标签直接取已确认标注的 component_name（2026-11-30 改）。
+    # 以前用模型在模板图上推理再按 IoU 匹配，旧 14 类模型漏检贴片电阻等类别时
+    # 会把大量框标成「未匹配」，按类统计失真；标注类别本来就是人工确认过的。
+    class_info = [
+        (str(item.get("component_name") or "未分类"), True, 1.0)
+        for item in confirmed
+    ]
 
     # 错件模拟在每张待测图上逐框进行：把模板该框的像素替换成板面其他位置的
     # 同尺寸补丁，再和真实待测图比较。随机位置不替换的话，同板重拍处处相似，
@@ -343,6 +344,7 @@ def process_kit(
                     status=evaluation.status,
                     offset_px=evaluation.offset_px,
                     inlier_ratio=inlier_ratio,
+                    detail_ratio=evaluation.detail_ratio,
                 )
             )
 
@@ -388,6 +390,7 @@ def process_kit(
                             status=evaluation.status,
                             offset_px=evaluation.offset_px,
                             inlier_ratio=inlier_ratio,
+                            detail_ratio=evaluation.detail_ratio,
                         )
                     )
 

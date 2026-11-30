@@ -1,4 +1,5 @@
-"""无相机产品全流程自测：标准图 → 板面处理/冻结模板 → 检测 → 报告校验。
+"""无相机产品全流程自测：标准图 → 板面处理 → 自动标注确认 → 发布冻结模板 →
+检测 → 报告校验。
 
 当前产品流程是单张上传，只走公开 HTTP 接口，相机不在身边也能回归。
 必须从下面两种入口里选一个，都不给会直接报错：
@@ -641,17 +642,10 @@ def main() -> int:
                     problems.append("板面处理结果缺少 quad")
                 if not (prepared.get("board") or {}).get("quality", {}).get("passed"):
                     problems.append("板面质量未通过")
-                frozen, _ = request(
-                    base_url,
-                    "POST",
-                    f"/api/v1/kits/{kit_id}/standard-template",
-                    {"preparation_id": prepared["preparation_id"]},
-                )
-                template = frozen["template"]
                 print(
                     f"板面处理 {seconds:.2f}s 矫正图={prepared['width']}x"
                     f"{prepared['height']} {content['content_type']} "
-                    f"{content['bytes']}B template=v{template['version']}"
+                    f"{content['bytes']}B"
                 )
 
                 confirmed = 0
@@ -660,6 +654,23 @@ def main() -> int:
                         base_url, kit_id, run_dir, args.job_timeout
                     )
                     problems.extend(annotation_problems)
+
+                # 2026-11-30：旧的手动冻结接口 standard-template 已删除，
+                # 发布 = 发布检查 + 用最近一次处理结果冻结标准模板。
+                # 自动标注必须在发布前完成（发布后套件锁定，不能改标注）。
+                try:
+                    published, _ = request(
+                        base_url, "POST", f"/api/v1/kits/{kit_id}/publish"
+                    )
+                except ApiError as exc:
+                    blocking = (exc.error or {}).get("details") or {}
+                    problems.append(f"发布失败：{exc} {blocking}")
+                else:
+                    template = (published or {}).get("standard_template") or {}
+                    if not template:
+                        problems.append("发布后缺少 standard_template")
+                    else:
+                        print(f"发布完成 template=v{template.get('version')}")
 
                 detection_image: dict[str, Any] | None = None
                 if args.moving_image is not None:
@@ -759,6 +770,11 @@ def main() -> int:
         if args.keep_kit:
             print(f"套件保留：{kit_id}")
         else:
+            # 发布后的套件处于 ready，删除会被 409 拦下；先下线再删。
+            try:
+                request(base_url, "POST", f"/api/v1/kits/{kit_id}/unpublish")
+            except (ApiError, SystemExit):
+                pass
             try:
                 request(base_url, "DELETE", f"/api/v1/kits/{kit_id}")
                 print(f"已删除临时套件 {kit_id}")

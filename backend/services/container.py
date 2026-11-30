@@ -29,7 +29,12 @@ from backend.storage.kit_store import KitStore
 from backend.storage.trash_store import TrashStore
 from backend.vision.alignment import AlignOptions
 from backend.vision.camera import CameraBackend
-from backend.vision.detector import YoloDetector, first_detector_weights
+from backend.vision.detector import (
+    DetectorAdapter,
+    YoloDetector,
+    first_detector_weights,
+)
+from backend.vision.pcb_pipeline_detector import PcbPipelineDetector
 from backend.vision.polarity import PolarityOptions
 from backend.vision.region_evaluator import RegionEvalOptions
 from backend.vision.scoring import ScoringOptions
@@ -113,16 +118,23 @@ class Container:
                 review_inlier_ratio=settings.align_review_inlier_ratio
             ),
         )
-        weights = first_detector_weights(settings.detector_weight_candidates)
-        detector = (
-            YoloDetector(
-                weights,
-                imgsz=settings.detector_imgsz,
-                conf=settings.detector_conf,
+        if settings.detector_engine == "pcb_yolo":
+            # 模型同事的两级流水线（暖光权重 + 切片 + 分类 + 规则），
+            # 由适配器包一层，保持 DetectorAdapter 接口不变。
+            detector: DetectorAdapter | None = PcbPipelineDetector(
+                settings.detector_pipeline_config_path
             )
-            if weights is not None
-            else None
-        )
+        else:
+            weights = first_detector_weights(settings.detector_weight_candidates)
+            detector = (
+                YoloDetector(
+                    weights,
+                    imgsz=settings.detector_imgsz,
+                    conf=settings.detector_conf,
+                )
+                if weights is not None
+                else None
+            )
         model_result_service = ModelResultService(
             settings, kit_store, registry, artifact_service
         )

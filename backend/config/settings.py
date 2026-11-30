@@ -80,6 +80,14 @@ class Settings:
     # chain_drift 单独按最大闭环残差判定：告警码不分强弱，而真实会话中
     # 16px 级残差已出现肉眼可见错位，7.9px 及以下未见错位。0 表示不按残差复核。
     chain_drift_review_px: float = 10.0
+    # 检测引擎：
+    # - ``yolo``（默认）：旧的整图单模型，按 detector_default_weights 加载；
+    # - ``pcb_yolo``：models/pcb_yolo 的两级流水线（切片候选 + 裁图分类 + 几何规则），
+    #   使用模型同事交付的暖光权重，见 backend/vision/pcb_pipeline_detector.py。
+    # 用 PCB_DETECTOR_ENGINE 切换，默认值保持不变，随时可回退。
+    detector_engine: str = "yolo"
+    # pcb_yolo 引擎的推理配置；None 表示 models/pcb_yolo/configs/pcb_inspect.yaml。
+    detector_pipeline_config: Path | None = None
     # 检测权重文件或目录；None 表示优先用 models/checkpoint 下的默认权重，
     # 缺失时扫描 project_root/models。用 PCB_DETECTOR_WEIGHTS 可显式指定。
     detector_weights: Path | None = None
@@ -104,15 +112,36 @@ class Settings:
     region_eval_enabled: bool = True
     region_pass_score: float = 0.63
     # 按 component_name 覆盖 pass_score，未命中的类别用 region_pass_score。
-    # SolderJoint 在跨板下与错件分布完全重叠，0.40 只是落在真实分布中部，
-    # 结论不可靠，报告由 region_solder_joint_unreliable 告警要求人工复核。
-    # 注意：这四条是按旧的四类结构权重标定的。默认权重换成 14 类元件模型后
-    # 全部不命中，评估阈值统一回退到 region_pass_score，需按新类别重新标定。
+    # 2026-11-30 按 tools/eval_threshold_distribution.py 重新标定：套件
+    # 7441a8d4（编译码显示电路）48 个确认标注 × 60 张同板重拍、9873 个样本，
+    # 每类取「真实 p05 与模拟错件 p95 的中点」。旧的四个英文类名是按四类结构
+    # 权重标的，14 类/22 类模型都不再输出，保留只为兼容历史数据。
+    # 新旧写法同时列上（贴片发光二极管=发光二极管、数码显示屏=数码屏幕等）。
     region_category_pass_scores: tuple[tuple[str, float], ...] = (
+        # 旧四类结构权重产物
         ("SolderJoint", 0.40),
         ("ComponentBody", 0.41),
         ("Lead", 0.52),
         ("MountingHole", 0.50),
+        # 2026-11-30 实测：真实 p05 / 模拟错件 p95
+        ("发光二极管", 0.68),   # 0.875 / 0.487
+        ("贴片发光二极管", 0.68),
+        ("场效应管", 0.67),     # 0.903 / 0.439
+        ("开关", 0.61),         # 0.835 / 0.378
+        ("按钮开关", 0.61),
+        ("拨动开关", 0.61),
+        ("引脚", 0.61),         # 0.851 / 0.359
+        ("排针", 0.61),
+        ("数码屏幕", 0.34),     # 0.491 / 0.183
+        ("数码显示屏", 0.34),
+        ("电容", 0.54),         # 0.609 / 0.469
+        ("电解电容", 0.54),
+        ("瓷片电容", 0.54),
+        ("芯片", 0.55),         # 0.700 / 0.392
+        ("AMS1117", 0.55),
+        ("蜂鸣器", 0.59),       # 0.784 / 0.391
+        ("贴片电阻", 0.63),     # 0.877 / 0.378
+        ("色环电阻", 0.63),
     )
     # 跨板拼接与单应残差实测 0~14.32px（中位 5.1、p90 13.89），小于该量的位移
     # 分不清是形变还是元件偏移，取 15 不报 shifted；同板重拍 3~4px 不受影响。
@@ -126,7 +155,9 @@ class Settings:
     region_polarity_enabled: bool = True
     region_polarity_min_angle_deg: float = 90.0
     region_polarity_bright_level: int = 228
-    region_polarity_categories: tuple[str, ...] = ("电容",)
+    # 同时覆盖旧 14 类写法「电容」和两级流水线的细分「电解电容」；
+    # 瓷片电容无极性、判据也出不了结论，不列入。
+    region_polarity_categories: tuple[str, ...] = ("电容", "电解电容")
     # 装配质量评分（2026-11-18 拍板改为元件扣分制）：
     # 每件满分 100/N，按缺陷严重度扣分，总分 100 − 累计扣分，超过 98 封顶；
     # 四维只展示不参与总分。系数与分档阈值都放在配置里，便于用真实板标定。
@@ -147,19 +178,30 @@ class Settings:
     scoring_severity_shifted_slight: float = 0.3
     # 总分上限（领导要求的 98 分封顶，独立于公式）。
     scoring_score_ceiling: float = 98.0
-    # 有方向元件类别表，按 14 类模型的 component_name 配置；不在表内按无方向处理，
-    # 比对时 0°/180° 取高分。默认表与 backend/vision/scoring.py 保持一致。
+    # 有方向元件类别表：列出「本身有极性/方向要求」的类别，装反判断只对它们生效；
+    # 不在表内的按无方向处理，比对时 0°/180° 取高分、不判装反。
+    # 表的写法必须和模型输出的类名对齐（旧 14 类与两级流水线 22 类都列上），
+    # 但不是把模型能识别的类别全塞进来：贴片电阻、色环电阻、瓷片电容、排针、
+    # 按钮开关本身没有方向要求，列进来反而会误报装反。
     scoring_direction_categories: tuple[str, ...] = (
         "LED灯",
         "发光二极管",
+        "贴片发光二极管",
         "二极管",
+        "贴片二极管",
+        "贴片二级管",
         "电容",
+        "电解电容",
         "芯片",
+        "AMS1117",
         "三极管",
+        "场效应管",
         "蜂鸣器",
         "数码屏幕",
+        "数码显示屏",
         "接口",
         "电源接口",
+        "电源",
     )
     # 可选静态前端目录；显式设置时挂到根路径，和 API 同源。正式前端由
     # 前端同事的 Vue 工程负责，需要托管其构建产物时用 PCB_FRONTEND_DIR 指定。
@@ -210,6 +252,20 @@ class Settings:
             return (self.detector_weights,)
         models_dir = self.project_root / "models"
         return (models_dir / "checkpoint" / self.detector_default_weights, models_dir)
+
+    @property
+    def detector_pipeline_config_path(self) -> Path:
+        """pcb_yolo 引擎的推理配置；未显式配置时用模型目录的默认配置。"""
+
+        if self.detector_pipeline_config is not None:
+            return self.detector_pipeline_config
+        return (
+            self.project_root
+            / "models"
+            / "pcb_yolo"
+            / "configs"
+            / "pcb_inspect.yaml"
+        )
 
     def ensure_directories(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -292,6 +348,12 @@ def load_settings(
         review_warning_codes=_env_codes("PCB_REVIEW_WARNING_CODES"),
         chain_drift_review_px=_env_float("PCB_CHAIN_DRIFT_REVIEW_PX", 10.0),
         align_review_inlier_ratio=_env_float("PCB_ALIGN_REVIEW_INLIER_RATIO", 0.55),
+        detector_engine=(
+            os.environ.get("PCB_DETECTOR_ENGINE", "yolo").strip().lower() or "yolo"
+        ),
+        detector_pipeline_config=_env_optional_path(
+            "PCB_DETECTOR_PIPELINE_CONFIG"
+        ),
         detector_weights=_env_optional_path("PCB_DETECTOR_WEIGHTS"),
         detector_imgsz=_env_int("PCB_DETECTOR_IMGSZ", 1920),
         detector_conf=_env_float("PCB_DETECTOR_CONF", 0.15),
@@ -319,7 +381,7 @@ def load_settings(
             "PCB_REGION_POLARITY_BRIGHT_LEVEL", 228
         ),
         region_polarity_categories=_env_categories(
-            "PCB_REGION_POLARITY_CATEGORIES", ("电容",)
+            "PCB_REGION_POLARITY_CATEGORIES", ("电容", "电解电容")
         ),
         scoring_pass_threshold=_env_float(
             "PCB_SCORING_PASS_THRESHOLD", 60.0

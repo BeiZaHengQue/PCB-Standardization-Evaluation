@@ -92,6 +92,8 @@ class CapabilitiesService:
                 )
 
     def _probe_detector(self) -> dict[str, Any]:
+        if self.settings.detector_engine == "pcb_yolo":
+            return self._probe_pcb_pipeline_detector()
         weights = first_detector_weights(self.settings.detector_weight_candidates)
         if weights is None:
             return {
@@ -112,6 +114,45 @@ class CapabilitiesService:
             "message": f"检测模型可用：{weights.name}",
             "weights": weights.name,
             "imgsz": self.settings.detector_imgsz,
+            "device": _probe_runtime().get("gpu_name") or "cpu",
+        }
+
+    def _probe_pcb_pipeline_detector(self) -> dict[str, Any]:
+        """pcb_yolo 引擎：检查推理配置、权重与推理依赖。"""
+
+        from backend.vision.pcb_pipeline_detector import PcbPipelineDetector
+
+        config = self.settings.detector_pipeline_config_path
+        if not config.is_file():
+            return {
+                "status": "not_ready",
+                "reason_code": "pipeline_config_missing",
+                "message": f"未找到两级流水线配置：{config}",
+            }
+        detector = PcbPipelineDetector(config)
+        weights = detector.weights
+        if weights is None:
+            return {
+                "status": "not_ready",
+                "reason_code": "weights_missing",
+                "message": "两级流水线配置里没有可用的检测权重",
+            }
+        if not detector.available():
+            return {
+                "status": "not_ready",
+                "reason_code": "detector_dependency_missing",
+                "message": (
+                    f"已找到模型权重 {weights.name}，但 ultralytics / PyYAML / "
+                    "Pillow 未安装"
+                ),
+            }
+        return {
+            "status": "available",
+            "reason_code": None,
+            "message": f"两级流水线检测可用：{weights.name}",
+            "weights": weights.name,
+            "engine": "pcb_yolo",
+            "config": str(config),
             "device": _probe_runtime().get("gpu_name") or "cpu",
         }
 

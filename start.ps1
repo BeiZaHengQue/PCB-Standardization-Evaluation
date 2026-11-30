@@ -67,6 +67,11 @@ function Start-Backend {
     if (-not (Test-Path $python)) {
         throw "找不到虚拟环境 Python：$python`n先按 README 创建 .venv 并安装依赖。"
     }
+    # 检测引擎默认走模型同事的两级流水线（切片检测 + 裁图分类 + 几何规则）；
+    # 想回退旧的整图模型：先用 $env:PCB_DETECTOR_ENGINE = 'yolo' 再启动。
+    if (-not $env:PCB_DETECTOR_ENGINE) {
+        $env:PCB_DETECTOR_ENGINE = 'pcb_yolo'
+    }
     if ($MobilePageUrl) {
         if ($MobilePageUrl -notmatch '\{token\}') {
             throw "MobilePageUrl 必须包含 {token} 占位符。"

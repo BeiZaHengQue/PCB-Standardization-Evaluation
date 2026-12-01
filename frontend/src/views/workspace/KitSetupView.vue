@@ -186,7 +186,7 @@ onMounted(load)
           <span class="setup-progress__dot" aria-hidden="true"></span>
           正在对标准图进行板面矫正
         </div>
-        <p class="setup-progress__hint">处理可能需要几十秒，请保持页面打开。</p>
+        <p class="setup-progress__hint">正在矫正，请保持页面打开。</p>
       </div>
     </div>
 

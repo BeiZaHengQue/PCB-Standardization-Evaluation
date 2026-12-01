@@ -98,7 +98,6 @@ onMounted(load)
     <header class="review-head">
       <div>
         <p class="review-head__eyebrow">HUMAN REVIEW</p>
-        <h2 class="review-head__title">人工审核</h2>
         <p class="review-head__meta">
           {{ record?.id ? `记录 ${record.id.slice(0, 8)}` : '' }}
           <span v-if="pending">· 待审核 {{ items.length }} 项</span>

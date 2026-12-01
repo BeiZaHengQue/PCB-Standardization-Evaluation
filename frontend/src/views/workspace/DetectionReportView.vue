@@ -189,7 +189,7 @@ onMounted(load)
 
 .report-shell {
   display: grid;
-  width: min(95%, 1200px);
+  width: min(100%, 1600px);
   gap: 18px;
   margin-inline: auto;
 }

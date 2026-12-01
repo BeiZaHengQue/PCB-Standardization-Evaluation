@@ -363,6 +363,32 @@ function onDeleteKey(event) {
   removeSelected()
 }
 
+function onEnterKey(event) {
+  if (event.key !== 'Enter' || event.repeat || event.isComposing) return
+  if (panelView.value !== 'editor') return
+  if (annotationLocked.value || actionLoading.value || drawMode.value) return
+
+  const target = event.target
+  if (
+    target instanceof HTMLElement
+    && (target.isContentEditable || ['BUTTON', 'A'].includes(target.tagName))
+  ) {
+    return
+  }
+
+  if (creating.value) {
+    if (!draftBox.value) return
+    event.preventDefault()
+    saveNew()
+    return
+  }
+
+  if (selectedAnnotation.value) {
+    event.preventDefault()
+    saveEdit()
+  }
+}
+
 function confirmSelected() {
   if (!annotationLocked.value && selectedAnnotation.value) {
     reviewAnnotations([selectedAnnotation.value.id], 'confirm')
@@ -391,10 +417,14 @@ async function retryAll() {
   await loadKits()
 }
 
-onMounted(() => window.addEventListener('keydown', onDeleteKey))
+onMounted(() => {
+  window.addEventListener('keydown', onDeleteKey)
+  window.addEventListener('keydown', onEnterKey)
+})
 onBeforeUnmount(() => {
   cancelInteraction()
   window.removeEventListener('keydown', onDeleteKey)
+  window.removeEventListener('keydown', onEnterKey)
 })
 </script>
 
@@ -768,7 +798,7 @@ onBeforeUnmount(() => {
                   </template>
                 </div>
                 <p class="annotate-view__hint">
-                  拖框内部可移动；改宽高可直接改数值；Delete 快捷删除。
+                  拖框内部可移动；改宽高可直接改数值；Enter 快捷确认，Delete 快捷删除。
                 </p>
               </div>
 

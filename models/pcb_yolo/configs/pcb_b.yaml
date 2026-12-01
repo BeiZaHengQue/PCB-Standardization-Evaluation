@@ -17,6 +17,6 @@ crop_pad: 0.15
 apply_rules: true
 cross_iou: 0.20
 same_cls_iou: 0.55
-aspect_lo: 0.6        # 长宽比下限：方形误判（如引脚被判色环电阻）在这里被拒
+aspect_lo: 0.8        # 长宽比下限：实测 0.6 拦不住 1.71 的 MOS 引脚误判，0.8 可拦住
 min_side: 6
 device: "0"

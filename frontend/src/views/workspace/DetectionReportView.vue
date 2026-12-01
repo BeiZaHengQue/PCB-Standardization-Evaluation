@@ -250,7 +250,7 @@ onMounted(load)
 .report-body {
   display: grid;
   width: 100%;
-  grid-template-columns: minmax(0, 1fr) 370px;
+  grid-template-columns: minmax(0, 1fr) 410px;
   align-items: start;
   justify-content: space-between;
   column-gap: 120px;

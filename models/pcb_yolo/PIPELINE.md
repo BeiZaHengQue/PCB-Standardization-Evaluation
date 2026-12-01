@@ -433,7 +433,7 @@ yolo export model=runs/pcb_det/weights/best.pt format=engine imgsz=640 quantize=
 | 图片 / 框 | 14 张（train 11 / val 3）/ 192 框 | 35 张（train 28 / val 7）/ 1887 框 |
 | 数据特点 | 高清整板照，元件 **150~290 px**，画面几乎被板占满 | 混合来源（整板照+微距），贴片元件 **15~60 px**，板型多 |
 | 类别 | 15 类有标注 | 22 类 |
-| 检测权重 | `PcbA-Yolo26n-640-174-Best.pt` | `PcbB-Yolo26n-640-200-Best.pt` |
+| 检测权重 | `PcbA-Yolo26n-640-174-Best.pt` | `PcbB-Yolo26n-960-163-Best.pt` |
 | 分类权重 | `PcbA-Cls-224-80-Best.pt` | `PcbB-Cls-224-80-Best.pt` |
 | 配置 | `configs/pcb_a.yaml` | `configs/pcb_b.yaml` |
 | 几何先验 | `rules_a.json` | `rules_b.json` |
@@ -442,12 +442,12 @@ yolo export model=runs/pcb_det/weights/best.pt format=engine imgsz=640 quantize=
 
 | | A 组 | B 组 |
 |---|---|---|
-| 检测 mAP50 / mAP50-95 | **0.979 / 0.766** | 0.704 / 0.511 |
+| 检测 mAP50 / mAP50-95 | **0.979 / 0.766** | 0.702 / 0.528 |
 | 检测 P / R | 0.890 / 0.836 | 0.887 / 0.672 |
 | L2 分类 top-1 | 0.963 | 0.948 |
-| **两阶段召回** | **1.000** | **0.917** |
-| **端到端「检出且类别对」** | **0.963** | **0.852** |
-| 误报 / 板 | **0** | 16 个 / 7 张 ≈ 2.3 |
+| **两阶段召回** | **1.000** | **0.938** |
+| **端到端「检出且类别对」** | **0.963** | **0.872** |
+| 误报 / 板 | **0** | 10 个 / 7 张 ≈ 1.4 |
 
 > A 组只有 3 张 val（27 个框），指标很乐观；B 组 7 张 val（290 个框）更有代表性。
 
@@ -540,3 +540,30 @@ python eval_two_stage.py --dataset dataset_b --det runs/pcb_b_det/weights/best.p
 - 现场拍的是**整板高清照**（板占满画面、元件大）→ 用 A 组，指标最好（0.963）。
 - 现场是**混合来源、板型多变、贴片元件很小** → 用 B 组，召回 0.917、误报 2.3/板。
 - 两者合训会互相拉扯（尺度与类别分布差异大），**不要合并**成一套；需要覆盖更多板型就继续扩 B 组。
+
+### 14.7 精度提升实验（2026-12-01，B 组）
+
+B 组原来是 0.917 召回 / 0.852 类别 / 2.3 误报每板。试了四类手段：
+
+| 手段 | 结果 | 结论 |
+|---|---|---|
+| 调 `conf1`/`conf2`/`cross_iou`（16 组） | F1 0.883~0.890，几乎不动 | 后处理已到顶，别在这上面花时间 |
+| 推理 `imgsz 800`（640 模型） | 召回不变、误报 16→21 | 无效，还更慢 |
+| **训练 + 推理 `imgsz 960`** | mAP50-95 **0.511 → 0.528**，召回 **0.917 → 0.938**，类别 **0.852 → 0.872** | ✅ 有效，小元件细节保住了 |
+| 960 模型配 `conf1=0.14` + `cross_iou=0.20` | 误报 **17 → 10**（2.4 → 1.4 每板），召回不变 0.938 | ✅ 采纳 |
+
+最终 B 组：**召回 0.938 / 类别 0.872 / 误报 1.4 每板**（7 张 val / 290 框），
+权重 `PcbB-Yolo26n-960-163-Best.pt`（best@124），配置 `configs/pcb_b.yaml`（`imgsz: 960`）。
+
+仍为 0 的少样本类没变（`三极管`、`接口`、`电容`、`二极管`，各 4~23 个实例）——
+它们的瓶颈是**标注量**，不是分辨率，只能靠补数据。
+
+复现：
+
+```powershell
+python train.py --data dataset_b/data.yaml --model yolo26n.pt --epochs 200 --batch 4 `
+  --imgsz 960 --seq-scan --name pcb_b_det960
+python sweep_thresholds.py --dataset dataset_b `
+  --det runs/pcb_b_det960/weights/best.pt --cls runs/pcb_b_cls/weights/best.pt --priors rules_b.json `
+  --tile 0 --imgsz 960 --conf1 0.10 0.14 0.16 --cross 0.10 0.20
+```

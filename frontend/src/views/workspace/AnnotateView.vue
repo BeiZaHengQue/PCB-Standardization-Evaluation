@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAnnotate } from '../../composables/useAnnotate.js'
 import { fileUrl } from '../../api/client.js'
@@ -335,6 +335,34 @@ async function removeSelected() {
   if (removed) panelView.value = 'list'
 }
 
+function onDeleteKey(event) {
+  if (event.key !== 'Delete' || event.repeat) return
+  if (panelView.value !== 'editor') return
+  if (
+    creating.value
+    || drawMode.value
+    || annotationLocked.value
+    || actionLoading.value
+    || !selectedAnnotation.value
+  ) {
+    return
+  }
+
+  const target = event.target
+  if (
+    target instanceof HTMLElement
+    && (
+      target.isContentEditable
+      || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
+    )
+  ) {
+    return
+  }
+
+  event.preventDefault()
+  removeSelected()
+}
+
 function confirmSelected() {
   if (!annotationLocked.value && selectedAnnotation.value) {
     reviewAnnotations([selectedAnnotation.value.id], 'confirm')
@@ -363,7 +391,11 @@ async function retryAll() {
   await loadKits()
 }
 
-onBeforeUnmount(cancelInteraction)
+onMounted(() => window.addEventListener('keydown', onDeleteKey))
+onBeforeUnmount(() => {
+  cancelInteraction()
+  window.removeEventListener('keydown', onDeleteKey)
+})
 </script>
 
 <template>
@@ -510,7 +542,15 @@ onBeforeUnmount(cancelInteraction)
                 <span v-if="annotation.value" class="bbox__extra">{{ annotation.value }}</span>
               </span>
             </button>
-            <div v-if="draftBox" class="bbox bbox--draft" :style="boxStyle(draftBox)" />
+            <div
+              v-if="draftBox"
+              class="bbox bbox--draft"
+              :class="{
+                'bbox--drawing': drawing,
+                'bbox--defining': creating,
+              }"
+              :style="boxStyle(draftBox)"
+            />
             <p v-if="drawMode || creating" class="annotate-canvas__hint">{{ drawingHint }}</p>
           </div>
         </div>
@@ -728,7 +768,7 @@ onBeforeUnmount(cancelInteraction)
                   </template>
                 </div>
                 <p class="annotate-view__hint">
-                  拖框内部可移动；改宽高可直接改数值；删框即时生效。
+                  拖框内部可移动；改宽高可直接改数值；Delete 快捷删除。
                 </p>
               </div>
 
@@ -1164,7 +1204,7 @@ onBeforeUnmount(cancelInteraction)
 }
 
 .bbox--confirmed {
-  color: #16795f;
+  color: #e8791e;
 }
 
 .bbox--candidate {
@@ -1185,10 +1225,24 @@ onBeforeUnmount(cancelInteraction)
 }
 
 .bbox--draft {
+  border-width: 3px;
   border-style: dashed;
-  color: #16795f;
-  background: rgba(22, 121, 95, 0.08);
+  background: transparent;
   pointer-events: none;
+}
+
+.bbox--drawing {
+  border-color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.35),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+}
+
+.bbox--defining {
+  border-color: #f2b705;
+  background: rgba(242, 183, 5, 0.14);
+  box-shadow: 0 0 0 1px rgba(242, 183, 5, 0.35);
 }
 
 .bbox.is-moving {

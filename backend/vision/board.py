@@ -115,6 +115,9 @@ class BoardOptions:
     min_side_pixels: int = 48
     max_output_dimension: int = 8000
     max_output_pixels: int = 24_000_000
+    # 矫正图目标宽度（像素）；0 保持原图尺度。2026-12-01 起标准模板与
+    # 待测板统一到同一宽度，避免拍摄距离不同导致评估前缩放、细节丢失。
+    target_width: int = 0
 
 
 @dataclass(slots=True)
@@ -666,6 +669,9 @@ def _rectified_size(
         scale = min(scale, opts.max_output_dimension / longest)
     if width * height * scale * scale > opts.max_output_pixels:
         scale = min(scale, math.sqrt(opts.max_output_pixels / (width * height)))
+    if opts.target_width > 0 and width > 0:
+        # 目标宽度优先：模板与待测统一尺度，后续对齐只做几何变换。
+        scale = opts.target_width / width
     if scale < 0.05:
         return None
 

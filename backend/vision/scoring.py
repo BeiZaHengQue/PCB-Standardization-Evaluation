@@ -107,10 +107,14 @@ class ScoringOptions:
     )
     flip_margin: float = 0.05
     missing_detail_ratio: float = 0.35
+    # 纹理极低（<该值）说明该位置基本是空焊盘，直接判漏装，不必再等
+    # 中心色/焊点证据；排针类实测最低约 0.11，不会被这条误伤。
+    missing_detail_hard_ratio: float = 0.10
     # 按类匹配阈值（与元件评估同一个表），用于判定错装候选是否真的像该类别。
     category_pass_scores: Mapping[str, float] = field(default_factory=dict)
     # 错装识别：候选最高分要过对方阈值，且与次高分差达到该值才判错装。
-    wrong_gap: float = 0.05
+    # 2026-12-01 实测 0.05 会把接口误认成电解电容（gap 0.14）之类，提到 0.20。
+    wrong_gap: float = 0.20
     # 漏装证据：框中心与板面背景色的 Lab 色差低于该值判漏装。
     missing_center_delta: float = 20.0
     # 待审核项占总数超过该比例时，判定为环境/采集不可靠，整张不进逐项审核；
@@ -437,17 +441,38 @@ def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
             and wrong_gap is not None
             and float(wrong_gap) >= options.wrong_gap
         )
-        # detail 明显正常（>=0.8）时不看中心色：元件还在，只是中心颜色贴近板面。
-        missing_confirmed = (
+        # 漏焊/漏装：焊点明显减少（标准 >=2 个，待测少一个）直接判漏装；
+        # 否则纹理低必须同时中心接近板色，避免排针/接口这类纹理天然低的
+        # 在位元件被误判成漏装（2026-12-01 实测）。
+        solder_ref = item.get("solder_points_ref")
+        solder_moving = item.get("solder_points_moving")
+        solder_short = (
+            solder_ref is not None
+            and solder_moving is not None
+            and int(solder_ref) >= 2
+            and int(solder_moving) < int(solder_ref)
+        )
+        center_near_board = (
+            center_delta is not None
+            and float(center_delta) < options.missing_center_delta
+        )
+        # 焊点数量受光照/反光影响大（实测同件 5/4、3/1 波动），只能作为
+        # 「纹理也明显低」时的补充证据，不能单独判漏装。
+        low_detail = (
             detail_ratio is not None
-            and (
-                float(detail_ratio) < options.missing_detail_ratio
-                or (
-                    float(detail_ratio) < 0.8
-                    and center_delta is not None
-                    and float(center_delta) < options.missing_center_delta
-                )
+            and float(detail_ratio) < options.missing_detail_ratio
+        )
+        missing_confirmed = (
+            (
+                detail_ratio is not None
+                and float(detail_ratio) < options.missing_detail_hard_ratio
             )
+            or (
+                detail_ratio is not None
+                and float(detail_ratio) < 0.8
+                and center_near_board
+            )
+            or (solder_short and low_detail)
         )
         if wrong_confirmed:
             identity_correct = False

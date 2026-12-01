@@ -28,6 +28,7 @@ from backend.storage.job_store import JobStore
 from backend.storage.kit_store import KitStore
 from backend.storage.trash_store import TrashStore
 from backend.vision.alignment import AlignOptions
+from backend.vision.board import BoardOptions
 from backend.vision.camera import CameraBackend
 from backend.vision.detector import (
     DetectorAdapter,
@@ -99,7 +100,10 @@ class Container:
         capabilities_service = CapabilitiesService(settings, camera_service)
 
         preparation_service = PreparationService(
-            kit_store, image_service, artifact_service
+            kit_store,
+            image_service,
+            artifact_service,
+            options=BoardOptions(target_width=settings.board_target_width),
         )
         template_service = TemplateService(
             kit_service,
@@ -156,6 +160,10 @@ class Container:
             ),
             flip_margin=settings.scoring_flip_margin,
             missing_detail_ratio=settings.scoring_missing_detail_ratio,
+            missing_detail_hard_ratio=(
+                settings.scoring_missing_detail_hard_ratio
+            ),
+            wrong_gap=settings.scoring_wrong_gap,
             category_pass_scores=dict(
                 settings.region_category_pass_scores
             ),

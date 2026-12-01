@@ -204,6 +204,7 @@ def _item(record: dict[str, Any], result: RegionEvaluation) -> dict[str, Any]:
         "flipped_score": result.flipped_score,
         "detail_ratio": result.detail_ratio,
         "offset_px": result.offset_px,
+        "rotation_deg": result.rotation_deg,
         # 电解电容白条纹极角判装反；判不了时为 None。
         "polarity_mismatch": result.polarity_mismatch,
         # 错装识别与漏装证据，供评分判定链使用。
@@ -211,6 +212,8 @@ def _item(record: dict[str, Any], result: RegionEvaluation) -> dict[str, Any]:
         "wrong_score": result.wrong_score,
         "wrong_gap": result.wrong_gap,
         "center_delta": result.center_delta,
+        "solder_points_ref": result.solder_points_ref,
+        "solder_points_moving": result.solder_points_moving,
         "reason": result.reason,
     }
 

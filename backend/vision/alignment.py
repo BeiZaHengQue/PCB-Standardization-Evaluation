@@ -56,6 +56,10 @@ class AlignOptions:
     ransac_threshold: float = 5.0
     # 变换后的测试图与标准图的重叠面积至少占标准图的比例。
     min_overlap_ratio: float = 0.05
+    # SIFT 内点偏低时用 ECC 精修平移/旋转，兜住弱纹理或光照差异大的图；
+    # 内点本来就高（>=触发线）的图不跑，避免破坏稳定对齐。
+    ecc_refine: bool = True
+    ecc_trigger_inlier_ratio: float = 0.70
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,6 +305,8 @@ def align_to_reference(
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=(0, 0, 0),
     )
+    if opts.ecc_refine and inlier_ratio < opts.ecc_trigger_inlier_ratio:
+        aligned = _ecc_refine(reference_bgr, aligned)
 
     reprojection_error = _reprojection_error(
         moving_points[inlier_mask],
@@ -401,6 +407,68 @@ def _detect_features(
     )
     sift = cv2.SIFT_create(nfeatures=max_features)
     return sift.detectAndCompute(enhanced, None)
+
+
+def _ecc_refine(
+    reference_bgr: np.ndarray, aligned_bgr: np.ndarray
+) -> np.ndarray:
+    """对已对齐的图做 ECC 平移/旋转精修；失败时原样返回。
+
+    在降采样灰度上求解，再换算回原分辨率。ECC 对曝光差异敏感，先做
+    CLAHE + 归一化；用欧氏变换（平移+旋转），不引入额外尺度自由度。
+    """
+
+    reference_gray = cv2.cvtColor(reference_bgr, cv2.COLOR_BGR2GRAY)
+    moving_gray = cv2.cvtColor(aligned_bgr, cv2.COLOR_BGR2GRAY)
+    height, width = reference_gray.shape[:2]
+    longest = max(height, width)
+    scale = 1200.0 / longest if longest > 1200 else 1.0
+    if scale < 1.0:
+        size = (max(1, int(round(width * scale))), max(1, int(round(height * scale))))
+        reference_gray = cv2.resize(
+            reference_gray, size, interpolation=cv2.INTER_AREA
+        )
+        moving_gray = cv2.resize(
+            moving_gray, size, interpolation=cv2.INTER_AREA
+        )
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    reference_gray = clahe.apply(reference_gray)
+    moving_gray = clahe.apply(moving_gray)
+    warp = np.eye(2, 3, dtype=np.float32)
+    criteria = (
+        cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT,
+        200,
+        1e-5,
+    )
+    try:
+        cv2.findTransformECC(
+            reference_gray.astype(np.float32),
+            moving_gray.astype(np.float32),
+            warp,
+            cv2.MOTION_EUCLIDEAN,
+            criteria,
+            None,
+            5,
+        )
+    except cv2.error:
+        logger.debug("ECC 精修失败，保留原对齐结果")
+        return aligned_bgr
+
+    scale_matrix = np.array(
+        [[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, 1.0]]
+    )
+    warp_full = (
+        np.linalg.inv(scale_matrix)
+        @ np.vstack([warp, [0.0, 0.0, 1.0]])
+        @ scale_matrix
+    )
+    return cv2.warpPerspective(
+        aligned_bgr,
+        warp_full,
+        (width, height),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
 
 
 def _match_features(

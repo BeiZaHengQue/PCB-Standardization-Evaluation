@@ -134,7 +134,9 @@ class Settings:
         ("按钮开关", 0.61),
         ("拨动开关", 0.61),
         ("引脚", 0.61),         # 0.851 / 0.359
-        ("排针", 0.61),
+        # 2026-12-01 实测 B 组整图：同板重拍真实排针 0.35~0.60，
+        # 0.61 会把在位排针全判不合格；先降到 0.35，后续用焊点判据替代。
+        ("排针", 0.35),
         ("数码屏幕", 0.34),     # 0.491 / 0.183
         ("数码显示屏", 0.34),
         ("电容", 0.54),         # 0.609 / 0.469
@@ -145,14 +147,33 @@ class Settings:
         ("蜂鸣器", 0.59),       # 0.784 / 0.391
         ("贴片电阻", 0.63),     # 0.877 / 0.378
         ("色环电阻", 0.63),
+        # 2026-12-01 实测同板真实接口 0.43~0.54；0.63 会误进错装识别。
+        ("接口", 0.42),
     )
     # 跨板拼接与单应残差实测 0~14.32px（中位 5.1、p90 13.89），小于该量的位移
     # 分不清是形变还是元件偏移，取 15 不报 shifted；同板重拍 3~4px 不受影响。
     region_shift_px: float = 15.0
     # 按类别的偏移合格线（像素）；未命中的类别用 region_shift_px。
-    # 斜拍时有高度的元件会产生投影偏移（高件实测 17~42px），可按类别放宽；
-    # 放宽会漏判真实偏移，默认空表，等真实板标定后再填。
-    region_category_shift_px: tuple[tuple[str, float], ...] = ()
+    # 斜拍时有高度的元件会产生投影偏移（2026-12-01 实测 8 张同板图：
+    # 矮件贴片电阻/LED/瓷片电容 0~1.4px，高件 15~35px），按类别放宽；
+    # 放宽会漏判高件真实偏移，先保演示，后续用垂直拍摄或视差补偿根治。
+    region_category_shift_px: tuple[tuple[str, float], ...] = (
+        ("拨动开关", 25.0),
+        ("按钮开关", 25.0),
+        ("芯片", 25.0),
+        ("电解电容", 40.0),
+        ("数码显示屏", 25.0),
+        ("数码屏幕", 25.0),
+        ("接口", 25.0),
+        ("排针", 30.0),
+        ("电源", 25.0),
+        ("电源接口", 25.0),
+        ("场效应管", 20.0),
+        ("蜂鸣器", 20.0),
+    )
+    # 板面矫正图目标宽度（像素）；0 保持原图尺度。模板与待测统一后，
+    # 拍摄距离不同也不会在评估前被缩放丢细节。
+    board_target_width: int = 1774
     region_min_size_px: int = 8
     # 参考框内近黑像素占比达到该比例即判为板外黑边，不参与结论。
     # 实测板内框 0~0.03，板边/四角框 0.49~0.77，取 0.3 留出余量。
@@ -173,6 +194,11 @@ class Settings:
     scoring_flip_margin: float = 0.05
     # 待测与标准的细节强度比低于该值判漏装；尚无真实漏装样本标定，先用 0.35。
     scoring_missing_detail_ratio: float = 0.35
+    # 纹理极低（<该值）直接判漏装；排针实测最低约 0.11，不会被误伤。
+    scoring_missing_detail_hard_ratio: float = 0.10
+    # 错装候选与次高分的差门槛；0.05 实测误判明显（接口认成电解电容 0.14、
+    # 数码屏认成贴片电阻 0.05~0.08），提高到 0.10 再判错装。
+    scoring_wrong_gap: float = 0.20
     # 偏移分档：超过 slight 扣 0.3，超过 obvious 扣 0.5；四维位置合格线仍是
     # region_shift_px。两档阈值尚未用真实板标定。
     scoring_shift_slight_px: float = 8.0
@@ -209,6 +235,8 @@ class Settings:
         "接口",
         "电源接口",
         "电源",
+        "光敏电阻",
+        "电位器",
     )
     # 可选静态前端目录；显式设置时挂到根路径，和 API 同源。正式前端由
     # 前端同事的 Vue 工程负责，需要托管其构建产物时用 PCB_FRONTEND_DIR 指定。
@@ -383,6 +411,7 @@ def load_settings(
         region_category_shift_px=_env_category_scores(
             "PCB_REGION_CATEGORY_SHIFT_PX", ()
         ),
+        board_target_width=_env_int("PCB_BOARD_TARGET_WIDTH", 1774),
         region_min_size_px=_env_int("PCB_REGION_MIN_SIZE_PX", 8),
         region_outside_dark_ratio=_env_float(
             "PCB_REGION_OUTSIDE_DARK_RATIO", 0.3
@@ -404,6 +433,10 @@ def load_settings(
         scoring_missing_detail_ratio=_env_float(
             "PCB_SCORING_MISSING_DETAIL_RATIO", 0.35
         ),
+        scoring_missing_detail_hard_ratio=_env_float(
+            "PCB_SCORING_MISSING_DETAIL_HARD_RATIO", 0.10
+        ),
+        scoring_wrong_gap=_env_float("PCB_SCORING_WRONG_GAP", 0.20),
         scoring_shift_slight_px=_env_float(
             "PCB_SCORING_SHIFT_SLIGHT_PX", 8.0
         ),

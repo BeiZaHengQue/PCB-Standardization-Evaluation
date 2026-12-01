@@ -84,6 +84,13 @@ class RegionEvalOptions:
     search_padding_ratio: float = 1.0 / 3.0
     search_min_px: int = 10
     search_max_px: int = 240
+    # 平面旋转搜索范围与步长（2026-12-01）：相机没摆平会让元件整体转动，
+    # 只比平移会把旋转件误判成偏移。0 关闭多角度匹配。
+    max_rotation_deg: float = 10.0
+    rotation_step_deg: float = 2.0
+    # 匹配前把搜索窗直方图匹配到模板。实测对光照差异大的图反而更差
+    # （窗口含背景，直方图不匹配），默认关闭，留作实验开关。
+    match_histograms: bool = False
     dark_pixel_level: int = 25
     bright_pixel_level: int = 245
     outside_dark_ratio: float = 0.3
@@ -117,6 +124,8 @@ class RegionEvaluation:
     # 最佳匹配相对原框的像素平移；证据图用它定位待测 patch。
     dx: int = 0
     dy: int = 0
+    # 最佳匹配的平面旋转角（度）；2026-12-01 起多角度匹配输出，暂只记录。
+    rotation_deg: float | None = None
     # 模板旋转 180° 后的最高匹配分；用于判定装反，不参与本模块状态。
     flipped_score: float | None = None
     # 待测 patch 与标准 patch 的细节强度比（Laplacian 方差之比）。
@@ -130,6 +139,9 @@ class RegionEvaluation:
     wrong_gap: float | None = None
     # 漏装证据：框中心区域与板面背景色的 Lab 色差。
     center_delta: float | None = None
+    # 焊点连通域数量（标准 patch / 待测 patch）；漏焊时待测明显少于标准。
+    solder_points_ref: int | None = None
+    solder_points_moving: int | None = None
 
 
 def evaluate_regions(
@@ -236,6 +248,7 @@ def _evaluate_one(
     search = moving[search_y0:search_y1, search_x0:search_x1]
 
     flipped_score: float | None = None
+    rotation_deg: float | None = None
     if (
         search.shape[0] < reference_patch.shape[0]
         or search.shape[1] < reference_patch.shape[1]
@@ -245,16 +258,15 @@ def _evaluate_one(
         match_x, match_y = x0, y0
         offset_x = offset_y = 0
         score = 0.0
+        rotation_deg = 0.0
     else:
         template = _maybe_enhance(reference_patch, options, clahe)
         window = _maybe_enhance(search, options, clahe)
-        scores = cv2.matchTemplate(
-            window, template, cv2.TM_CCOEFF_NORMED
+        if options.match_histograms:
+            window = _match_histograms(window, template)
+        score, best, rotation_deg = _best_rotated_match(
+            window, template, reference_patch, options, clahe
         )
-        # 平坦区域可能产生 NaN/inf，统一压成“不可信”的低分。
-        scores = np.nan_to_num(scores, nan=-1.0, posinf=-1.0, neginf=-1.0)
-        _, max_score, _, best = cv2.minMaxLoc(scores)
-        score = float(max_score)
         best_x = search_x0 + best[0]
         best_y = search_y0 + best[1]
         match_x, match_y = best_x, best_y
@@ -281,6 +293,8 @@ def _evaluate_one(
     )
 
     detail_ratio = _detail_ratio(reference_patch, moving_patch)
+    solder_ref = _solder_points(reference_patch)
+    solder_moving = _solder_points(moving_patch)
     offset = float(np.hypot(offset_x, offset_y))
     pass_score = float(
         options.category_pass_scores.get(component_name, options.pass_score)
@@ -299,6 +313,7 @@ def _evaluate_one(
                 reason="shift_exceeds_threshold",
                 dx=int(offset_x),
                 dy=int(offset_y),
+                rotation_deg=rotation_deg,
                 flipped_score=flipped_score,
                 detail_ratio=detail_ratio,
                 polarity_mismatch=polarity,
@@ -312,6 +327,7 @@ def _evaluate_one(
             reason=None,
             dx=int(offset_x),
             dy=int(offset_y),
+            rotation_deg=rotation_deg,
             flipped_score=flipped_score,
             detail_ratio=detail_ratio,
             polarity_mismatch=polarity,
@@ -334,6 +350,7 @@ def _evaluate_one(
         reason="appearance_differs",
         dx=int(offset_x),
         dy=int(offset_y),
+        rotation_deg=rotation_deg,
         flipped_score=flipped_score,
         detail_ratio=detail_ratio,
         polarity_mismatch=polarity,
@@ -341,6 +358,8 @@ def _evaluate_one(
         wrong_score=wrong_score,
         wrong_gap=wrong_gap,
         center_delta=center_delta,
+        solder_points_ref=solder_ref,
+        solder_points_moving=solder_moving,
     )
 
 
@@ -511,6 +530,81 @@ def _polarity_result(
     )
 
 
+def _match_histograms(
+    source: np.ndarray, reference: np.ndarray
+) -> np.ndarray:
+    """把 source 的灰度直方图映射到 reference，压掉曝光/色调差异。"""
+
+    if source.ndim != 2 or reference.ndim != 2:
+        return source
+    source_hist = cv2.calcHist([source], [0], None, [256], [0, 256])
+    reference_hist = cv2.calcHist([reference], [0], None, [256], [0, 256])
+    source_cdf = np.cumsum(source_hist) / max(1.0, float(source_hist.sum()))
+    reference_cdf = np.cumsum(reference_hist) / max(
+        1.0, float(reference_hist.sum())
+    )
+    lut = np.interp(source_cdf, reference_cdf, np.arange(256))
+    return cv2.LUT(source, lut.astype(np.uint8))
+
+
+def _rotate_patch(patch: np.ndarray, angle_deg: float) -> np.ndarray:
+    """围绕 patch 中心旋转，尺寸不变；边缘用复制填充避免黑边干扰。"""
+
+    height, width = patch.shape[:2]
+    matrix = cv2.getRotationMatrix2D(
+        (width / 2.0, height / 2.0), angle_deg, 1.0
+    )
+    return cv2.warpAffine(
+        patch,
+        matrix,
+        (width, height),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+
+
+def _best_rotated_match(
+    window: np.ndarray,
+    template: np.ndarray,
+    raw_patch: np.ndarray,
+    options: RegionEvalOptions,
+    clahe: cv2.CLAHE | None,
+) -> tuple[float, tuple[int, int], float]:
+    """在 ±max_rotation_deg 内找最佳旋转角。
+
+    0° 直接用增强后的原模板，避免插值造成分数下降；其余角度旋转原始
+    patch 后再增强。返回 (最高分, 最佳位置, 角度)。
+    """
+
+    best_score = -1.0
+    best_pos = (0, 0)
+    best_angle = 0.0
+    angles = [0.0]
+    if options.max_rotation_deg > 0 and options.rotation_step_deg > 0:
+        steps = int(
+            round(options.max_rotation_deg / options.rotation_step_deg)
+        )
+        angles = [
+            index * options.rotation_step_deg
+            for index in range(-steps, steps + 1)
+        ]
+    for angle in angles:
+        if angle == 0.0:
+            candidate = template
+        else:
+            candidate = _maybe_enhance(
+                _rotate_patch(raw_patch, angle), options, clahe
+            )
+        scores = cv2.matchTemplate(window, candidate, cv2.TM_CCOEFF_NORMED)
+        scores = np.nan_to_num(scores, nan=-1.0, posinf=-1.0, neginf=-1.0)
+        _, max_score, _, best = cv2.minMaxLoc(scores)
+        if float(max_score) > best_score:
+            best_score = float(max_score)
+            best_pos = best
+            best_angle = angle
+    return best_score, best_pos, best_angle
+
+
 def _peak_flipped_score(
     window: np.ndarray,
     template: np.ndarray,
@@ -524,6 +618,39 @@ def _peak_flipped_score(
     scores = cv2.matchTemplate(window, flipped, cv2.TM_CCOEFF_NORMED)
     scores = np.nan_to_num(scores, nan=-1.0, posinf=-1.0, neginf=-1.0)
     return round(float(np.max(scores)), 4)
+
+
+def _solder_points(patch: np.ndarray) -> int | None:
+    """统计 patch 内亮银色焊点的连通域数量。
+
+    焊锡在 HSV 里是「亮度高、饱和度低」的区域；两块焊盘正常会是 2 个
+    连通域，漏焊一端只剩 1 个（或连成长条）。判不了时返回 None，由上层
+    退回纹理判据。
+    """
+
+    if patch is None or patch.size == 0:
+        return None
+    if patch.ndim == 2:
+        gray = patch
+        bright = (gray >= 140).astype(np.uint8) * 255
+    else:
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        bright = (
+            (hsv[:, :, 2] >= 140) & (hsv[:, :, 1] <= 90)
+        ).astype(np.uint8) * 255
+    kernel = np.ones((3, 3), np.uint8)
+    bright = cv2.morphologyEx(bright, cv2.MORPH_OPEN, kernel)
+    count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(
+        bright, 8
+    )
+    min_area = max(10, int(patch.shape[0] * patch.shape[1] * 0.008))
+    return int(
+        sum(
+            1
+            for index in range(1, count)
+            if stats[index, cv2.CC_STAT_AREA] >= min_area
+        )
+    )
 
 
 def _detail_ratio(

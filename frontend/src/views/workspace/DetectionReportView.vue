@@ -264,7 +264,7 @@ onMounted(load)
   top: 50px;
   display: grid;
   height: auto;
-  max-height: 650px;
+  max-height: calc(100svh - 300px);
   grid-template-rows: auto auto;
   gap: 12px;
   overflow-y: auto;
@@ -470,7 +470,7 @@ onMounted(load)
 .defect-list {
   display: grid;
   min-height: 0;
-  max-height: 220px;
+  max-height: none;
   gap: 2px;
   margin: 0;
   padding: 0;

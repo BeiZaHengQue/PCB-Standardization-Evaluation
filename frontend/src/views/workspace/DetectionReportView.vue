@@ -470,7 +470,7 @@ onMounted(load)
 .defect-list {
   display: grid;
   min-height: 0;
-  max-height: 220px;
+  max-height: 360px;
   gap: 2px;
   margin: 0;
   padding: 0;

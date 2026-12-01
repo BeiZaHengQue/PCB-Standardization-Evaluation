@@ -66,3 +66,6 @@ htmlcov/
 tests/tests img/
 # 本地收尾清单（不跟踪）
 docs/收尾清单_*.md
+
+# 手动 yolo predict 的临时产物
+models/checkpoint/runs/

@@ -12,33 +12,18 @@
 > 数据只有 17 张图 / 22 类（13 类 <20 实例），这个数字是**当前数据量下的上限附近**，
 > 换全新板型会下降。补数据流程见第 7 节。
 
-**文档分工**：本文讲架构与取舍理由；**逐步操作命令与验收标准见 [WORKFLOW.md](WORKFLOW.md)**。
-
-**在仓库里的位置**
-
-```text
-models/
-├─ checkpoint/                                   # 权重（Git LFS），整个仓库只此一份
-└─ pcb_yolo/                                     # 本流程代码与文档
-   ├─ pcb_api.py  pipeline.py  rules.py  …
-   ├─ configs/pcb_inspect.yaml                   # 权重路径指向 ../checkpoint
-   ├─ dataset/data.yaml  dataset/audit_report.txt
-   └─ PIPELINE.md  WORKFLOW.md  README.md
-```
-
 ---
 
 ## 1. 快速开始
 
 ```powershell
-cd models\pcb_yolo
 pip install ultralytics opencv-python pillow numpy pyyaml
 
 # 单图推理（Python API）
 python -c "from pcb_api import load_inspector; i = load_inspector('configs/pcb_inspect.yaml'); print(i.to_json(i.inspect(r'D:\datasets\pcb_rectified\IMG20261125192124.jpg')))"
 
-# 命令行推理 + 叠加图 + JSON（现场照片记得 --tile 640）
-python pcb_api.py --image D:\board.jpg --tile 640 --overlay out.png --json out.json
+# 命令行推理 + 叠加图 + JSON
+python pcb_api.py --image D:\board.jpg --overlay out.png --json out.json
 
 # 整目录批量
 python pcb_api.py --images D:\boards --overlay-dir out\png --json-dir out\json
@@ -69,9 +54,7 @@ pcb_yolo/
 ├─ dataset/              # 22 类数据集（train/val）
 ├─ crops22/              # 分类裁剪图（由 refresh 生成，可随时重建）
 ├─ runs/                 # 训练产物（best.pt / results.csv）
-├─ PIPELINE.md           # 本文（架构 / 实测 / 取舍理由）
-├─ WORKFLOW.md           # 操作手册：从拍图到部署，逐步命令 + 验收标准
-├─ README.md             # 简明用法
+├─ PIPELINE.md           # 本文（唯一文档）
 └─ .gitignore
 ```
 
@@ -440,75 +423,147 @@ yolo export model=runs/pcb_det/weights/best.pt format=engine imgsz=640 quantize=
 
 ---
 
-## 13. 现场数据接入（2026-11-30 更新）
+## 14. 两组数据 → 两套模型（2026-12-01）
 
-第 1~12 节是 640px 板图那一版（`PcbYolo26n-640-156-Best.pt`，召回 0.955 / 类别 0.909）。
-本节记录接入**现场手机照片**（1000~2200px）后的变化与工具链，部署默认已切到新版权重。
+两批数据分布差别很大，训练成**两套独立模型**，各自配一份配置与几何先验。
 
-### 13.1 新增工具
+| | **A 组** | **B 组** |
+|---|---|---|
+| 数据目录 | `D:\datasets\pcb_rectified` | `D:\datasets\图片` |
+| 图片 / 框 | 14 张（train 11 / val 3）/ 192 框 | 35 张（train 28 / val 7）/ 1887 框 |
+| 数据特点 | 高清整板照，元件 **150~290 px**，画面几乎被板占满 | 混合来源（整板照+微距），贴片元件 **15~60 px**，板型多 |
+| 类别 | 15 类有标注 | 22 类 |
+| 检测权重 | `PcbA-Yolo26n-640-174-Best.pt` | `PcbB-Yolo26n-960-163-Best.pt` |
+| 分类权重 | `PcbA-Cls-224-80-Best.pt` | `PcbB-Cls-224-80-Best.pt` |
+| 配置 | `configs/pcb_a.yaml` | `configs/pcb_b.yaml` |
+| 几何先验 | `rules_a.json` | `rules_b.json` |
 
-| 脚本 | 用途 |
+### 14.1 指标（各自的 val 集）
+
+| | A 组 | B 组 |
+|---|---|---|
+| 检测 mAP50 / mAP50-95 | **0.979 / 0.766** | 0.702 / 0.528 |
+| 检测 P / R | 0.890 / 0.836 | 0.887 / 0.672 |
+| L2 分类 top-1 | 0.963 | 0.948 |
+| **两阶段召回** | **1.000** | **0.938** |
+| **端到端「检出且类别对」** | **0.963** | **0.872** |
+| 误报 / 板 | **0** | 10 个 / 7 张 ≈ 1.4 |
+
+> A 组只有 3 张 val（27 个框），指标很乐观；B 组 7 张 val（290 个框）更有代表性。
+
+B 组的短板集中在少样本类：`三极管 0/7`、`接口 0/4`、`电容 0/6`、`二极管 0/4`
+——检测阶段就漏了（这些类在训练集里只有 5~23 个实例）。分类器一旦被喂到框是能判对的。
+
+### 14.2 重要更正：`tile` 取决于训练的等效缩放，不是分辨率
+
+之前按"图大就用小 tile"的经验，在 A/B 两套数据上**完全反了**。实测：
+
+| 推理 tile | A 组召回 | B 组召回 |
+|---|---|---|
+| **0（整图）** | **1.000** | **0.914** |
+| 320 | 0.111 | 0.379 |
+| 480 | 0.222 | 0.738 |
+| 640 | 0.556 | 0.824 |
+| 960 | 0.667 | — |
+
+原因很直接：**训练时 `imgsz=640` 就是把整图缩到 640**。推理时再切成小块放大，
+元件在模型眼里就比训练时大 3~6 倍，直接掉到 0.1~0.6。
+之前"切片有效"是在**640px 小图 + 元件只有 20px** 的旧数据上得到的结论——
+那时切片是放大到接近训练尺度，方向恰好相反。
+
+**正确规则：推理的等效缩放要和训练一致。**
+
+| 训练方式 | 推理 |
 |---|---|
-| `check_new_labels.py` | 标注体检：类别名是否在体系内、缺图/缺 json、每类实例数 |
-| `prelabel.py` | 预标注：用现有模型生成 LabelMe json，人工只改类别/补漏框 |
-| `build_field_dataset.py` | 把现场标注并入训练集（固定切分 + 类别别名映射） |
-| `stress_light.py` | 光照/成像压力测试：亮度、色温、噪声、失焦、压缩 |
+| 整图缩放到 640（本仓库当前做法） | `tile: 0` |
+| 切片训练（每块 640） | 推理用同样大小的 tile |
 
-### 13.2 加一批现场数据的标准流程
+### 14.3 另一个坑：几何先验必须按数据集重算
 
-```powershell
-# 1) 标注完先体检：必须"所有类别名都在现有体系内"
-python check_new_labels.py --src D:\datasets\field
+`rules_priors.json` 是**从标注统计出来的**。A 组的元件有 150~290px，旧的 640px 数据是 20~40px；
+直接套旧先验，L3 的尺寸规则会把 A 组 95/127 个框全部判成"尺寸不符"：
 
-# 2) 人工修正（labelme 直接打开，低置信度框带 flags.low_conf）
-labelme D:\datasets\field
-
-# 3) 并入训练集（旧 15 张 train + 旧 2 张 val 保持不变，新图按 --val-new 留几张做 val）
-python build_field_dataset.py --new D:\datasets\field --out dataset_field --val-new 4
-
-# 4) 训练 + 评估
-python train.py --data dataset_field/data.yaml --model yolo26n.pt `
-  --epochs 250 --batch 4 --imgsz 640 --multi-scale 0.5 --seq-scan --name pcb_field
-python eval_two_stage.py --dataset dataset_field --det runs/pcb_field/weights/best.pt `
-  --tile 640 --conf1 0.10 --conf2 0.30 --rules --cross-iou 0.10
+```
+用旧先验: recall 0.000 （R1_尺寸不符 95 个）
+用 rules_a.json: recall 1.000
 ```
 
-`build_field_dataset.py` 顶部有 `ALIAS`（如 `贴片电解电容 → 电解电容`）和 `DROP`（如 `短接帽`），
-类别名不一致时改这里重跑，**不要**直接改 data.yaml 加新类——长尾类会把指标拖垮。
+所以每套模型都要有自己的一份 `rules_*.json`，`configs/pcb_a.yaml` / `pcb_b.yaml`
+里已分别指向。
 
-### 13.3 关键结论：tile 必须跟分辨率匹配
+### 14.4 用法
 
-同一批现场图（6 张 val：2 张旧板 + 4 张新板，257 个真值框）：
+```powershell
+cd models\pcb_yolo
 
-| 配置 | 召回 | 类别正确 | 误报 |
-|---|---|---|---|
-| 旧模型 + tile 320 | 0.436 | 0.412 | 136 |
-| 旧模型 + tile 640 | 0.638 | 0.595 | 63 |
-| 新模型 + tile 320 | 0.510 | 0.490 | 136 |
-| **新模型 + tile 640** | **0.735** | **0.673** | **57** |
+# A 组
+python pcb_api.py --config configs/pcb_a.yaml --images D:\datasets\pcb_rectified --overlay-dir out\a --json-dir out\a_json
 
-- 新模型（31 张图训练，best@150，mAP50 0.866 / mAP50-95 0.584）
-- **加数据 +30 点召回，切片尺寸再 +22 点**，两者缺一不可
-- 旧板无回退：`192124` 42/44 检出，`192127` 38/44（略降）
+# B 组
+python pcb_api.py --config configs/pcb_b.yaml --images D:\datasets\图片 --overlay-dir out\b --json-dir out\b_json
+```
 
-### 13.4 光照/成像鲁棒性（`stress_light.py` 实测）
+```python
+from pcb_api import load_inspector
+insp = load_inspector("configs/pcb_b.yaml")
+dets = insp.inspect("board.jpg")
+```
 
-对 640px 版的 2 张 val 图施加扰动（基线召回 0.955）：
+**不要混用**：A 组权重 + B 组配置（或反之）会因类别表、先验、tile 全不一致而报废。
 
-| 现场条件 | 召回 | 判定 |
+### 14.5 复训命令（留档）
+
+```powershell
+# 转换（alias_v2.json 把 贴片三极管/贴片电容/贴片电解电容/可调电阻/1N4148/短接帽 归并到既有 22 类）
+python labelme2yolo.py --src D:\datasets\pcb_rectified --dst dataset_a --alias alias_v2.json
+python labelme2yolo.py --src D:\datasets\图片         --dst dataset_b --alias alias_v2.json
+
+# 检测
+python train.py --data dataset_a/data.yaml --model yolo26n.pt --epochs 200 --batch 4 --imgsz 640 --seq-scan --name pcb_a_det
+python train.py --data dataset_b/data.yaml --model yolo26n.pt --epochs 200 --batch 4 --imgsz 640 --seq-scan --name pcb_b_det
+
+# 分类
+python make_crops.py --dataset dataset_a --out crops_a
+python make_crops.py --dataset dataset_b --out crops_b
+python train_cls.py --data crops_a --model yolo26n-cls.pt --epochs 80 --seq-scan --name pcb_a_cls
+python train_cls.py --data crops_b --model yolo26n-cls.pt --epochs 80 --seq-scan --name pcb_b_cls
+
+# 先验 + 评估
+python rules.py --dataset dataset_a --out rules_a.json
+python rules.py --dataset dataset_b --out rules_b.json
+python eval_two_stage.py --dataset dataset_a --det runs/pcb_a_det/weights/best.pt --cls runs/pcb_a_cls/weights/best.pt --tile 0 --priors rules_a.json --rules --cross-iou 0.10
+python eval_two_stage.py --dataset dataset_b --det runs/pcb_b_det/weights/best.pt --cls runs/pcb_b_cls/weights/best.pt --tile 0 --priors rules_b.json --rules --cross-iou 0.10
+```
+
+### 14.6 A/B 之后该怎么选
+
+- 现场拍的是**整板高清照**（板占满画面、元件大）→ 用 A 组，指标最好（0.963）。
+- 现场是**混合来源、板型多变、贴片元件很小** → 用 B 组，召回 0.917、误报 2.3/板。
+- 两者合训会互相拉扯（尺度与类别分布差异大），**不要合并**成一套；需要覆盖更多板型就继续扩 B 组。
+
+### 14.7 精度提升实验（2026-12-01，B 组）
+
+B 组原来是 0.917 召回 / 0.852 类别 / 2.3 误报每板。试了四类手段：
+
+| 手段 | 结果 | 结论 |
 |---|---|---|
-| 亮度 +35% / 顶部高光 / 低对比度 / 暖色偏 | 0.92~0.96 | ✅ 无影响 |
-| 亮度 −45%、冷色偏、亮度 ×0.6 | 0.85~0.91 | ⚠️ 可用，类别开始错 |
-| 失焦 r=0.6 / 0.9 | 0.93 / 0.88 | ⚠️ 对焦要准 |
-| JPEG q60 / q45 | 0.84 / 0.75 | ⚠️ 别二次压缩 |
-| 噪声 σ=6 / σ=10 | 0.76 / 0.43 | ❌ 崩 |
-| 暗光 + 高 ISO 噪声 | 0.07 | ❌ 全废 |
+| 调 `conf1`/`conf2`/`cross_iou`（16 组） | F1 0.883~0.890，几乎不动 | 后处理已到顶，别在这上面花时间 |
+| 推理 `imgsz 800`（640 模型） | 召回不变、误报 16→21 | 无效，还更慢 |
+| **训练 + 推理 `imgsz 960`** | mAP50-95 **0.511 → 0.528**，召回 **0.917 → 0.938**，类别 **0.852 → 0.872** | ✅ 有效，小元件细节保住了 |
+| 960 模型配 `conf1=0.14` + `cross_iou=0.20` | 误报 **17 → 10**（2.4 → 1.4 每板），召回不变 0.938 | ✅ 采纳 |
 
-**结论：亮度、色温、反光都能扛；真正的杀手是暗光噪声。** 现场只要能用 1/60s、ISO≤400
-拍清楚就能用，不需要专门打光；不够亮时补一盏环形灯，比任何算法优化都有效。
+最终 B 组：**召回 0.938 / 类别 0.872 / 误报 1.4 每板**（7 张 val / 290 框），
+权重 `PcbB-Yolo26n-960-163-Best.pt`（best@124），配置 `configs/pcb_b.yaml`（`imgsz: 960`）。
 
-### 13.5 已知短板
+仍为 0 的少样本类没变（`三极管`、`接口`、`电容`、`二极管`，各 4~23 个实例）——
+它们的瓶颈是**标注量**，不是分辨率，只能靠补数据。
 
-- `cda83c63...` 这类板 44 个真值只检出 11 个、33 个误报，模型学不会 —— 需补同款板 3~5 张。
-- 训练 `imgsz=640`，而现场图 1000~2200px，训练/推理尺度仍不完全对齐；下一步试 `--imgsz 960`。
-- 22 类里 13 类实例 <30，类别仍靠 L2 分类器撑；长尾类建议合并。
+复现：
+
+```powershell
+python train.py --data dataset_b/data.yaml --model yolo26n.pt --epochs 200 --batch 4 `
+  --imgsz 960 --seq-scan --name pcb_b_det960
+python sweep_thresholds.py --dataset dataset_b `
+  --det runs/pcb_b_det960/weights/best.pt --cls runs/pcb_b_cls/weights/best.pt --priors rules_b.json `
+  --tile 0 --imgsz 960 --conf1 0.10 0.14 0.16 --cross 0.10 0.20
+```

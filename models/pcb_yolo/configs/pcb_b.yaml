@@ -1,0 +1,21 @@
+# B 组模型配置：D:\datasets\图片（36 张混合来源，贴片元件小、板型多）
+# 用法: python pcb_api.py --config configs/pcb_b.yaml --images <目录>
+# 关键：tile=0（整图推理）。与小元件多少无关，取决于训练时的等效缩放。
+
+det_weights: ../checkpoint/PcbB-Yolo26n-960-163-Best.pt
+cls_weights: ../checkpoint/PcbB-Cls-224-80-Best.pt
+priors: rules_b.json
+data_yaml: dataset_b/data.yaml
+
+tile: 0              # 整图；实测 320/480/640 分别只有 0.38/0.74/0.82 召回
+overlap: 0.25
+imgsz: 960            # 与训练一致；640 时小元件细节丢失
+conf_candidate: 0.14  # 实测 0.14 时误报 17→10、召回不变
+conf_class: 0.30
+cls_imgsz: 224
+crop_pad: 0.15
+apply_rules: true
+cross_iou: 0.20
+same_cls_iou: 0.55
+min_side: 6
+device: "0"

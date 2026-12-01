@@ -165,62 +165,64 @@ onMounted(load)
         </section>
 
         <aside class="review-side">
-          <section class="review-side__card">
-            <p class="review-side__label">当前审核项</p>
-            <p class="review-side__count">{{ currentIndex + 1 }} / {{ items.length }}</p>
-            <p class="review-side__hint">选择“通过”或缺陷类型，完成全部后提交。</p>
+          <div class="review-side__stack">
+            <section class="review-side__card">
+              <p class="review-side__label">当前审核项</p>
+              <p class="review-side__count">{{ currentIndex + 1 }} / {{ items.length }}</p>
+              <p class="review-side__hint">选择“通过”或缺陷类型，完成全部后提交。</p>
 
-            <button type="button" class="review-action is-pass" @click="choose('pass')">
-              通过
-            </button>
-
-            <p class="review-side__label">缺陷类型</p>
-            <div class="review-defects">
-              <button
-                v-for="choice in defectChoices"
-                :key="choice.type"
-                type="button"
-                class="review-action is-defect"
-                @click="choose('defect', choice.type)"
-              >
-                {{ choice.label }}
+              <button type="button" class="review-action is-pass" @click="choose('pass')">
+                通过
               </button>
-            </div>
 
-            <button
-              type="button"
-              class="review-submit"
-              :disabled="!allDecided || submitting"
-              @click="submitAll"
-            >
-              {{ submitting ? '提交中…' : '提交审核结果' }}
-            </button>
-          </section>
+              <p class="review-side__label">缺陷类型</p>
+              <div class="review-defects">
+                <button
+                  v-for="choice in defectChoices"
+                  :key="choice.type"
+                  type="button"
+                  class="review-action is-defect"
+                  @click="choose('defect', choice.type)"
+                >
+                  {{ choice.label }}
+                </button>
+              </div>
 
-          <section class="review-side__card">
-            <p class="review-side__label">审核进度</p>
-            <ul class="review-list">
-              <li
-                v-for="(item, index) in items"
-                :key="item.annotation_id"
-                class="review-list__item"
-                :class="{
-                  'is-current': index === currentIndex,
-                  'is-done': Boolean(decisions[item.annotation_id]),
-                }"
-                @click="selectItem(index)"
+              <button
+                type="button"
+                class="review-submit"
+                :disabled="!allDecided || submitting"
+                @click="submitAll"
               >
-                <span>{{ item.component_name || '未命名元件' }}</span>
-                <small>
-                  {{ decisions[item.annotation_id]
-                    ? decisions[item.annotation_id].result === 'pass'
-                      ? '通过'
-                      : '缺陷'
-                    : '待审核' }}
-                </small>
-              </li>
-            </ul>
-          </section>
+                {{ submitting ? '提交中…' : '提交审核结果' }}
+              </button>
+            </section>
+
+            <section class="review-side__card">
+              <p class="review-side__label">审核进度</p>
+              <ul class="review-list">
+                <li
+                  v-for="(item, index) in items"
+                  :key="item.annotation_id"
+                  class="review-list__item"
+                  :class="{
+                    'is-current': index === currentIndex,
+                    'is-done': Boolean(decisions[item.annotation_id]),
+                  }"
+                  @click="selectItem(index)"
+                >
+                  <span>{{ item.component_name || '未命名元件' }}</span>
+                  <small>
+                    {{ decisions[item.annotation_id]
+                      ? decisions[item.annotation_id].result === 'pass'
+                        ? '通过'
+                        : '缺陷'
+                      : '待审核' }}
+                  </small>
+                </li>
+              </ul>
+            </section>
+          </div>
         </aside>
       </div>
     </AsyncState>
@@ -359,6 +361,13 @@ onMounted(load)
 }
 
 .review-side {
+  position: sticky;
+  top: 24px;
+  display: grid;
+  align-self: start;
+}
+
+.review-side__stack {
   display: grid;
   gap: 12px;
 }
@@ -502,6 +511,7 @@ onMounted(load)
   }
 
   .review-side {
+    position: static;
     grid-row: 1;
   }
 }

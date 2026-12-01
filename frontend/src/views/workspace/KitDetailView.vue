@@ -142,7 +142,7 @@ async function publishKit() {
     const payload = await kitDetailViewApi.publish(kitId.value)
     kit.value = payload?.data || kit.value
     await load()
-    router.push({ name: 'workspace-detection' })
+    router.push({ name: 'workspace-detection', query: { kit: kitId.value } })
   } catch (err) {
     publishError.value = err
   } finally {

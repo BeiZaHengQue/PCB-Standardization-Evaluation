@@ -96,7 +96,7 @@ def _nms_idx(boxes, scores, iou_thr):
 
 
 def apply_rules(boxes, scores, labels, names, priors,
-                tol=(0.4, 2.5), aspect_tol=1.6, min_side=6,
+                tol=(0.4, 2.5), aspect_tol=1.6, aspect_lo=0.6, min_side=6,
                 same_cls_iou=0.55, cross_iou=0.35, cap_scale=1.3, verbose=False):
     """返回 (keep_mask, stats)。
 
@@ -138,7 +138,7 @@ def apply_rules(boxes, scores, labels, names, priors,
             keep[i] = False
             st["R1_尺寸不符"] += 1
             continue
-        if aspect[i] > pr["aspect"][2] * aspect_tol:
+        if aspect[i] > pr["aspect"][2] * aspect_tol or aspect[i] < pr["aspect"][0] * aspect_lo:
             keep[i] = False
             st["R2_长宽比不符"] += 1
 

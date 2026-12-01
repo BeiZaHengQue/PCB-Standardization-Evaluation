@@ -91,6 +91,7 @@ class InspectConfig:
     conf_class: float = 0.30         # L2：低于此判 unknown
     cross_iou: float = 0.10          # L3：跨类去重（0 关闭）
     same_cls_iou: float = 0.55       # L3：同类去重
+    aspect_lo: float = 0.6           # L3：长宽比下限（p5×该值以下拒，压方形误判）
     min_side: float = 6              # L3：最小短边（像素）
     crop_pad: float = 0.15           # L2 裁图留的上下文
     apply_rules: bool = True
@@ -268,7 +269,7 @@ class PCBInspector:
         if self.cfg.apply_rules and self.priors and len(boxes):
             from rules import apply_rules
             alive, _ = apply_rules(boxes, scores, np.maximum(ids, 0), self.names, self.priors,
-                                   same_cls_iou=self.cfg.same_cls_iou,
+                                   same_cls_iou=self.cfg.same_cls_iou, aspect_lo=self.cfg.aspect_lo,
                                    cross_iou=self.cfg.cross_iou,
                                    min_side=self.cfg.min_side)
         alive &= ids >= 0
@@ -393,6 +394,8 @@ def _cli():
     ap.add_argument("--overlay", default=None, help="单图叠加图输出路径")
     ap.add_argument("--overlay-dir", default=None)
     ap.add_argument("--conf", type=float, default=None, help="覆盖 conf_class")
+    ap.add_argument("--keep-unknown", action="store_true",
+                    help="把低置信度框也输出（label=unknown），供人工复核，防止静默漏检")
     ap.add_argument("--tile", type=int, default=None,
                     help="切片边长（0=整图）；现场照片分辨率高时调大，如 640")
     args = ap.parse_args()
@@ -412,7 +415,7 @@ def _cli():
         ap.error("需要 --image 或 --images")
 
     for f in files:
-        dets = insp.inspect(f)
+        dets = insp.inspect(f, keep_unknown=args.keep_unknown)
         if args.json_dir:
             Path(args.json_dir).mkdir(parents=True, exist_ok=True)
             (Path(args.json_dir) / f"{f.stem}.json").write_text(

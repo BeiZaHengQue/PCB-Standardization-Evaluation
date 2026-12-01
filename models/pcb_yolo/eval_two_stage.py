@@ -66,6 +66,7 @@ def main():
     ap.add_argument("--tol-lo", type=float, default=0.4, help="尺寸下限 = tol_lo * p5")
     ap.add_argument("--tol-hi", type=float, default=2.5, help="尺寸上限 = tol_hi * p95")
     ap.add_argument("--aspect-tol", type=float, default=1.6)
+    ap.add_argument("--aspect-lo", type=float, default=0.6, help="长宽比下限系数（p5×该值以下拒）")
     ap.add_argument("--cross-iou", type=float, default=0.35, help="跨类去重 IoU")
     ap.add_argument("--dump-fp", action="store_true", help="统计误报的来源分布")
     ap.add_argument("--save-dir", default=None, help="保存最终框叠加图")
@@ -161,7 +162,7 @@ def main():
             keep = np.ones(len(bx), dtype=bool)
             if args.rules:
                 keep, st = apply_rules(bx, cfs, np.maximum(ids, 0), names, priors,
-                                       tol=(args.tol_lo, args.tol_hi), aspect_tol=args.aspect_tol,
+                                       tol=(args.tol_lo, args.tol_hi), aspect_tol=args.aspect_tol, aspect_lo=args.aspect_lo,
                                        same_cls_iou=args.same_cls_iou, cross_iou=args.cross_iou,
                                        min_side=args.min_side)
                 keep &= ids >= 0

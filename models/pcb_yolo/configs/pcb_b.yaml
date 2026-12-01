@@ -17,5 +17,6 @@ crop_pad: 0.15
 apply_rules: true
 cross_iou: 0.20
 same_cls_iou: 0.55
+aspect_lo: 0.6        # 长宽比下限：方形误判（如引脚被判色环电阻）在这里被拒
 min_side: 6
 device: "0"

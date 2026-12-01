@@ -1,17 +1,15 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AsyncState from '../../components/AsyncState.vue'
+import ReviewCrop from '../../components/ReviewCrop.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
 import { useDetectionReview } from '../../composables/useDetectionReview.js'
-import { boxStyle } from '../../utils/annotation.js'
-import { fileUrl } from '../../api/client.js'
 
 const route = useRoute()
 const router = useRouter()
 const kitId = computed(() => String(route.params.kitId || ''))
 const recordId = computed(() => String(route.params.recordId || ''))
-const currentIndex = ref(0)
 
 const {
   record,
@@ -30,7 +28,6 @@ const {
   submit,
 } = useDetectionReview(kitId, recordId)
 
-const currentItem = computed(() => items.value[currentIndex.value] || null)
 const completed = computed(() => review.value?.status === 'completed')
 const pending = computed(() => review.value?.status === 'pending')
 const progressText = computed(() => `${decidedCount.value} / ${items.value.length}`)
@@ -43,25 +40,20 @@ const defectChoices = [
   { type: 'shifted_slight', label: '偏位轻微' },
 ]
 
-function choose(result, defectType = '') {
-  if (!currentItem.value) return
-  decide(currentItem.value.annotation_id, result, defectType)
-  const next = items.value.findIndex(
-    (item, index) =>
-      index > currentIndex.value && !decisions.value[item.annotation_id],
-  )
-  if (next >= 0) {
-    currentIndex.value = next
-    return
-  }
-  const previous = items.value.findIndex(
-    (item) => !decisions.value[item.annotation_id],
-  )
-  if (previous >= 0) currentIndex.value = previous
+function choose(item, result, defectType = '') {
+  if (!item) return
+  decide(item.annotation_id, result, defectType)
 }
 
-function selectItem(index) {
-  currentIndex.value = index
+function decisionOf(item) {
+  return decisions.value[item.annotation_id] || null
+}
+
+function isActive(item, result, defectType = '') {
+  const decision = decisionOf(item)
+  if (!decision) return false
+  if (result === 'pass') return decision.result === 'pass'
+  return decision.result === 'defect' && decision.defect_type === defectType
 }
 
 async function submitAll() {
@@ -80,16 +72,6 @@ function backToReport() {
   })
 }
 
-watch(
-  () => items.value.length,
-  () => {
-    const firstUndecided = items.value.findIndex(
-      (item) => !decisions.value[item.annotation_id],
-    )
-    currentIndex.value = firstUndecided >= 0 ? firstUndecided : 0
-  },
-)
-
 onMounted(load)
 </script>
 
@@ -98,12 +80,14 @@ onMounted(load)
     <header class="review-head">
       <div>
         <p class="review-head__eyebrow">HUMAN REVIEW</p>
+        <h2 class="review-head__title">人工审核</h2>
         <p class="review-head__meta">
           {{ record?.id ? `记录 ${record.id.slice(0, 8)}` : '' }}
           <span v-if="pending">· 待审核 {{ items.length }} 项</span>
         </p>
       </div>
       <div class="review-head__actions">
+        <span class="review-progress">已审核 {{ progressText }}</span>
         <button type="button" class="review-btn" @click="backToReport">返回报告</button>
         <StatusBadge v-if="record" :status="record.status" />
       </div>
@@ -119,111 +103,94 @@ onMounted(load)
       </div>
 
       <div v-else-if="!pending || !items.length" class="review-done">
-        <p class="review-done__title">暂不需要逐项审核</p>
-        <p class="review-done__hint">
-          当前记录没有待审核项，或环境不可靠建议重拍。
+        <p class="review-done__title">
+          {{ review?.status === 'not_required' ? '环境不可靠，建议重拍' : '暂不需要逐项审核' }}
         </p>
-        <div v-if="testImageUrl" class="review-overview">
-          <img :src="fileUrl(testImageUrl)" alt="待测图整体查看" />
-        </div>
+        <p class="review-done__hint">
+          当前记录没有待审核项，或待审比例过高，不进入逐项审核。
+        </p>
       </div>
 
-      <div v-else class="review-layout">
-        <section class="review-stage">
-          <div class="review-figures">
-            <figure class="review-figure">
-              <div class="review-figure__image">
-                <img v-if="standardImageUrl" :src="fileUrl(standardImageUrl)" alt="标准图" />
-                <span v-if="currentItem?.bbox_norm" class="review-box" :style="boxStyle(currentItem.bbox_norm)" />
-              </div>
-              <figcaption>标准图对应框</figcaption>
-            </figure>
-            <figure class="review-figure">
-              <div class="review-figure__image">
-                <img v-if="testImageUrl" :src="fileUrl(testImageUrl)" alt="待测图" />
-                <span v-if="currentItem?.bbox_norm" class="review-box" :style="boxStyle(currentItem.bbox_norm)" />
-              </div>
-              <figcaption>待测图对应框</figcaption>
-            </figure>
-          </div>
+      <div v-else class="review-list-view">
+        <div class="review-items">
+          <article
+            v-for="(item, index) in items"
+            :key="item.annotation_id"
+            class="review-item"
+            :class="{ 'is-done': Boolean(decisionOf(item)) }"
+          >
+            <div class="review-item__crops">
+              <figure class="review-crop-pair">
+                <ReviewCrop
+                  :src="standardImageUrl || ''"
+                  :bbox="item.bbox_norm"
+                  :alt="`${item.component_name || '元件'}标准图裁剪`"
+                />
+                <figcaption>标准</figcaption>
+              </figure>
+              <figure class="review-crop-pair">
+                <ReviewCrop
+                  :src="testImageUrl || ''"
+                  :bbox="item.bbox_norm"
+                  :alt="`${item.component_name || '元件'}待测图裁剪`"
+                />
+                <figcaption>待测</figcaption>
+              </figure>
+            </div>
 
-          <div v-if="currentItem" class="review-detail">
-            <div class="review-detail__head">
-              <p class="review-detail__name">
-                {{ currentItem.component_name || '未命名元件' }}
-                <span v-if="currentItem.reference_designator">
-                  · {{ currentItem.reference_designator }}
+            <div class="review-item__info">
+              <p class="review-item__name">
+                <span class="review-item__index">{{ index + 1 }}</span>
+                {{ item.component_name || '未命名元件' }}
+                <span v-if="item.reference_designator">
+                  （{{ item.reference_designator }}）
                 </span>
               </p>
-              <span class="review-detail__progress">{{ progressText }}</span>
+              <p class="review-item__meta">
+                状态 {{ item.status }}
+                <span v-if="item.wrong_as">· 疑似装成 {{ item.wrong_as }}</span>
+                <span v-if="item.score != null">· 0° {{ Number(item.score).toFixed(2) }}</span>
+                <span v-if="item.detail_ratio != null">· detail {{ Number(item.detail_ratio).toFixed(2) }}</span>
+              </p>
             </div>
-            <p class="review-detail__meta">
-              状态 {{ currentItem.status }}
-              <span v-if="currentItem.wrong_as">· 疑似装成 {{ currentItem.wrong_as }}</span>
-            </p>
-          </div>
-        </section>
 
-        <aside class="review-side">
-          <div class="review-side__stack">
-            <section class="review-side__card">
-              <p class="review-side__label">当前审核项</p>
-              <p class="review-side__count">{{ currentIndex + 1 }} / {{ items.length }}</p>
-              <p class="review-side__hint">选择“通过”或缺陷类型，完成全部后提交。</p>
-
-              <button type="button" class="review-action is-pass" @click="choose('pass')">
-                通过
-              </button>
-
-              <p class="review-side__label">缺陷类型</p>
-              <div class="review-defects">
-                <button
-                  v-for="choice in defectChoices"
-                  :key="choice.type"
-                  type="button"
-                  class="review-action is-defect"
-                  @click="choose('defect', choice.type)"
-                >
-                  {{ choice.label }}
-                </button>
-              </div>
-
+            <div class="review-item__actions">
               <button
                 type="button"
-                class="review-submit"
-                :disabled="!allDecided || submitting"
-                @click="submitAll"
+                class="review-action is-pass"
+                :class="{ 'is-active': isActive(item, 'pass') }"
+                @click="choose(item, 'pass')"
               >
-                {{ submitting ? '提交中…' : '提交审核结果' }}
+                通过
               </button>
-            </section>
+              <button
+                v-for="choice in defectChoices"
+                :key="choice.type"
+                type="button"
+                class="review-action is-defect"
+                :class="{ 'is-active': isActive(item, 'defect', choice.type) }"
+                @click="choose(item, 'defect', choice.type)"
+              >
+                {{ choice.label }}
+              </button>
+            </div>
+          </article>
+        </div>
 
-            <section class="review-side__card">
-              <p class="review-side__label">审核进度</p>
-              <ul class="review-list">
-                <li
-                  v-for="(item, index) in items"
-                  :key="item.annotation_id"
-                  class="review-list__item"
-                  :class="{
-                    'is-current': index === currentIndex,
-                    'is-done': Boolean(decisions[item.annotation_id]),
-                  }"
-                  @click="selectItem(index)"
-                >
-                  <span>{{ item.component_name || '未命名元件' }}</span>
-                  <small>
-                    {{ decisions[item.annotation_id]
-                      ? decisions[item.annotation_id].result === 'pass'
-                        ? '通过'
-                        : '缺陷'
-                      : '待审核' }}
-                  </small>
-                </li>
-              </ul>
-            </section>
-          </div>
-        </aside>
+        <div class="review-submit-bar">
+          <p>
+            已审核 <strong>{{ progressText }}</strong>
+            <span v-if="!allDecided">· 还有 {{ items.length - decidedCount }} 项待处理</span>
+          </p>
+          <button
+            type="button"
+            class="review-submit"
+            :disabled="!allDecided || submitting"
+            @click="submitAll"
+          >
+            {{ submitting ? '提交中…' : '提交审核结果' }}
+          </button>
+        </div>
       </div>
     </AsyncState>
   </section>
@@ -270,6 +237,17 @@ onMounted(load)
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.review-progress {
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(22, 121, 95, 0.08);
+  color: #16795f;
+  font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace;
+  font-size: 10px;
 }
 
 .review-btn {
@@ -282,132 +260,99 @@ onMounted(load)
   cursor: pointer;
 }
 
-.review-layout {
+.review-items {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 260px;
-  gap: 18px;
-  align-items: start;
-}
-
-.review-figures {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
-.review-figure {
-  margin: 0;
-}
-
-.review-figure__image {
-  position: relative;
-  overflow: hidden;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  border-radius: 12px;
-  background: rgba(0, 0, 0, 0.03);
-}
-
-.review-figure__image img {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-
-.review-figure figcaption {
-  margin-top: 5px;
-  color: #8a8f8c;
-  font-size: 10px;
-}
-
-.review-box {
-  position: absolute;
-  border: 2px solid #e53935;
-  border-radius: 3px;
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.92),
-    0 0 0 2px #fff,
-    0 0 0 5px rgba(229, 57, 53, 0.78);
-  pointer-events: none;
-}
-
-.review-detail {
+.review-item {
   display: grid;
-  gap: 5px;
-  margin-top: 14px;
+  grid-template-columns: auto minmax(0, 1fr) 300px;
+  align-items: center;
+  gap: 14px;
   padding: 12px;
-  border: 1px solid rgba(0, 0, 0, 0.07);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.65);
-}
-
-.review-detail__head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.review-detail__name {
-  color: #333b38;
-  font-size: 13px;
-}
-
-.review-detail__progress,
-.review-detail__meta,
-.review-side__hint {
-  color: #8a8f8c;
-  font-size: 10px;
-  font-weight: 300;
-}
-
-.review-side {
-  position: sticky;
-  top: 24px;
-  display: grid;
-  align-self: start;
-}
-
-.review-side__stack {
-  display: grid;
-  gap: 12px;
-}
-
-.review-side__card {
-  display: grid;
-  gap: 9px;
-  padding: 14px;
   border: 1px solid rgba(0, 0, 0, 0.08);
-  border-radius: 14px;
+  border-radius: 12px;
   background: rgba(255, 255, 255, 0.72);
 }
 
-.review-side__label {
-  color: #8a8f8c;
-  font-size: 10px;
-  letter-spacing: 0.12em;
+.review-item.is-done {
+  border-color: rgba(22, 121, 95, 0.22);
+  background: rgba(22, 121, 95, 0.035);
 }
 
-.review-side__count {
-  color: #16795f;
+.review-item__crops {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.review-crop-pair {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+}
+
+.review-crop-pair figcaption {
+  color: #a0a6a2;
+  font-size: 9px;
+  text-align: center;
+}
+
+.review-item__info {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.review-item__name {
+  overflow: hidden;
+  color: #333b38;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-item__index {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  margin-right: 4px;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.05);
+  color: #8a8f8c;
   font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace;
-  font-size: 22px;
+  font-size: 9px;
+}
+
+.review-item__meta {
+  color: #8a8f8c;
+  font-size: 10px;
   font-weight: 300;
+  line-height: 1.6;
+}
+
+.review-item__actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
 }
 
 .review-action,
 .review-submit {
-  min-height: 34px;
-  padding: 0 10px;
+  min-height: 30px;
+  padding: 0 7px;
   border: 1px solid rgba(0, 0, 0, 0.12);
-  border-radius: 8px;
+  border-radius: 7px;
   background: transparent;
   color: #5d6561;
-  font-size: 11px;
+  font-size: 10px;
   cursor: pointer;
 }
 
 .review-action.is-pass {
-  border-color: #16795f;
+  border-color: rgba(22, 121, 95, 0.35);
   color: #16795f;
 }
 
@@ -415,54 +360,43 @@ onMounted(load)
   text-align: left;
 }
 
-.review-defects {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-
-.review-submit {
-  margin-top: 6px;
+.review-action.is-active {
   border-color: #16795f;
   background: #16795f;
   color: #fff;
 }
 
+.review-action.is-defect.is-active {
+  border-color: #b45309;
+  background: #b45309;
+}
+
+.review-submit-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 2px 0;
+  color: #8a8f8c;
+  font-size: 11px;
+}
+
+.review-submit-bar strong {
+  color: #16795f;
+  font-family: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace;
+}
+
+.review-submit {
+  min-width: 150px;
+  border-color: #16795f;
+  background: #16795f;
+  color: #fff;
+  font-size: 11px;
+}
+
 .review-submit:disabled {
   opacity: 0.4;
   cursor: default;
-}
-
-.review-list {
-  display: grid;
-  gap: 3px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.review-list__item {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 6px;
-  border-radius: 6px;
-  color: #5d6561;
-  font-size: 10px;
-  cursor: pointer;
-}
-
-.review-list__item.is-current {
-  background: rgba(22, 121, 95, 0.08);
-}
-
-.review-list__item.is-done {
-  color: #a0a6a2;
-}
-
-.review-list__item small {
-  color: #a0a6a2;
-  font-size: 9px;
 }
 
 .review-done {
@@ -492,37 +426,37 @@ onMounted(load)
   font-size: 11px;
 }
 
-.review-overview {
-  display: grid;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.review-overview img {
-  display: block;
-  width: 100%;
-  max-height: 52svh;
-  object-fit: contain;
-}
-
-@media (max-width: 900px) {
-  .review-layout {
-    grid-template-columns: minmax(0, 1fr);
+@media (max-width: 1050px) {
+  .review-item {
+    grid-template-columns: auto minmax(0, 1fr);
   }
 
-  .review-side {
-    position: static;
-    grid-row: 1;
+  .review-item__actions {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 700px) {
   .review-head {
     flex-direction: column;
   }
 
-  .review-figures {
+  .review-head__actions {
+    justify-content: flex-start;
+  }
+
+  .review-item {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .review-item__actions {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .review-submit-bar {
+    align-items: flex-start;
+    flex-direction: column;
   }
 }
 </style>

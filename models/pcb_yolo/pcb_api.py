@@ -97,6 +97,19 @@ class InspectConfig:
     apply_rules: bool = True
     device: str = "0"
 
+    def resolve_tile(self, w: int, h: int) -> int:
+        """算出实际切片尺寸。
+
+        tile > 0：固定值；tile == 0：整图不切；
+        tile < 0（auto）：按短边自适应，规则与 backend/vision/pcb_pipeline_detector.py 一致：
+            短边 ≤ 1200 → 640（小图别切太碎）
+            短边 > 1200 → 320（大图小电阻需要放大）
+        实测依据见 PIPELINE.md 13.3 与 PARAM_FORENSICS.md 第 2 节。
+        """
+        if self.tile >= 0:
+            return self.tile
+        return 640 if min(w, h) <= 1200 else 320
+
     @classmethod
     def from_yaml(cls, path: str | Path) -> "InspectConfig":
         raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
@@ -277,9 +290,10 @@ class PCBInspector:
 
     def _candidates(self, im: Image.Image):
         W, H = im.size
+        tile = self.cfg.resolve_tile(W, H)
         boxes, scores = [], []
-        if self.cfg.tile and self.cfg.tile < min(W, H):
-            tiles = make_tiles(W, H, self.cfg.tile, self.cfg.overlap)
+        if tile and tile < min(W, H):
+            tiles = make_tiles(W, H, tile, self.cfg.overlap)
             crops = [im.crop((x, y, x + tw, y + th)) for x, y, tw, th in tiles]
             res = self._det.predict(crops, conf=self.cfg.conf_candidate,
                                     imgsz=self.cfg.imgsz, verbose=False)

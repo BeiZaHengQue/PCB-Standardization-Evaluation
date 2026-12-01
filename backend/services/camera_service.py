@@ -46,6 +46,8 @@ class _LiveSession:
     latest_sequence: int = 0
     frames_read: int = 0
     started_at: float = field(default_factory=time.monotonic)
+    # 最近一次客户端操作（预览/拍摄/查询）的时间；空闲回收据此判断。
+    last_active: float = field(default_factory=time.monotonic)
     error: str | None = None
     thread: threading.Thread | None = None
 
@@ -75,6 +77,7 @@ class CameraService:
 
     def list_devices(self) -> list[dict[str, Any]]:
         with self._open_lock:
+            self._reap_idle_sessions()
             with self._lock:
                 active = frozenset(
                     session.device_index for session in self._sessions.values()
@@ -94,6 +97,8 @@ class CameraService:
         self, device_index: int, width: int | None, height: int | None
     ) -> dict[str, Any]:
         with self._open_lock:
+            # 页面崩溃后旧会话仍占着设备时，先回收空闲会话再判断忙。
+            self._reap_idle_sessions()
             with self._lock:
                 for live in self._sessions.values():
                     if live.device_index == device_index:
@@ -196,8 +201,11 @@ class CameraService:
 
     def get_session(self, session_id: str) -> dict[str, Any]:
         canonical = self._canonical_id(session_id)
+        self._reap_idle_sessions()
         with self._lock:
             live = self._sessions.get(canonical)
+        if live is not None:
+            self._touch(live)
         metadata = self._store_session_or_404(canonical)
         if live is not None and live.error:
             metadata["status"] = "closed"
@@ -211,8 +219,11 @@ class CameraService:
 
     def capture(self, session_id: str, label: str | None) -> dict[str, Any]:
         canonical = self._canonical_id(session_id)
+        self._reap_idle_sessions()
         with self._lock:
             live = self._sessions.get(canonical)
+        if live is not None:
+            self._touch(live)
         if live is None or live.error:
             metadata = self.store.get(canonical)
             if metadata is None:
@@ -441,8 +452,11 @@ class CameraService:
 
     def preview_jpeg(self, session_id: str, width: int | None) -> bytes:
         canonical = self._canonical_id(session_id)
+        self._reap_idle_sessions()
         with self._lock:
             live = self._sessions.get(canonical)
+        if live is not None:
+            self._touch(live)
         if live is None or live.error:
             metadata = self.store.get(canonical)
             if metadata is None:
@@ -551,6 +565,42 @@ class CameraService:
                 self.close_session(session_id)
             except Exception:
                 logger.exception("关闭采集会话失败 session_id=%s", session_id)
+
+    def _reap_idle_sessions(self) -> None:
+        """关闭久无客户端操作的会话，释放摄像头句柄。
+
+        页面崩溃或刷新后不会发关闭请求，会话和句柄会一直占着设备。这里在
+        打开/列设备/预览/拍摄/查询前惰性检查，超过 ``camera_session_idle_timeout``
+        的会话按正常关闭流程处理；已拍摄的帧文件保留在磁盘上，进回收站前
+        仍可被导入。
+        """
+
+        timeout = self.settings.camera_session_idle_timeout
+        if timeout <= 0:
+            return
+        now = time.monotonic()
+        with self._lock:
+            idle = [
+                live.session_id
+                for live in self._sessions.values()
+                if now - live.last_active > timeout
+            ]
+        for session_id in idle:
+            logger.warning(
+                "采集会话空闲超时，自动关闭 session_id=%s idle_seconds>%s",
+                session_id,
+                timeout,
+            )
+            try:
+                self.close_session(session_id)
+            except Exception:
+                logger.exception(
+                    "回收空闲采集会话失败 session_id=%s", session_id
+                )
+
+    @staticmethod
+    def _touch(live: _LiveSession) -> None:
+        live.last_active = time.monotonic()
 
     def _grab_loop(self, live: _LiveSession) -> None:
         failures = 0

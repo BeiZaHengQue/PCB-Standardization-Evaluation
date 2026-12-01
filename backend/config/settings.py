@@ -64,6 +64,9 @@ class Settings:
     camera_capture_quality: int = 95
     camera_max_preview_width: int = 1920
     camera_read_failure_limit: int = 10
+    # 采集会话空闲多久自动关闭（秒）；0 表示不回收。页面崩溃或刷新未发
+    # 关闭请求时，过期会话会一直占着摄像头；下一次打开/列设备前惰性回收。
+    camera_session_idle_timeout: int = 120
     # 后台任务线程数：0 表示按硬件自适应（物理核折半、封顶 4）；
     # 显式 >0 时以配置为准。检测任务不用 GPU，并发实测 4 线程 2.38x。
     job_worker_count: int = 0
@@ -345,6 +348,9 @@ def load_settings(
         camera_probe_max_index=_env_int("PCB_CAMERA_PROBE_MAX_INDEX", 5),
         camera_target_fps=_env_int("PCB_CAMERA_FPS", 30),
         camera_preferred_fourcc=os.environ.get("PCB_CAMERA_FOURCC", "MJPG"),
+        camera_session_idle_timeout=_env_int(
+            "PCB_CAMERA_SESSION_IDLE_TIMEOUT", 120
+        ),
         reference_cache_size=_env_int("PCB_REFERENCE_CACHE_SIZE", 8),
         max_capture_frames=_env_int("PCB_MAX_CAPTURE_FRAMES", 500),
         # 0 = 按物理核自适应（上限 4）；显式 >0 覆盖。

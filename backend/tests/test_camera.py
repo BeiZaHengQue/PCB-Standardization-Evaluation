@@ -807,3 +807,36 @@ def test_close_auto_imports_standard_capture(
     assert data["imported"] == 1
     detail = capture_import_client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
     assert detail["standard_image"] is not None
+
+
+def test_idle_session_is_reaped_before_reopen(camera_client: TestClient) -> None:
+    """页面崩溃未关闭时，空闲超时的会话在下次打开前被回收。"""
+
+    first = open_session(camera_client)
+    session_id = first["session_id"]
+    service = camera_client.app.state.container.camera_service
+    service._sessions[session_id].last_active -= (
+        service.settings.camera_session_idle_timeout + 1
+    )
+
+    reopened = open_session(camera_client)
+    assert reopened["session_id"] != session_id
+    closed = camera_client.get(
+        f"/api/v1/camera/sessions/{session_id}"
+    ).json()["data"]
+    assert closed["status"] == "closed"
+
+
+def test_fresh_session_is_not_reaped(camera_client: TestClient) -> None:
+    """未超时的会话在列设备/重新打开时保持占用。"""
+
+    first = open_session(camera_client)
+    service = camera_client.app.state.container.camera_service
+    assert first["session_id"] in service._sessions
+
+    assert camera_client.get("/api/v1/camera/devices").status_code == 200
+    again = camera_client.post(
+        "/api/v1/camera/sessions", json={"device_index": 0}
+    )
+    assert again.status_code == 503
+    assert again.json()["error"]["code"] == "camera_unavailable"

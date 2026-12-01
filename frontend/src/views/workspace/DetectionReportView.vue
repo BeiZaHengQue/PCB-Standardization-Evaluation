@@ -30,7 +30,7 @@ const {
   load,
 } = useDetectionReport(kitId, recordId)
 
-const kitName = computed(() => report.value?.kit?.name || '检测报告')
+const kitName = computed(() => report.value?.kit?.name || '')
 const reportNo = computed(() => {
   const id = record.value?.id || ''
   return id ? `D-${id.slice(0, 8).toUpperCase()}` : '—'
@@ -260,7 +260,7 @@ onMounted(load)
 
 .report-side {
   position: sticky;
-  top: 24px;
+  top: 50px;
   display: grid;
   height: auto;
   max-height: 450px;

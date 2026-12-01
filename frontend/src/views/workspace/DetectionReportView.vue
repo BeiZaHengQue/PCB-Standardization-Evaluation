@@ -249,9 +249,11 @@ onMounted(load)
 
 .report-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr) 370px;
   align-items: start;
-  gap: 50px;
+  justify-content: space-between;
+  column-gap: 120px;
 }
 
 .report-visual {
@@ -263,8 +265,7 @@ onMounted(load)
   top: 50px;
   display: grid;
   height: auto;
-  max-height: 450px;
-  align-self: start;
+  max-height: 650px;
   grid-template-rows: auto auto;
   gap: 12px;
   overflow-y: auto;

@@ -394,46 +394,19 @@ def download_evaluation_artifacts(
     detected: dict[str, Any],
     run_dir: Path,
 ) -> list[str]:
-    """下载评估总览图与非 pass 项的逐项证据图，返回问题列表。"""
+    """校验评估产物：2026-12-01 起不再生成总览图与逐项证据图。"""
 
     problems: list[str] = []
     evaluation = detected.get("evaluation") or report.get("evaluation") or {}
     if evaluation.get("status") != "available":
         return problems
-    overlay_url = evaluation.get("overlay_image_url")
-    if not overlay_url:
-        problems.append("评估状态 available 但缺少 overlay_image_url")
-    else:
-        info = download(
-            base_url,
-            overlay_url,
-            run_dir / "evaluation_overlay.jpg",
-            expect_image=True,
-        )
-        print(
-            f"评估证据总览 {info['content_type']} {info['bytes']}B"
-            f" cache={info['cache_control'] or '-'}"
-        )
-    for index, item in enumerate(evaluation.get("items") or []):
-        status = item.get("status")
-        evidence_url = item.get("evidence_image_url")
-        if status == "pass":
-            if evidence_url:
-                problems.append(
-                    f"pass 项不应有逐项证据图：{item.get('annotation_id')}"
-                )
-            continue
-        if not evidence_url:
+    if "overlay_image_url" in evaluation:
+        problems.append("评估结果不应再包含 overlay_image_url")
+    for item in evaluation.get("items") or []:
+        if "evidence_image_url" in item:
             problems.append(
-                f"{status} 项缺少逐项证据图：{item.get('annotation_id')}"
+                f"评估项不应再包含 evidence_image_url：{item.get('annotation_id')}"
             )
-            continue
-        download(
-            base_url,
-            evidence_url,
-            run_dir / f"evidence_{index:03d}_{status}.jpg",
-            expect_image=True,
-        )
     return problems
 
 

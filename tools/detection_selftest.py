@@ -364,15 +364,8 @@ def main() -> int:
         open_path(args.moving, enabled=False)
         print("结果图：")
         open_path(aligned_path, enabled=not args.no_browser)
-        if result.get("overlay_image_url"):
-            overlay_path = args.output_dir / f"detection_overlay_{job_id[:8]}.jpg"
-            download(base_url, result["overlay_image_url"], overlay_path)
-            open_path(overlay_path, enabled=not args.no_browser)
 
-        print(
-            "\n请检查对齐图是否与标准图同尺寸、板边是否贴合；"
-            "叠加图两色板边应尽量重合。"
-        )
+        print("\n请检查对齐图是否与标准图同尺寸、板边是否贴合。")
         return 0
     except ApiError as exc:
         print(f"\n请求失败：{format_api_error(exc)}")

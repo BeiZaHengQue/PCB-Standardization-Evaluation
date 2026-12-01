@@ -189,17 +189,6 @@ def run_pair(
             "reprojection_error": stage.get("reprojection_error"),
             "overlap_ratio": stage.get("overlap_ratio"),
         }
-        overlay_url = (
-            ((report.get("evaluation") or {}).get("overlay_image_url"))
-            or detected.get("overlay_image_url")
-        )
-        if overlay_url:
-            download(
-                base_url,
-                overlay_url,
-                run_dir / f"{label}_overlay.jpg",
-                expect_image=True,
-            )
         evaluation = report.get("evaluation") or detected.get("evaluation") or {}
         items = evaluation.get("items") or []
         record["evaluation_status"] = evaluation.get("status")

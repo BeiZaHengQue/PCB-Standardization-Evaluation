@@ -167,9 +167,8 @@ def test_detection_job_normalizes_and_reuses_standard_cache(
     assert aligned.status_code == 200
     assert aligned.headers["content-type"] == "image/jpeg"
     assert len(aligned.content) > 10_000
-    overlay = client.get(result["overlay_image_url"])
-    assert overlay.status_code == 200
-    assert overlay.headers["content-type"] == "image/jpeg"
+    # 2026-12-01 起不再生成叠加图，报告只保留三张图。
+    assert "overlay_image_url" not in result
 
     # 归一化派生图只供本次结果使用，不进入套件图片列表。
     listing = client.get(f"/api/v1/kits/{kit['id']}/images").json()["data"]
@@ -347,7 +346,6 @@ def test_detection_accepts_three_inputs_with_consistent_reports(tmp_path) -> Non
                 "stitched_image_url",
                 "rectified_image_url",
                 "aligned_image_url",
-                "overlay_image_url",
             }, name
             for warning in report["warnings"]:
                 assert set(warning) >= {"code", "message", "stage"}, name
@@ -449,7 +447,6 @@ def test_detection_accepts_preparation_and_image_inputs_with_consistent_reports(
             "source_image_url",
             "rectified_image_url",
             "aligned_image_url",
-            "overlay_image_url",
         }, name
         for warning in report["warnings"]:
             assert set(warning) >= {"code", "message", "stage"}, name
@@ -710,15 +707,9 @@ def test_detection_report_evaluates_confirmed_annotations(
     else:
         assert 0.0 <= scoring["score"] <= 100.0
 
-    # 总览证据图必须可下载；pass 项不单独生成逐项对比图。
-    overlay_url = evaluation["overlay_image_url"]
-    assert overlay_url, evaluation
-    overlay = client.get(overlay_url)
-    assert overlay.status_code == 200
-    assert overlay.headers["content-type"] == "image/jpeg"
-    assert len(overlay.content) > 5_000
-    if item["status"] == "pass":
-        assert item["evidence_image_url"] is None
+    # 2026-12-01 起不再生成总览图和逐项证据图。
+    assert "overlay_image_url" not in evaluation
+    assert "evidence_image_url" not in item
 
 
 def test_detection_report_flags_modified_region(
@@ -755,13 +746,8 @@ def test_detection_report_flags_modified_region(
     assert item["status"] == "missing", item
     assert item["score"] is not None and item["score"] < 0.45
 
-    # 非通过项必须带逐项证据图，且图能下载。
-    evidence_url = item["evidence_image_url"]
-    assert evidence_url, item
-    evidence = client.get(evidence_url)
-    assert evidence.status_code == 200
-    assert evidence.headers["content-type"] == "image/jpeg"
-    assert len(evidence.content) > 1_000
+    # 2026-12-01 起不再生成逐项证据图。
+    assert "evidence_image_url" not in item
 
 
 def test_detection_report_flags_solder_joint_review(
@@ -1230,16 +1216,16 @@ def test_detection_record_trash_restore_and_purge(
         submit_detection_job(client, kit["id"], moving["image"]["id"])["job_id"],
     )
     [record] = list_detection_records(client, kit["id"])["data"]
-    overlay_url = record["overlay_image_url"]
-    assert overlay_url
-    assert client.get(overlay_url).status_code == 200
+    aligned_url = record["aligned_image_url"]
+    assert aligned_url
+    assert client.get(aligned_url).status_code == 200
 
     deleted = client.delete(
         f"/api/v1/kits/{kit['id']}/detection-records/{record['id']}"
     )
     assert deleted.status_code == 200, deleted.text
     # 产物随 run 目录移走，原链接失效。
-    assert client.get(overlay_url).status_code == 404
+    assert client.get(aligned_url).status_code == 404
 
     restored = client.post(
         f"/api/v1/kits/{kit['id']}/detection-records/trash/{record['id']}/restore"
@@ -1254,7 +1240,7 @@ def test_detection_record_trash_restore_and_purge(
     detail = get_detection_record(client, kit["id"], record["id"])
     assert detail["report"] is not None
     assert client.get(f"/api/v1/detection-jobs/{job['id']}").status_code == 200
-    assert client.get(overlay_url).status_code == 200
+    assert client.get(aligned_url).status_code == 200
     assert (
         client.get(
             f"/api/v1/kits/{kit['id']}/detection-records/trash"

@@ -114,7 +114,6 @@ class DetectionResultData(BaseModel):
     standard_image_id: str | None
     aligned_image_id: str
     aligned_image_url: str
-    overlay_image_url: str | None
     width: int
     height: int
     reference_cache_hit: bool
@@ -195,7 +194,6 @@ class DetectionRecordSummary(BaseModel):
     source: DetectionRecordSource
     template_id: str | None = None
     aligned_image_url: str | None = None
-    overlay_image_url: str | None = None
     report_url: str | None = None
     evaluation: dict[str, Any] | None = None
     warnings_count: int = 0

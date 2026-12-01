@@ -98,7 +98,6 @@ class DetectionRecordService:
             ),
             "template_id": result.get("template_id"),
             "aligned_image_url": result.get("aligned_image_url"),
-            "overlay_image_url": result.get("overlay_image_url"),
             "report_file_id": result.get("report_file_id"),
             "report_url": result.get("report_url"),
             "evaluation": {
@@ -136,7 +135,6 @@ class DetectionRecordService:
             "source": _source_summary(job.get("payload") or {}, None),
             "template_id": None,
             "aligned_image_url": None,
-            "overlay_image_url": None,
             "report_file_id": None,
             "report_url": None,
             "evaluation": None,
@@ -209,7 +207,6 @@ class DetectionRecordService:
                         "wrong_score",
                         "wrong_gap",
                         "center_delta",
-                        "evidence_image_url",
                     )
                 }
                 for item in evaluation.get("items") or []

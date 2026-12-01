@@ -55,8 +55,6 @@ def aggregate_report_warnings(
 class DetectionArtifacts:
     aligned_image_id: str
     aligned_image_url: str
-    overlay_image_id: str | None
-    overlay_image_url: str | None
 
 
 class ReportService:
@@ -122,7 +120,6 @@ class ReportService:
                 ),
                 "rectified_image_url": outcome.preparation.rectified_image_url,
                 "aligned_image_url": artifacts.aligned_image_url,
-                "overlay_image_url": artifacts.overlay_image_url,
             },
             "evaluation": evaluation,
             "review_required": bool(

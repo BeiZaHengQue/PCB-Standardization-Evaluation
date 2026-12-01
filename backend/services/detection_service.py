@@ -12,7 +12,7 @@ from backend.services.pipeline_errors import PipelineError, TemplateError
 from backend.services.preparation_service import PreparationArtifact, PreparationService
 from backend.services.template_service import PreparedTemplate, TemplateService
 from backend.services.warning_tags import with_stage
-from backend.vision.alignment import AlignOptions, AlignResult, align_to_reference, build_overlay
+from backend.vision.alignment import AlignOptions, AlignResult, align_to_reference
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,6 @@ class DetectionOutcome:
     moving: PreparationArtifact
     alignment: AlignResult
     aligned_image: np.ndarray
-    overlay_image: np.ndarray
     quality: dict[str, Any]
 
     @property
@@ -140,7 +139,6 @@ class DetectionService:
             "moving_board": moving.board.get("quality"),
             "alignment": alignment.quality.to_dict(),
         }
-        overlay = build_overlay(template.image, alignment.image)
         logger.info(
             "检测对齐完成 kit_id=%s template=%s moving_preparation=%s size=%sx%s",
             kit["id"],
@@ -156,7 +154,6 @@ class DetectionService:
             moving=moving,
             alignment=alignment,
             aligned_image=alignment.image,
-            overlay_image=overlay,
             quality=quality,
         )
 

@@ -29,7 +29,7 @@ from backend.core.errors import (
 from backend.services.annotation_service import AnnotationService
 from backend.services.artifact_service import ArtifactService, ArtifactWriteError
 from backend.services.detection_record_service import DetectionRecordService
-from backend.services.evaluation_service import EvaluationOutcome, EvaluationService
+from backend.services.evaluation_service import EvaluationService
 from backend.services.image_service import ImageService
 from backend.services.kit_service import KitService
 from backend.services.pipeline_errors import PipelineError
@@ -49,7 +49,6 @@ from backend.utils.workers import adaptive_worker_count
 logger = logging.getLogger(__name__)
 
 _ALIGNED_JPEG_QUALITY = 95
-_DIAGNOSTIC_JPEG_QUALITY = 90
 # 任务终态；此时 run.json 需要与任务状态同步落盘。
 _TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
 # 还在占用工作线程的活跃状态，套件删除时据此拦截。
@@ -695,24 +694,9 @@ class JobService:
                 subdir="images",
                 directory=_run_category(run, "processed"),
             )
-            try:
-                overlay = self.artifact_service.write_jpeg(
-                    job["kit_id"],
-                    detection.overlay_image,
-                    filename_prefix="detection_overlay",
-                    quality=_DIAGNOSTIC_JPEG_QUALITY,
-                    subdir="images",
-                    directory=_run_category(run, "processed"),
-                )
-            except ArtifactWriteError:
-                logger.exception("保存叠加图失败 job_id=%s", job_id)
-                overlay = None
-
             artifacts = DetectionArtifacts(
                 aligned_image_id=aligned.file_id,
                 aligned_image_url=aligned.relative_url,
-                overlay_image_id=overlay.file_id if overlay is not None else None,
-                overlay_image_url=overlay.relative_url if overlay is not None else None,
             )
             kit = self.kit_service.get(job["kit_id"])
             try:
@@ -725,9 +709,6 @@ class JobService:
                 evaluation_outcome = self.evaluation_service.failure(
                     "元件评估异常，本次未输出逐项结论。"
                 )
-            self._save_evaluation_evidence(
-                job["kit_id"], run, evaluation_outcome
-            )
             report = self.report_service.build_detection_report(
                 job_id=job_id,
                 kit=kit,
@@ -753,7 +734,6 @@ class JobService:
                 "rectified_image_url": outcome.preparation.rectified_image_url,
                 "aligned_image_id": aligned.file_id,
                 "aligned_image_url": aligned.relative_url,
-                "overlay_image_url": artifacts.overlay_image_url,
                 "report_file_id": saved_report.file_id,
                 "report_url": saved_report.relative_url,
                 "width": int(detection.aligned_image.shape[1]),
@@ -821,51 +801,6 @@ class JobService:
             # 半成品记录；排查线索写在服务日志里。
             logger.exception("检测任务异常，删除任务 job_id=%s", job_id)
             self._discard_job(job_id)
-
-    def _save_evaluation_evidence(
-        self,
-        kit_id: str,
-        run: RunWorkspace | None,
-        evaluation: EvaluationOutcome,
-    ) -> None:
-        """保存评估证据图并回填 URL；图保存失败不影响任务成功。"""
-
-        subdir = _run_category(run, "processed")
-        if evaluation.overlay is not None:
-            try:
-                saved = self.artifact_service.write_jpeg(
-                    kit_id,
-                    evaluation.overlay,
-                    filename_prefix="evaluation_overlay",
-                    quality=_DIAGNOSTIC_JPEG_QUALITY,
-                    subdir="images",
-                    directory=subdir,
-                )
-                evaluation.data["overlay_image_url"] = saved.relative_url
-            except ArtifactWriteError:
-                logger.exception("保存评估总览图失败 kit_id=%s", kit_id)
-
-        for item in evaluation.data.get("items") or []:
-            annotation_id = str(item.get("annotation_id") or "")
-            image = evaluation.evidence.get(annotation_id)
-            if image is None:
-                continue
-            try:
-                saved = self.artifact_service.write_jpeg(
-                    kit_id,
-                    image,
-                    filename_prefix=f"evaluation_{annotation_id[:8]}",
-                    quality=_DIAGNOSTIC_JPEG_QUALITY,
-                    subdir="images",
-                    directory=subdir,
-                )
-                item["evidence_image_url"] = saved.relative_url
-            except ArtifactWriteError:
-                logger.exception(
-                    "保存评估证据图失败 kit_id=%s annotation_id=%s",
-                    kit_id,
-                    annotation_id,
-                )
 
     def _run_auto_annotation(self, job_id: str) -> None:
         job = self._begin_run(

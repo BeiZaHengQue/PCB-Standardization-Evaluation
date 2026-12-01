@@ -4,21 +4,18 @@ MVP 只评估“标注坐标系就是模板矫正图”的 ``confirmed`` 标注�
 矫正图坐标系里的会跳过，并在 ``skipped`` 里计数。逐框结果之外，按
 ``backend.vision.scoring`` 的口径输出四维分数、缺陷列表与总分。
 
-``evaluate`` 同时产出证据图（总览 + 非 pass 项的参考/待测对比），由任务层
-负责落盘并把 URL 填回数据；绘制失败只丢图，不影响结论。
+自 2026-12-01 起不再绘制总览图和逐项证据图：报告只保留原图、标准矫正图
+和对齐后的待测图，绘制层函数仍保留给工具单独调用。
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
-
-import numpy as np
 
 from backend.services.annotation_service import AnnotationService
 from backend.services.detection_service import DetectionOutcome
-from backend.vision.evaluation_draw import draw_evidence, draw_overlay
 from backend.vision.region_evaluator import (
     STATUS_CHANGED,
     STATUS_PASS,
@@ -56,11 +53,9 @@ _STATUS_ORDER = (
 
 @dataclass(slots=True)
 class EvaluationOutcome:
-    """评估结论数据与证据图；图由任务层保存后回填 URL。"""
+    """评估结论数据；报告只保留原图、标准矫正图与对齐后的待测图。"""
 
     data: dict[str, Any]
-    overlay: np.ndarray | None = None
-    evidence: dict[str, np.ndarray] = field(default_factory=dict)
 
 
 class EvaluationService:
@@ -168,16 +163,8 @@ class EvaluationService:
             summary.get("unknown", 0),
             skipped,
         )
-        # 把评分层的最终状态写回评估结果，证据图/总览图与报告保持一致。
-        for result, status in zip(
-            results, scoring.get("item_status") or [], strict=False
-        ):
-            result.status = status
-        overlay, evidence = _render(
-            template.image, outcome.aligned_image, evaluable, results
-        )
         return EvaluationOutcome(
-            data={
+            {
                 "status": EVALUATION_AVAILABLE,
                 "engine": ENGINE_TEMPLATE_COMPARE,
                 "reason": None,
@@ -185,14 +172,11 @@ class EvaluationService:
                 "summary": summary,
                 "items": items,
                 "skipped": skipped,
-                "overlay_image_url": None,
                 "warnings": warnings,
                 "review_required": bool(warnings)
                 or scoring["review_required"],
                 "scoring": scoring,
-            },
-            overlay=overlay,
-            evidence=evidence,
+            }
         )
 
     def failure(self, message: str) -> EvaluationOutcome:
@@ -205,35 +189,6 @@ class EvaluationService:
                 "message": message,
             }
         )
-
-
-def _render(
-    reference: np.ndarray,
-    moving: np.ndarray,
-    records: list[dict[str, Any]],
-    results: list[RegionEvaluation],
-) -> tuple[np.ndarray | None, dict[str, np.ndarray]]:
-    """绘制证据图；失败只记日志，不影响评估结论。"""
-
-    try:
-        overlay = draw_overlay(reference, records, results)
-    except Exception:
-        logger.exception("绘制评估总览图失败")
-        overlay = None
-
-    evidence: dict[str, np.ndarray] = {}
-    for record, result in zip(records, results, strict=True):
-        if result.status == STATUS_PASS:
-            continue
-        try:
-            evidence[result.annotation_id] = draw_evidence(
-                reference, moving, record, result
-            )
-        except Exception:
-            logger.exception(
-                "绘制评估证据图失败 annotation_id=%s", result.annotation_id
-            )
-    return overlay, evidence
 
 
 def _item(record: dict[str, Any], result: RegionEvaluation) -> dict[str, Any]:
@@ -257,7 +212,6 @@ def _item(record: dict[str, Any], result: RegionEvaluation) -> dict[str, Any]:
         "wrong_gap": result.wrong_gap,
         "center_delta": result.center_delta,
         "reason": result.reason,
-        "evidence_image_url": None,
     }
 
 
@@ -300,7 +254,6 @@ def _empty_evaluation() -> dict[str, Any]:
         "summary": {"total": 0},
         "items": [],
         "skipped": 0,
-        "overlay_image_url": None,
         "warnings": [],
         "review_required": False,
         "scoring": _empty_scoring(),

@@ -1,8 +1,8 @@
 <script setup>
 
 defineOptions({ name: 'DetectionView' })
-import { computed, onActivated, onBeforeUnmount, onMounted, ref } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useDetection } from '../../composables/useDetection.js'
 import { fileUrl } from '../../api/client.js'
 import AsyncState from '../../components/AsyncState.vue'
@@ -51,6 +51,7 @@ const cameraOpen = ref(false)
 const offlineId = ref('')
 const fileInput = ref(null)
 const router = useRouter()
+const route = useRoute()
 const gridRef = ref(null)
 const marquee = ref({
   visible: false,
@@ -288,10 +289,12 @@ async function takeKitOffline(kit) {
 
 async function openKit(kit) {
   await selectKit(kit.id)
+  router.replace({ name: 'workspace-detection', query: { kit: kit.id } })
 }
 
 async function backToKits() {
   clearKit()
+  router.replace({ name: 'workspace-detection' })
 }
 
 async function takeOffline() {
@@ -343,13 +346,31 @@ function showReview(job) {
   })
 }
 
+function routeKitId() {
+  const value = route.query.kit
+  return typeof value === 'string' ? value : ''
+}
+
 let hasMounted = false
 onMounted(async () => {
+  const initialKit = routeKitId()
+  if (initialKit) kitId.value = initialKit
   await loadAll()
   hasMounted = true
 })
 onActivated(async () => {
   if (!hasMounted) return
+
+  const nextKit = routeKitId()
+  if (nextKit && nextKit !== kitId.value) {
+    await selectKit(nextKit)
+    return
+  }
+  if (!nextKit && kitId.value) {
+    clearKit()
+    return
+  }
+
   if (activeJobs.value.length) {
     await loadRecords()
     return
@@ -357,6 +378,17 @@ onActivated(async () => {
   await loadAll()
   if (jobs.value.length) await loadRecords()
 })
+
+watch(
+  () => route.query.kit,
+  async (value) => {
+    if (!hasMounted) return
+    const nextKit = typeof value === 'string' ? value : ''
+    if (nextKit === kitId.value) return
+    if (nextKit) await selectKit(nextKit)
+    else clearKit()
+  },
+)
 onBeforeUnmount(stopAutoScroll)
 </script>
 

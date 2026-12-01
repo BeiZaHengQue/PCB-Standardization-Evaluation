@@ -7,6 +7,8 @@ import { kitsViewApi } from '../api/kitsview_api.js'
 const POLL_INTERVAL_MS = 800
 const POLL_TIMEOUT_MS = 5 * 60 * 1000
 const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'cancelled'])
+const JOB_STORAGE_PREFIX = 'pcb:detection:jobs:'
+const ACTIVE_KIT_KEY = 'pcb:detection:active-kit'
 
 /**
  * DetectionView 的数据流：选已发布套件 → 从套件内待测图挑图 → 逐张提交 →
@@ -87,6 +89,7 @@ export function useDetection({ pageSize = 60 } = {}) {
       if (kitId.value && !kits.value.some((kit) => kit.id === kitId.value)) {
         kitId.value = ''
         submittedImageIds.value = new Set()
+        setActiveKitId('')
       }
     } catch (err) {
       actionError.value = err.message || '套件列表加载失败'
@@ -131,28 +134,120 @@ export function useDetection({ pageSize = 60 } = {}) {
 
   async function loadAll() {
     clearAction()
+    if (!kitId.value) kitId.value = getActiveKitId()
     await loadKits()
-    if (kitId.value) await loadPool()
-    else {
+    if (kitId.value) {
+      if (!jobs.value.length) restoreJobs(kitId.value)
+      await loadPool()
+    } else {
       images.value = []
       meta.value = { total: 0 }
     }
   }
 
   async function selectKit(id) {
+    resetJobs({ clearStored: false })
     kitId.value = id
-    resetJobs()
+    setActiveKitId(id)
     clearAction()
+    restoreJobs(id)
     await loadPool()
   }
 
   function clearKit() {
     resetJobs()
+    setActiveKitId('')
     kitId.value = ''
     images.value = []
     meta.value = { total: 0 }
     submittedImageIds.value = new Set()
     clearAction()
+  }
+
+  function getActiveKitId() {
+    try {
+      return sessionStorage.getItem(ACTIVE_KIT_KEY) || ''
+    } catch {
+      return ''
+    }
+  }
+
+  function setActiveKitId(id) {
+    try {
+      if (id) sessionStorage.setItem(ACTIVE_KIT_KEY, id)
+      else sessionStorage.removeItem(ACTIVE_KIT_KEY)
+    } catch {
+      // ignore
+    }
+  }
+
+  function jobsStorageKey(id) {
+    return `${JOB_STORAGE_PREFIX}${id}`
+  }
+
+  function persistJobs() {
+    if (!kitId.value) return
+    const snapshot = jobs.value.map((job) => ({
+      job_id: job.job_id,
+      image_id: job.image_id,
+      filename: job.filename,
+      thumbnailUrl: job.thumbnailUrl,
+      status: job.status,
+      progress: job.progress,
+      stage: job.stage,
+      message: job.message,
+      error: job.error,
+      deduplicated: job.deduplicated,
+    }))
+    try {
+      if (snapshot.length) {
+        sessionStorage.setItem(jobsStorageKey(kitId.value), JSON.stringify(snapshot))
+      } else {
+        sessionStorage.removeItem(jobsStorageKey(kitId.value))
+      }
+    } catch {
+      // 隐私模式或存储满时只失去恢复能力，不影响当前检测。
+    }
+  }
+
+  function clearStoredJobs(id) {
+    if (!id) return
+    try {
+      sessionStorage.removeItem(jobsStorageKey(id))
+    } catch {
+      // ignore
+    }
+  }
+
+  function restoreJobs(id) {
+    if (!id) return
+    let saved = []
+    try {
+      saved = JSON.parse(sessionStorage.getItem(jobsStorageKey(id)) || '[]')
+    } catch {
+      saved = []
+    }
+    if (!Array.isArray(saved)) return
+
+    jobs.value = saved
+      .filter((job) => job?.job_id && job?.image_id)
+      .map((job) => ({
+        job_id: job.job_id,
+        image_id: job.image_id,
+        filename: job.filename || '待测图',
+        thumbnailUrl: job.thumbnailUrl || null,
+        status: job.status || 'queued',
+        progress: job.progress || 0,
+        stage: job.stage || '',
+        message: job.message || '任务已恢复',
+        error: job.error || null,
+        result: null,
+        record: null,
+        deduplicated: Boolean(job.deduplicated),
+      }))
+    if (jobs.value.some((job) => !TERMINAL_STATUSES.has(job.status))) {
+      ensurePolling()
+    }
   }
 
   /** 把新提交的任务挂到任务面板；同一 job_id 只留一条。 */
@@ -179,6 +274,7 @@ export function useDetection({ pageSize = 60 } = {}) {
         deduplicated: Boolean(item.deduplicated),
       })
     })
+    persistJobs()
     ensurePolling()
   }
 
@@ -308,10 +404,12 @@ export function useDetection({ pageSize = 60 } = {}) {
       job.message = data.message
       job.error = data.error
       job.result = data.result
+      persistJobs()
     } catch (err) {
       // 任务被取消删除后查询 404：保留失败样式但不再轮询它。
       job.status = 'failed'
       job.error = { code: err.code || 'job_missing', message: err.message || '任务已不存在' }
+      persistJobs()
     }
   }
 
@@ -340,8 +438,9 @@ export function useDetection({ pageSize = 60 } = {}) {
   }
 
   /** 清空任务面板：从"检测结果"回到"挑图"时用。 */
-  function resetJobs() {
+  function resetJobs({ clearStored = true } = {}) {
     stopPolling()
+    if (clearStored) clearStoredJobs(kitId.value)
     jobs.value = []
     clearAction()
   }

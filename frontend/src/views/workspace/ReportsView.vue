@@ -80,26 +80,28 @@ onMounted(load)
             >
               <StatusBadge :status="record.status" />
               <span class="reports-record__time">{{ formatDate(record.finished_at) }}</span>
-              <RouterLink
-                v-if="record.status === 'succeeded'"
-                class="reports-record__link"
-                :to="{
-                  name: 'workspace-detection-report',
-                  params: { kitId: group.kit.id, recordId: record.id },
-                }"
-              >
-                查看报告
-              </RouterLink>
-              <a
-                v-if="record.report_url"
-                class="reports-record__link"
-                :href="fileUrl(record.report_url)"
-                target="_blank"
-                rel="noreferrer"
-              >
-                报告 JSON
-              </a>
-              <span v-else class="reports-record__muted">无报告文件</span>
+              <div class="reports-record__actions">
+                <RouterLink
+                  v-if="record.status === 'succeeded'"
+                  class="reports-record__link"
+                  :to="{
+                    name: 'workspace-detection-report',
+                    params: { kitId: group.kit.id, recordId: record.id },
+                  }"
+                >
+                  查看报告
+                </RouterLink>
+                <a
+                  v-if="record.report_url"
+                  class="reports-record__link"
+                  :href="fileUrl(record.report_url)"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  报告 JSON
+                </a>
+                <span v-else class="reports-record__muted">无报告文件</span>
+              </div>
             </article>
           </div>
           <button
@@ -319,11 +321,19 @@ onMounted(load)
 
 .reports-record {
   display: grid;
-  grid-template-columns: auto 120px minmax(0, 1fr) auto auto;
+  grid-template-columns: auto 120px minmax(0, 1fr);
   align-items: center;
   gap: 10px;
   padding: 7px 8px;
   border-radius: 8px;
+}
+
+.reports-record__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  justify-self: end;
+  gap: 12px;
 }
 
 .reports-record:hover {

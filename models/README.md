@@ -222,3 +222,29 @@ MountingHole（误检明显上升），暂不作为默认。（上表与这句�
   仍用 `PcbYolo26n-640-156-Best.pt` + `tile 320` 更稳
 - 类别仍是 22 类；与 backend 默认 14 类权重的类名差异见上一节
 - 完整流程、现场数据接入与光照实测见 `pcb_yolo/PIPELINE.md` 第 13 节
+
+
+### A/B 两组数据（2026-12-01，两套独立模型）
+
+两批数据分布差别大，分别训练，**不能混用**（类别表、几何先验、tile 都不同）。
+
+| 文件 | 大小 | SHA256 前 12 位 | 用途 |
+|---|---|---|---|
+| `checkpoint/PcbA-Yolo26n-640-174-Best.pt` | 5,477,246 B | `AA1AAD1D0613` | **A 组检测**（14 张高清整板照，元件 150~290px） |
+| `checkpoint/PcbA-Yolo26n-640-174-Last.pt` | 5,477,246 B | `BBD99246E8DB` | A 组续训快照 |
+| `checkpoint/PcbA-Cls-224-80-Best.pt` | 3,224,187 B | `4C7B8BA3ED69` | A 组元件分类（165 张裁剪图） |
+| `checkpoint/PcbB-Yolo26n-640-200-Best.pt` | 5,497,790 B | `093C6B5449E5` | **B 组检测**（35 张混合来源，贴片元件 15~60px） |
+| `checkpoint/PcbB-Yolo26n-640-200-Last.pt` | 5,497,790 B | `66859874C31D` | B 组续训快照 |
+| `checkpoint/PcbB-Cls-224-80-Best.pt` | 3,242,235 B | `839FA71DBC26` | B 组元件分类（1512 张裁剪图） |
+
+- 训练：`yolo26n` / `yolo26n-cls` 起步，`imgsz 640`（分类 224）、`batch 4`（分类 32）
+- A：检测 174 轮（best@135），mAP50 0.979 / mAP50-95 0.766；分类 80 轮（best@56），top-1 0.963
+- B：检测 200 轮（best@172），mAP50 0.704 / mAP50-95 0.511；分类 80 轮（best@45），top-1 0.948
+- 端到端（`tile 0` + L3 规则）：A 召回 1.000 / 类别 0.963 / 误报 0；
+  B 召回 0.917 / 类别 0.852 / 误报 2.3 每板
+- **推理必须 `tile: 0`（整图）**：训练是整图缩放，切片会让元件比训练时大 3~6 倍，A 组召回会从
+  1.000 掉到 0.111
+- 配置：`pcb_yolo/configs/pcb_a.yaml`、`configs/pcb_b.yaml`；几何先验分别用
+  `rules_a.json`、`rules_b.json`（先验是从标注统计的，套错会大面积误杀）
+- 详细对照与复训命令见 `pcb_yolo/PIPELINE.md` 第 14 节
+- 类别仍为 22 类体系；与 backend 默认 14 类权重的类名差异见上两节

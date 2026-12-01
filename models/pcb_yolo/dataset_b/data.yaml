@@ -1,0 +1,28 @@
+# LabelMe -> YOLO 自动生成
+path: C:/Users/Lenovo/Documents/deepseek-harness/default-workspace/pcb_yolo/dataset_b
+train: images/train
+val: images/val
+nc: 22
+names:
+  0: 贴片电阻
+  1: 贴片发光二极管
+  2: 色环电阻
+  3: 贴片二级管
+  4: 排针
+  5: 按钮开关
+  6: LED灯
+  7: 拨动开关
+  8: 芯片
+  9: 电解电容
+  10: 接口
+  11: 瓷片电容
+  12: 三极管
+  13: 蜂鸣器
+  14: AMS1117
+  15: 电容
+  16: 电源
+  17: 数码显示屏
+  18: 场效应管
+  19: 光敏电阻
+  20: 电位器
+  21: 二极管

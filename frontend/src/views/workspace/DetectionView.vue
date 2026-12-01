@@ -1,7 +1,7 @@
 <script setup>
 
 defineOptions({ name: 'DetectionView' })
-import { computed, onActivated, onMounted, ref } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useDetection } from '../../composables/useDetection.js'
 import { fileUrl } from '../../api/client.js'
@@ -61,6 +61,7 @@ const marquee = ref({
 
 let dragState = null
 let suppressClick = false
+let autoScrollFrame = null
 
 function onCardClick(fileId) {
   if (suppressClick) {
@@ -70,43 +71,62 @@ function onCardClick(fileId) {
   toggleSelect(fileId)
 }
 
-function startMarquee(event) {
-  if (event.button !== 0 || event.pointerType === 'touch') return
-  if (event.target.closest('button, a, input, select, textarea')) return
-  const grid = gridRef.value
-  if (!grid) return
-
-  const rect = grid.getBoundingClientRect()
-  dragState = {
-    pointerId: event.pointerId,
-    startX: event.clientX - rect.left,
-    startY: event.clientY - rect.top,
-    currentX: event.clientX - rect.left,
-    currentY: event.clientY - rect.top,
-    moved: false,
+function getScrollParent(element) {
+  let parent = element.parentElement
+  while (parent && parent !== document.body && parent !== document.documentElement) {
+    const style = window.getComputedStyle(parent)
+    if (
+      /(auto|scroll)/.test(style.overflowY)
+      && parent.scrollHeight > parent.clientHeight + 1
+    ) {
+      return parent
+    }
+    parent = parent.parentElement
   }
-  marquee.value = { visible: false, left: 0, top: 0, width: 0, height: 0 }
+  return null
 }
 
-function moveMarquee(event) {
-  if (!dragState || event.pointerId !== dragState.pointerId) return
+function stopAutoScroll() {
+  if (autoScrollFrame !== null) {
+    cancelAnimationFrame(autoScrollFrame)
+    autoScrollFrame = null
+  }
+}
+
+function scrollBy(delta) {
   const grid = gridRef.value
-  if (!grid) return
+  if (!grid) return false
+  const container = getScrollParent(grid)
+  if (container) {
+    const before = container.scrollTop
+    container.scrollTop = before + delta
+    return container.scrollTop !== before
+  }
+  const before = window.scrollY
+  window.scrollTo(0, before + delta)
+  return window.scrollY !== before
+}
+
+function updateMarqueePosition(clientX, clientY) {
+  const grid = gridRef.value
+  if (!grid || !dragState) return false
 
   const rect = grid.getBoundingClientRect()
-  const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left))
-  const y = Math.max(0, Math.min(rect.height, event.clientY - rect.top))
+  const x = Math.max(0, Math.min(rect.width, clientX - rect.left))
+  const y = Math.max(0, Math.min(rect.height, clientY - rect.top))
   dragState.currentX = x
   dragState.currentY = y
 
-  if (!dragState.moved && Math.hypot(x - dragState.startX, y - dragState.startY) < 5) {
-    return
+  if (
+    !dragState.moved
+    && Math.hypot(x - dragState.startX, y - dragState.startY) < 5
+  ) {
+    return false
   }
 
   dragState.moved = true
-  event.preventDefault()
   try {
-    grid.setPointerCapture(event.pointerId)
+    grid.setPointerCapture(dragState.pointerId)
   } catch {
     // 老浏览器不支持 pointer capture 时，仍可在网格内完成框选。
   }
@@ -117,10 +137,76 @@ function moveMarquee(event) {
     width: Math.abs(x - dragState.startX),
     height: Math.abs(y - dragState.startY),
   }
+  return true
+}
+
+function autoScrollStep() {
+  autoScrollFrame = null
+  if (!dragState?.moved) return
+
+  const grid = gridRef.value
+  if (!grid) return
+  const container = getScrollParent(grid)
+  const viewport = container
+    ? container.getBoundingClientRect()
+    : { top: 0, bottom: window.innerHeight }
+  const edge = 90
+  const y = dragState.clientY
+  let delta = 0
+
+  if (y > viewport.bottom - edge) {
+    delta = Math.ceil(Math.min(28, ((y - (viewport.bottom - edge)) / edge) * 28))
+  } else if (y < viewport.top + edge) {
+    delta = -Math.ceil(Math.min(28, (((viewport.top + edge) - y) / edge) * 28))
+  }
+
+  if (!delta) return
+
+  const moved = scrollBy(delta)
+  updateMarqueePosition(dragState.clientX, dragState.clientY)
+  if (moved) autoScrollFrame = requestAnimationFrame(autoScrollStep)
+}
+
+function startAutoScroll() {
+  if (autoScrollFrame === null) {
+    autoScrollFrame = requestAnimationFrame(autoScrollStep)
+  }
+}
+
+function startMarquee(event) {
+  if (event.button !== 0 || event.pointerType === 'touch') return
+  if (event.target.closest('button, a, input, select, textarea')) return
+  const grid = gridRef.value
+  if (!grid) return
+
+  stopAutoScroll()
+  const rect = grid.getBoundingClientRect()
+  dragState = {
+    pointerId: event.pointerId,
+    startX: event.clientX - rect.left,
+    startY: event.clientY - rect.top,
+    currentX: event.clientX - rect.left,
+    currentY: event.clientY - rect.top,
+    clientX: event.clientX,
+    clientY: event.clientY,
+    moved: false,
+  }
+  marquee.value = { visible: false, left: 0, top: 0, width: 0, height: 0 }
+}
+
+function moveMarquee(event) {
+  if (!dragState || event.pointerId !== dragState.pointerId) return
+  dragState.clientX = event.clientX
+  dragState.clientY = event.clientY
+
+  if (!updateMarqueePosition(event.clientX, event.clientY)) return
+  event.preventDefault()
+  startAutoScroll()
 }
 
 function endMarquee(event) {
   if (!dragState || event.pointerId !== dragState.pointerId) return
+  stopAutoScroll()
   const grid = gridRef.value
   if (!grid) return
 
@@ -153,6 +239,7 @@ function endMarquee(event) {
 }
 
 function cancelMarquee(event) {
+  stopAutoScroll()
   const grid = gridRef.value
   if (grid?.hasPointerCapture(event.pointerId)) {
     grid.releasePointerCapture(event.pointerId)
@@ -264,6 +351,7 @@ onActivated(async () => {
   await loadAll()
   if (jobs.value.length) await loadRecords()
 })
+onBeforeUnmount(stopAutoScroll)
 </script>
 
 <template>
@@ -744,14 +832,21 @@ onActivated(async () => {
 
 .detection-kit-card__thumb {
   display: grid;
+  min-width: 0;
+  min-height: 0;
   place-items: center;
+  overflow: hidden;
   background: rgba(0, 0, 0, 0.035);
 }
 
 .detection-kit-card__thumb img {
+  display: block;
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: cover;
+  object-position: center;
 }
 
 .detection-kit-card__empty {

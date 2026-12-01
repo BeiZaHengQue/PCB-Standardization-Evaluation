@@ -250,7 +250,7 @@ onMounted(load)
 .report-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 300px;
-  align-items: stretch;
+  align-items: start;
   gap: 50px;
 }
 
@@ -259,10 +259,17 @@ onMounted(load)
 }
 
 .report-side {
+  position: sticky;
+  top: 24px;
   display: grid;
-  height: 100%;
-  grid-template-rows: auto minmax(0, 1fr);
+  height: auto;
+  max-height: 450px;
+  align-self: start;
+  grid-template-rows: auto auto;
   gap: 12px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, 0.28) transparent;
 }
 
 .report-figure {
@@ -463,6 +470,7 @@ onMounted(load)
 .defect-list {
   display: grid;
   min-height: 0;
+  max-height: 220px;
   gap: 2px;
   margin: 0;
   padding: 0;
@@ -571,7 +579,10 @@ onMounted(load)
   }
 
   .report-side {
+    position: static;
     height: auto;
+    max-height: none;
+    overflow: visible;
   }
 }
 </style>

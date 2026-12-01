@@ -87,11 +87,14 @@ export function useDetectionReport(kitId, recordId) {
       return source.map((defect, index) => {
         const item = byId.get(String(defect.annotation_id || '')) || null
         const types = defect.types || []
+        const componentName = defect.component_name || item?.component_name || '未命名元件'
+        const designator = defect.reference_designator || item?.reference_designator || ''
         return {
           key: String(defect.annotation_id || `defect-${index}`),
           annotationId: defect.annotation_id || null,
-          name: defect.reference_designator || item?.reference_designator || '未命名元件',
-          component: defect.component_name || item?.component_name || '',
+          name: designator || componentName,
+          component: componentName,
+          label: designator ? `${componentName}（${designator}）` : componentName,
           types,
           typeText: types.map((type) => DEFECT_LABELS[type] || type).join(' / '),
           bbox: item?.bbox_norm || null,
@@ -103,11 +106,14 @@ export function useDetectionReport(kitId, recordId) {
       .filter((item) => item.status && item.status !== 'pass')
       .map((item, index) => {
         const types = [item.status]
+        const componentName = item.component_name || '未命名元件'
+        const designator = item.reference_designator || ''
         return {
           key: String(item.annotation_id || `item-${index}`),
           annotationId: item.annotation_id || null,
-          name: item.reference_designator || '未命名元件',
-          component: item.component_name || '',
+          name: designator || componentName,
+          component: componentName,
+          label: designator ? `${componentName}（${designator}）` : componentName,
           types,
           typeText: types.map((type) => DEFECT_LABELS[type] || type).join(' / '),
           bbox: item.bbox_norm || null,

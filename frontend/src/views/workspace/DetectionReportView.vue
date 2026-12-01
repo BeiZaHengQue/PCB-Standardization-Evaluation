@@ -155,8 +155,7 @@ onMounted(load)
                   @mouseleave="clearActive"
                 >
                   <span class="defect-item__name">
-                    {{ defect.name }}
-                    <small v-if="defect.component">{{ defect.component }}</small>
+                    {{ defect.label }}
                   </span>
                   <span class="defect-item__type">{{ defect.typeText }}</span>
                 </li>

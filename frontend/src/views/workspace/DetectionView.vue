@@ -17,6 +17,7 @@ const {
   selectedKit,
   images,
   meta,
+  submittedImageIds,
   selectedCount,
   jobs,
   activeJobs,
@@ -252,9 +253,14 @@ const feedback = computed(() => actionError.value || actionMessage.value)
 const feedbackTone = computed(() => (actionError.value ? 'error' : 'success'))
 
 const visibleImages = computed(() =>
-  images.value.filter(
-    (image) => !jobs.value.some((job) => job.image_id === image.file_id),
-  ),
+  images.value.filter((image) => {
+    if (submittedImageIds.value.has(image.file_id)) return false
+    return !jobs.value.some(
+      (job) =>
+        job.image_id === image.file_id
+        && ['queued', 'running', 'succeeded'].includes(job.status),
+    )
+  }),
 )
 
 const allVisibleSelected = computed(

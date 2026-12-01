@@ -21,6 +21,7 @@ export function useDetection({ pageSize = 60 } = {}) {
   const meta = ref({ total: 0 })
   const selectedIds = ref([])
   const jobs = ref([])
+  const submittedImageIds = ref(new Set())
   const loading = ref(false)
   const error = ref(null)
   const submitting = ref(false)
@@ -85,6 +86,7 @@ export function useDetection({ pageSize = 60 } = {}) {
       kits.value = payload?.data || []
       if (kitId.value && !kits.value.some((kit) => kit.id === kitId.value)) {
         kitId.value = ''
+        submittedImageIds.value = new Set()
       }
     } catch (err) {
       actionError.value = err.message || '套件列表加载失败'
@@ -95,6 +97,7 @@ export function useDetection({ pageSize = 60 } = {}) {
     if (!kitId.value) {
       images.value = []
       meta.value = { total: 0 }
+      submittedImageIds.value = new Set()
       return
     }
     loading.value = true
@@ -117,6 +120,7 @@ export function useDetection({ pageSize = 60 } = {}) {
       selectedIds.value = selectedIds.value.filter((fileId) =>
         images.value.some((image) => image.file_id === fileId),
       )
+      await loadRecords()
     } catch (err) {
       images.value = []
       error.value = err
@@ -147,6 +151,7 @@ export function useDetection({ pageSize = 60 } = {}) {
     kitId.value = ''
     images.value = []
     meta.value = { total: 0 }
+    submittedImageIds.value = new Set()
     clearAction()
   }
 
@@ -288,7 +293,7 @@ export function useDetection({ pageSize = 60 } = {}) {
     }
     if (!activeJobs.value.length) {
       stopPolling()
-      await Promise.all([loadPool(), loadRecords()])
+      await loadPool()
     }
   }
 
@@ -319,6 +324,12 @@ export function useDetection({ pageSize = 60 } = {}) {
         offset: 0,
       })
       const records = payload?.data || []
+      submittedImageIds.value = new Set(
+        records
+          .filter((record) => record.status === 'succeeded')
+          .map((record) => record.source?.image_id)
+          .filter(Boolean),
+      )
       jobs.value.forEach((job) => {
         job.record = records.find((record) => record.job_id === job.job_id) || null
       })
@@ -343,6 +354,7 @@ export function useDetection({ pageSize = 60 } = {}) {
     selectedKit,
     images,
     meta,
+    submittedImageIds,
     selectedCount,
     jobs,
     activeJobs,

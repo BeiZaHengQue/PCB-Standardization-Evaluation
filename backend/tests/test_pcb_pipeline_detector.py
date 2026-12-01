@@ -8,10 +8,7 @@ import pytest
 from backend.config.settings import Settings
 from backend.services.container import Container
 from backend.vision.detector import DetectorError
-from backend.vision.pcb_pipeline_detector import (
-    PcbPipelineDetector,
-    tile_for_shape,
-)
+from backend.vision.pcb_pipeline_detector import PcbPipelineDetector
 
 
 class FakeDetection:
@@ -154,13 +151,11 @@ def test_available_requires_config_and_weights(tmp_path: Path, monkeypatch) -> N
     assert detector.weights == weights
 
 
-def test_tile_adapts_to_image_short_side(tmp_path: Path) -> None:
-    assert tile_for_shape((1116, 1774, 3)) == 640
-    assert tile_for_shape((1651, 2636, 3)) == 320
-    assert tile_for_shape((3072, 4096, 3)) == 320
+def test_detector_keeps_config_tile(tmp_path: Path) -> None:
+    """适配器不改写配置里的 tile：A/B 组整图训练，切片会掉召回。"""
 
     class FakeConfig:
-        tile = 999
+        tile = 0
 
     class InspectorWithCfg(FakeInspector):
         def __init__(self) -> None:
@@ -172,9 +167,9 @@ def test_tile_adapts_to_image_short_side(tmp_path: Path) -> None:
     detector = PcbPipelineDetector(config, inspector_factory=lambda _: inspector)
 
     detector.detect(np.zeros((1116, 1774, 3), dtype=np.uint8))
-    assert inspector.cfg.tile == 640
-    detector.detect(np.zeros((1651, 2636, 3), dtype=np.uint8))
-    assert inspector.cfg.tile == 320
+    assert inspector.cfg.tile == 0
+    detector.detect(np.zeros((3072, 4096, 3), dtype=np.uint8))
+    assert inspector.cfg.tile == 0
 
 
 def test_available_rejects_lfs_pointer_weights(tmp_path: Path, monkeypatch) -> None:

@@ -266,12 +266,13 @@ class Settings:
 
         if self.detector_pipeline_config is not None:
             return self.detector_pipeline_config
+        # B 组是当前默认：混合来源现场图、小元件多，整图 + imgsz 960。
         return (
             self.project_root
             / "models"
             / "pcb_yolo"
             / "configs"
-            / "pcb_inspect.yaml"
+            / "pcb_b.yaml"
         )
 
     def ensure_directories(self) -> None:

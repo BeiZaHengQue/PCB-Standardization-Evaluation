@@ -569,3 +569,60 @@ python sweep_thresholds.py --dataset dataset_b `
   --det runs/pcb_b_det960/weights/best.pt --cls runs/pcb_b_cls/weights/best.pt --priors rules_b.json `
   --tile 0 --imgsz 960 --conf1 0.10 0.14 0.16 --cross 0.10 0.20
 ```
+
+---
+
+## 15. X 组数据（2026-12-02，第三套）
+
+| 项 | 值 |
+|---|---|
+| 源目录 | `E:\xb`（24 张 jpg + 24 个 json） |
+| 数据集 | `dataset_x`：train 19 / val 5，**14 类**，302 框 |
+| 图片 | 740~770 px，元件 40~230 px（偏大） |
+| 检测权重 | `PcbX-Yolo26n-640-191-Best.pt`（best@151，mAP50 0.845 / mAP50-95 0.559） |
+| 分类权重 | `PcbX-Cls-224-80-Best.pt`（80 轮，best@15，裁剪 top-1 1.000） |
+| 配置 | `configs/pcb_x.yaml`（`tile: 0`、`imgsz: 640`） |
+| 几何先验 | `rules_x.json` |
+
+### 15.1 两个指标，差别很大（重要）
+
+| 切分方式 | 召回 | 类别正确 | 误报 |
+|---|---|---|---|
+| 随机切分（val = a1~a5） | **1.000** | **1.000** | 0 |
+| 整块板留出（train a/b/c，val d1~d6） | **0.788** | **0.682** | 7（/66 框） |
+
+随机切分那组看着完美，但 `a1~a5` 和训练集里的 `a6` 是**同一块板连拍**（框数都是 15），
+等于背答案。**只有第二行能代表"换一块没见过的板"的真实水平。**
+
+文件名是 `a1..a6 / b1..b6 / c1..c6 / d1..d6`，没有时间戳，`labelme2yolo` 的连拍分组失效
+（每张各自成组），所以随机切分把同一块板的照片拆到了 train 和 val 两边。
+**以后加数据请按"板"命名并保证同板只出现在一侧**，或改用按文件名前缀分组切分。
+
+### 15.2 用法
+
+```powershell
+cd models\pcb_yolo
+python pcb_api.py --config configs/pcb_x.yaml --images E:\xb --overlay-dir out\x --json-dir out\x_json
+```
+
+### 15.3 三套模型怎么选
+
+| 数据特征 | 用哪套 | 实测（同板随机 / 整板留出） |
+|---|---|---|
+| 高清整板照、元件 150~290px、板占满画面 | **A** | 1.000 / — |
+| 混合来源、贴片元件 15~60px、板型多 | **B** | 0.938 / — |
+| 740~770px、元件 40~230px、14 类 | **X** | 1.000 / **0.788** |
+
+A/B 目前都只有随机切分结果（A 的 val 是 3 张、B 是 7 张）；X 组额外做了整板留出实验，
+说明**同板随机切分能把召回虚高 20 个点**。评估 A/B 的真实泛化时，要按同样方法留出整板重测。
+
+### 15.4 复训命令
+
+```powershell
+python labelme2yolo.py --src E:\xb --dst dataset_x
+python train.py --data dataset_x/data.yaml --model yolo26n.pt --epochs 200 --batch 4 --imgsz 640 --seq-scan --name pcb_x_det
+python make_crops.py --dataset dataset_x --out crops_x --pad 0.15
+python train_cls.py --data crops_x --model yolo26n-cls.pt --epochs 80 --seq-scan --name pcb_x_cls
+python rules.py --dataset dataset_x --out rules_x.json
+python eval_two_stage.py --dataset dataset_x --det runs/pcb_x_det/weights/best.pt --cls runs/pcb_x_cls/weights/best.pt --tile 0 --imgsz 640 --priors rules_x.json --rules --cross-iou 0.10
+```

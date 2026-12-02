@@ -43,7 +43,7 @@ git lfs pull
 
 ## 当前权重
 
-2026-12-02 起只保留 A/B 两组，旧的 14 类权重、PcbYolo26n-156 / 189-Field、
+2026-12-02 起只保留 A/B/X 三组，旧的 14 类权重、PcbYolo26n-156 / 189-Field、
 PcbClsYolo26n、PcbB-640-200 已全部删除（需要时从 Git 历史恢复）。
 
 | 文件 | 大小 | SHA256 前 12 位 | 用途 |
@@ -54,6 +54,9 @@ PcbClsYolo26n、PcbB-640-200 已全部删除（需要时从 Git 历史恢复）�
 | `checkpoint/PcbB-Yolo26n-960-163-Best.pt` | 5,558,654 B | `183BEFB7A597` | **B 组检测（当前默认）**：正常环境，imgsz 960 |
 | `checkpoint/PcbB-Yolo26n-960-163-Last.pt` | 5,558,654 B | `4A2B1B6CAE05` | B 组续训快照 |
 | `checkpoint/PcbB-Cls-224-80-Best.pt` | 3,242,235 B | `839FA71DBC26` | B 组元件分类（1512 张裁剪图） |
+| `checkpoint/PcbX-Yolo26n-640-191-Best.pt` | 5,473,022 B | `7119C8880D0F` | **X 组检测**（14 类，24 张 740~770px 图，imgsz 640） |
+| `checkpoint/PcbX-Yolo26n-640-191-Last.pt` | 5,473,022 B | `ABEE20F63347` | X 组续训快照 |
+| `checkpoint/PcbX-Cls-224-80-Best.pt` | 3,221,563 B | `ABB0E074A133` | X 组元件分类（227 张裁剪图） |
 
 - 训练：`yolo26n` / `yolo26n-cls` 起步，检测 `imgsz 640`（B 组 960）、分类 224
 - A：检测 174 轮（best@135），mAP50 0.979 / mAP50-95 0.766；分类 80 轮（best@56），top-1 0.963
@@ -61,15 +64,20 @@ PcbClsYolo26n、PcbB-640-200 已全部删除（需要时从 Git 历史恢复）�
   分类 80 轮（best@45），top-1 0.948
 - 端到端（`tile 0` + L3 规则）：A 召回 1.000 / 类别 0.963 / 误报 0；
   B 召回 0.938 / 类别 0.872 / 误报 1.4 每板（imgsz 960 + conf 0.14）
+- X：检测 191 轮（best@151），mAP50 0.845 / mAP50-95 0.559；分类 80 轮，裁剪 top-1 1.000
+- X 端到端（随机切分，5 张 val / 75 框）：召回 1.000 / 类别 1.000 / 误报 0 ——
+  ⚠️ 该 val 与训练集同板连拍（`a1~a5` vs `a6`），**虚高**；
+  按整块板留出重训（train a/b/c，val d）后真实水平 **召回 0.788 / 类别 0.682 / 误报 7（66 框）**
 - **推理必须 `tile: 0`（整图）**：训练是整图缩放，切片会让元件比训练时大 3~6 倍
 - 配置：`pcb_yolo/configs/pcb_a.yaml`、`configs/pcb_b.yaml`；几何先验分别用
-  `rules_a.json`、`rules_b.json`（先验是从标注统计的，套错会大面积误杀）
+  `rules_a.json`、`rules_b.json`；X 组用 `configs/pcb_x.yaml` + `rules_x.json`（先验是从标注统计的，套错会大面积误杀）
 - 详细对照与复训命令见 `pcb_yolo/PIPELINE.md` 第 14 节
 
 ## 场景与路由
 
 - **A 组**：外接摄像头拍照（清晰、元件大）。
 - **B 组**：正常环境（本地选图、扫码上传），也是后端默认模型。
+- **X 组**：`E:\xb` 这批 740~770px 的板（14 类），需显式用 `configs/pcb_x.yaml`，未接入后端路由。
 - 后端自动标注按图片来源选模型：图片记录带 `origin`（`camera` / `qr` / `upload`），
   矫正图通过 `source_origin` 继承；`camera` 走 A，其余走 B。A 不可用时自动回退 B。
 - 历史图片没有来源标记，一律按 `upload` 走 B。
@@ -77,7 +85,7 @@ PcbClsYolo26n、PcbB-640-200 已全部删除（需要时从 Git 历史恢复）�
 
 ## 类别
 
-A/B 两组都是 22 类体系，权威类别表在 `pcb_yolo/dataset_b/data.yaml`；
+A/B 两组是 22 类体系，权威类别表在 `pcb_yolo/dataset_b/data.yaml`；**X 组是另一套 14 类**（表在 `dataset_x/data.yaml`），与 A/B 类别不通用；
 后端方向/极性类别表同时收录两套写法。旧 14 类模型的类名已不再使用。
 
 ## 运行依赖

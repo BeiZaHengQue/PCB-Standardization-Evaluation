@@ -1,0 +1,20 @@
+# LabelMe -> YOLO 自动生成
+path: D:/pcb/PCB-Standardization-Evaluation/models/pcb_yolo/dataset_x
+train: images/train
+val: images/val
+nc: 14
+names:
+  0: 贴片电阻
+  1: LED灯
+  2: 电容
+  3: 色环电阻
+  4: 三极管
+  5: 芯片
+  6: 电位器
+  7: 蜂鸣器
+  8: 排针
+  9: 瓷片电容
+  10: 电解电容
+  11: 贴片发光二极管
+  12: 光敏电阻
+  13: 按钮开关

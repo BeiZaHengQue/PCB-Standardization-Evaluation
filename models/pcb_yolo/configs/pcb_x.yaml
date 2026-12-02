@@ -1,0 +1,22 @@
+# X 组模型配置：E:\xb（24 张 / 14 类 / 302 框）
+# 用法: python pcb_api.py --config configs/pcb_x.yaml --images <目录>
+
+det_weights: ../checkpoint/PcbX-Yolo26n-640-191-Best.pt
+cls_weights: ../checkpoint/PcbX-Cls-224-80-Best.pt
+priors: rules_x.json
+data_yaml: dataset_x/data.yaml
+
+# 训练时 imgsz=640 是整图缩放（图 740~770px，元件 40~230px）→ 推理整图
+tile: 0
+overlap: 0.25
+imgsz: 640
+conf_candidate: 0.10
+conf_class: 0.30
+cls_imgsz: 224
+crop_pad: 0.15
+apply_rules: true
+cross_iou: 0.10
+same_cls_iou: 0.55
+aspect_lo: 0.6
+min_side: 6
+device: "0"

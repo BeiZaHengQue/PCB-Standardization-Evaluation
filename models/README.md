@@ -75,11 +75,12 @@ PcbClsYolo26n、PcbB-640-200 已全部删除（需要时从 Git 历史恢复）�
 
 ## 场景与路由
 
-- **A 组**：外接摄像头拍照（清晰、元件大）。
+- **A 路由（电脑摄像头 / 小板）**：默认用 X 组（`configs/pcb_x.yaml`，14 类）。
+  PcbA 是上一代摄像头权重，保留在 checkpoint 但不再默认加载。
 - **B 组**：正常环境（本地选图、扫码上传），也是后端默认模型。
-- **X 组**：`E:\xb` 这批 740~770px 的板（14 类），需显式用 `configs/pcb_x.yaml`，未接入后端路由。
 - 后端自动标注按图片来源选模型：图片记录带 `origin`（`camera` / `qr` / `upload`），
-  矫正图通过 `source_origin` 继承；`camera` 走 A，其余走 B。A 不可用时自动回退 B。
+  矫正图通过 `source_origin` 继承；`camera` 走 A 路由（X 组），其余走 B。
+  A 路由不可用时自动回退 B。
 - 历史图片没有来源标记，一律按 `upload` 走 B。
 - 关掉路由：环境变量 `PCB_DETECTOR_ROUTE_BY_ORIGIN=0`，所有来源都用 B。
 
@@ -110,7 +111,7 @@ CPU 版把 `--index-url` 换成默认索引即可。验证：
 |---|---|---|
 | `PCB_DETECTOR_ENGINE` | `pcb_yolo` | 检测引擎；旧的 `yolo` 分支仅保留代码兼容，已无专属权重 |
 | `PCB_DETECTOR_PIPELINE_CONFIG` | `pcb_yolo/configs/pcb_b.yaml` | B 组推理配置 |
-| `PCB_DETECTOR_PIPELINE_CONFIG_A` | `pcb_yolo/configs/pcb_a.yaml` | A 组推理配置 |
+| `PCB_DETECTOR_PIPELINE_CONFIG_A` | `pcb_yolo/configs/pcb_x.yaml` | A 路由（摄像头/小板）推理配置，默认 X 组 |
 | `PCB_DETECTOR_ROUTE_BY_ORIGIN` | `true` | 自动标注是否按图片来源路由 A/B |
 | `PCB_DETECTOR_IMGSZ` / `PCB_DETECTOR_CONF` | `1920` / `0.15` | 仅旧 yolo 分支使用 |
 

@@ -1227,7 +1227,7 @@ onBeforeUnmount(() => {
   position: absolute;
   box-sizing: border-box;
   padding: 0;
-  border: 1.5px solid currentColor;
+  border: 3px solid currentColor;
   background: transparent;
   cursor: pointer;
   touch-action: none;

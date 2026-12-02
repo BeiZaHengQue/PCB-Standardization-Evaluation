@@ -63,6 +63,32 @@ DEFAULT_REGION_CATEGORY_PASS_SCORES: tuple[tuple[str, float], ...] = (
 # 斜拍时有高度的元件会产生投影偏移（2026-12-01 实测 8 张同板图：
 # 矮件贴片电阻/LED/瓷片电容 0~1.4px，高件 15~35px），按类别放宽；
 # 放宽会漏判高件真实偏移，先保演示，后续用垂直拍摄或视差补偿根治。
+# 有方向元件类别表：装反判断只对这些类别生效。写法必须和模型输出类名对齐；
+# 贴片/色环电阻、瓷片电容、排针、按钮开关本身没有方向要求，列进来会误报装反。
+# 与按类阈值同理，dataclass 与 load_settings 共用这一份，避免默认值漂移。
+DEFAULT_SCORING_DIRECTION_CATEGORIES: tuple[str, ...] = (
+    "LED灯",
+    "发光二极管",
+    "贴片发光二极管",
+    "二极管",
+    "贴片二极管",
+    "贴片二级管",
+    "电容",
+    "电解电容",
+    "芯片",
+    "AMS1117",
+    "三极管",
+    "场效应管",
+    "蜂鸣器",
+    "数码屏幕",
+    "数码显示屏",
+    "接口",
+    "电源接口",
+    "电源",
+    "光敏电阻",
+    "电位器",
+)
+
 DEFAULT_REGION_CATEGORY_SHIFT_PX: tuple[tuple[str, float], ...] = (
     ("拨动开关", 25.0),
     ("按钮开关", 25.0),
@@ -147,7 +173,7 @@ class Settings:
     detector_engine: str = "pcb_yolo"
     # pcb_yolo 引擎的推理配置；None 表示 models/pcb_yolo/configs/pcb_b.yaml。
     detector_pipeline_config: Path | None = None
-    # A 组（外接摄像头）推理配置；None 表示 models/pcb_yolo/configs/pcb_a.yaml。
+    # A 路由（电脑摄像头 / 小板）推理配置；None 表示 models/pcb_yolo/configs/pcb_x.yaml。
     detector_pipeline_config_a: Path | None = None
     # 自动标注按图片来源路由：外接摄像头拍照 → A 组，其他来源 → B 组。
     # 关掉后用 PCB_DETECTOR_PIPELINE_CONFIG 的单一模型，行为与旧版一致。
@@ -231,32 +257,9 @@ class Settings:
     scoring_severity_shifted_slight: float = 0.3
     # 总分上限（领导要求的 98 分封顶，独立于公式）。
     scoring_score_ceiling: float = 98.0
-    # 有方向元件类别表：列出「本身有极性/方向要求」的类别，装反判断只对它们生效；
-    # 不在表内的按无方向处理，比对时 0°/180° 取高分、不判装反。
-    # 表的写法必须和模型输出的类名对齐（旧 14 类与两级流水线 22 类都列上），
-    # 但不是把模型能识别的类别全塞进来：贴片电阻、色环电阻、瓷片电容、排针、
-    # 按钮开关本身没有方向要求，列进来反而会误报装反。
+    # 有方向元件类别表：装反判断只对它们生效；见模块常量说明。
     scoring_direction_categories: tuple[str, ...] = (
-        "LED灯",
-        "发光二极管",
-        "贴片发光二极管",
-        "二极管",
-        "贴片二极管",
-        "贴片二级管",
-        "电容",
-        "电解电容",
-        "芯片",
-        "AMS1117",
-        "三极管",
-        "场效应管",
-        "蜂鸣器",
-        "数码屏幕",
-        "数码显示屏",
-        "接口",
-        "电源接口",
-        "电源",
-        "光敏电阻",
-        "电位器",
+        DEFAULT_SCORING_DIRECTION_CATEGORIES
     )
     # 可选静态前端目录；显式设置时挂到根路径，和 API 同源。正式前端由
     # 前端同事的 Vue 工程负责，需要托管其构建产物时用 PCB_FRONTEND_DIR 指定。
@@ -329,13 +332,14 @@ class Settings:
 
         if self.detector_pipeline_config_a is not None:
             return self.detector_pipeline_config_a
-        # A 组训练数据是外接摄像头拍的高清整板照，元件大、画面满。
+        # A 路由（电脑摄像头 / 小板）默认用 X 组；PcbA 是上一代摄像头权重，
+        # 保留在 checkpoint 里但不再默认加载。
         return (
             self.project_root
             / "models"
             / "pcb_yolo"
             / "configs"
-            / "pcb_a.yaml"
+            / "pcb_x.yaml"
         )
 
     def ensure_directories(self) -> None:
@@ -371,7 +375,7 @@ def load_settings(
       （默认 0.55）
     - PCB_DETECTOR_WEIGHTS：检测权重文件或目录；未设置时扫描 project_root/models
     - PCB_DETECTOR_PIPELINE_CONFIG / PCB_DETECTOR_PIPELINE_CONFIG_A：
-      pcb_yolo 引擎的 B/A 两组推理配置
+      pcb_yolo 引擎的 B 组与 A 路由（默认 X 组）推理配置
     - PCB_DETECTOR_ROUTE_BY_ORIGIN：自动标注是否按图片来源路由 A/B
       （默认 true；设为 false 或 0 时所有来源都用 B 组）
     - PCB_DETECTOR_IMGSZ：检测推理输入边长（默认 1920）
@@ -500,18 +504,7 @@ def load_settings(
         scoring_score_ceiling=_env_float("PCB_SCORING_SCORE_CEILING", 98.0),
         scoring_direction_categories=_env_categories(
             "PCB_SCORING_DIRECTION_CATEGORIES",
-            (
-                "LED灯",
-                "发光二极管",
-                "二极管",
-                "电容",
-                "芯片",
-                "三极管",
-                "蜂鸣器",
-                "数码屏幕",
-                "接口",
-                "电源接口",
-            ),
+            DEFAULT_SCORING_DIRECTION_CATEGORIES,
         ),
         frontend_dir=_env_optional_path("PCB_FRONTEND_DIR"),
         mobile_page_url=_env_optional_str("PCB_MOBILE_PAGE_URL"),

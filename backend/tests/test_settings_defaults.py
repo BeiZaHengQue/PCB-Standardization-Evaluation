@@ -37,6 +37,26 @@ def test_load_settings_keeps_category_shift_px(monkeypatch) -> None:
     assert shift["排针"] == 30.0
 
 
+def test_a_route_defaults_to_x_group(monkeypatch) -> None:
+    _clear_region_env(monkeypatch)
+    monkeypatch.delenv("PCB_DETECTOR_PIPELINE_CONFIG_A", raising=False)
+
+    settings = load_settings()
+    assert settings.detector_pipeline_config_path_a.name == "pcb_x.yaml"
+
+
+def test_load_settings_keeps_direction_categories(monkeypatch) -> None:
+    _clear_region_env(monkeypatch)
+    monkeypatch.delenv("PCB_SCORING_DIRECTION_CATEGORIES", raising=False)
+    settings = load_settings()
+
+    categories = set(settings.scoring_direction_categories)
+    assert {"贴片发光二极管", "电解电容", "光敏电阻", "电位器"} <= categories
+    # 无方向要求的类别不能列进来，否则会误报装反。
+    assert "按钮开关" not in categories
+    assert "贴片电阻" not in categories
+
+
 def test_load_settings_defaults_match_dataclass(monkeypatch, tmp_path) -> None:
     _clear_region_env(monkeypatch)
     loaded = load_settings(data_dir=tmp_path, logs_dir=tmp_path)

@@ -67,7 +67,7 @@ class AnnotationService:
         self.kit_service = kit_service
         self.kit_store = kit_store
         self.image_service = image_service
-        # 默认模型是 B 组（正常环境）；detector_alt 是 A 组（外接摄像头）。
+        # 默认模型是 B 组（正常环境）；detector_alt 是 A 路由（电脑摄像头/小板，默认 X 组）。
         self.detector = detector
         self.detector_alt = detector_alt
         self.route_by_origin = route_by_origin
@@ -507,7 +507,7 @@ class AnnotationService:
         return IMAGE_ORIGIN_UPLOAD
 
     def _detector_for(self, origin: str) -> DetectorAdapter | None:
-        """按来源选模型；A 组缺失或不可用时回退默认 B 组。"""
+        """按来源选模型；A 路由（X 组）缺失或不可用时回退默认 B 组。"""
 
         if (
             self.route_by_origin
@@ -517,7 +517,7 @@ class AnnotationService:
             if self.detector_alt.available():
                 return self.detector_alt
             logger.warning(
-                "A 组模型不可用（%s），回退 B 组",
+                "A 路由模型不可用（%s），回退 B 组",
                 getattr(self.detector_alt, "config_path", "unknown"),
             )
         return self.detector

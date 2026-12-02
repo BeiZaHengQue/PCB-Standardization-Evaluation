@@ -487,11 +487,22 @@ class AnnotationService:
         asset = self.image_service.get_image_asset(kit["id"], image_id)
         if asset is not None:
             return str(asset.get("origin") or IMAGE_ORIGIN_UPLOAD)
+        # kit 里的 standard_preparation 是精简指针，不保证带 source_origin；
+        # 以 source_image_id 查原图记录为准，缺失时再看记录字段。
         for record in (
             kit.get("standard_preparation") or {},
             kit.get("standard_template") or {},
         ):
             if record.get("rectified_image_id") == image_id:
+                source_id = record.get("source_image_id")
+                if source_id:
+                    source_asset = self.image_service.get_image_asset(
+                        kit["id"], str(source_id)
+                    )
+                    if source_asset is not None:
+                        return str(
+                            source_asset.get("origin") or IMAGE_ORIGIN_UPLOAD
+                        )
                 return str(record.get("source_origin") or IMAGE_ORIGIN_UPLOAD)
         return IMAGE_ORIGIN_UPLOAD
 

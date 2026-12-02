@@ -178,6 +178,38 @@ def test_camera_from_file_records_camera_origin(client: TestClient) -> None:
 
 # ---------------- 矫正图继承来源 ----------------
 
+def test_rectified_origin_resolved_via_source_image(
+    big_client: TestClient,
+) -> None:
+    """kit 的 standard_preparation 是精简指针，来源要靠 source_image_id 反查。"""
+
+    kit = create_kit(big_client)
+    scene, _ = make_board_scene()
+    file_id = _register_file(big_client, encode_image(scene))
+    imported = big_client.post(
+        f"/api/v1/kits/{kit['id']}/standard-image/from-file",
+        json={"file_id": file_id, "auto_annotate": False},
+    )
+    assert imported.status_code == 201, imported.text
+    image = imported.json()["data"]["image"]
+
+    container = big_client.app.state.container
+    preparation = container.preparation_service.prepare_from_image_id(
+        kit["id"], image["id"]
+    )
+    kit_data = container.kit_service.get(kit["id"])
+    # 与 kit_service 写入的指针一致：只有 id 字段，没有 source_origin。
+    kit_data["standard_preparation"] = {
+        "preparation_id": preparation.id,
+        "source_image_id": image["id"],
+        "rectified_image_id": preparation.record["rectified_image_id"],
+    }
+    origin = container.annotation_service._origin_for_image(
+        kit_data, preparation.record["rectified_image_id"]
+    )
+    assert origin == IMAGE_ORIGIN_CAMERA
+
+
 def test_rectified_and_template_keep_camera_origin(big_client: TestClient) -> None:
     kit = create_kit(big_client)
     scene, _ = make_board_scene()

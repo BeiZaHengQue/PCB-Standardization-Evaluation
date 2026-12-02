@@ -73,3 +73,4 @@ def test_load_settings_defaults_match_dataclass(monkeypatch, tmp_path) -> None:
     assert (
         loaded.region_category_shift_px == direct.region_category_shift_px
     )
+    assert loaded.scoring_luma_limits == direct.scoring_luma_limits

@@ -212,6 +212,7 @@ def _item(record: dict[str, Any], result: RegionEvaluation) -> dict[str, Any]:
         "wrong_score": result.wrong_score,
         "wrong_gap": result.wrong_gap,
         "center_delta": result.center_delta,
+        "center_luma_delta": result.center_luma_delta,
         "solder_points_ref": result.solder_points_ref,
         "solder_points_moving": result.solder_points_moving,
         "reason": result.reason,

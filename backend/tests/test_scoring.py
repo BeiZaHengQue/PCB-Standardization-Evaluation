@@ -34,6 +34,7 @@ def _item(
     wrong_score: float | None = None,
     wrong_gap: float | None = None,
     center_delta: float | None = None,
+    center_luma_delta: float | None = None,
 ) -> dict:
     return {
         "annotation_id": annotation_id,
@@ -49,6 +50,7 @@ def _item(
         "wrong_score": wrong_score,
         "wrong_gap": wrong_gap,
         "center_delta": center_delta,
+        "center_luma_delta": center_luma_delta,
     }
 
 
@@ -68,6 +70,36 @@ def test_all_pass_is_capped_at_98() -> None:
     assert result["review_required"] is False
     for dimension in result["dimensions"].values():
         assert dimension["score"] == 100.0
+
+
+def test_high_score_with_abnormal_luma_needs_review() -> None:
+    # 分数已过阈值（R12/LED12 实测 0.72~0.74），但中心亮度大变时转人工。
+    options = ScoringOptions(
+        luma_limits={
+            "贴片电阻": (-40.0, 40.0),
+            "贴片发光二极管": (None, 10.0),
+        }
+    )
+    items = [
+        _item("a", "贴片电阻", score=0.74, center_luma_delta=-44.0),
+        _item("b", "贴片电阻", score=0.9, center_luma_delta=-20.0),
+        _item("c", "贴片发光二极管", score=0.72, center_luma_delta=19.5),
+        _item("d", "贴片发光二极管", score=0.8, center_luma_delta=-12.0),
+        # 不在 luma_limits 里的类别不受影响。
+        _item("e", "拨动开关", score=0.87, center_luma_delta=30.0),
+    ]
+
+    result = score_evaluation(items, options)
+
+    assert result["item_status"] == [
+        "needs_review",
+        "pass",
+        "needs_review",
+        "pass",
+        "pass",
+    ]
+    assert result["pending_review"] == 2
+    assert result["score"] is None
 
 
 def test_missing_component_deducts_full_share() -> None:

@@ -117,6 +117,11 @@ class ScoringOptions:
     wrong_gap: float = 0.20
     # 漏装证据：框中心与板面背景色的 Lab 色差低于该值判漏装。
     missing_center_delta: float = 20.0
+    # 分数已过阈值时，中心亮度差（标准 L 中位 - 待测 L 中位）超出
+    # (下界, 上界) 仍转人工；None 表示该侧不限。见 settings 常量注释。
+    luma_limits: Mapping[
+        str, tuple[float | None, float | None]
+    ] = field(default_factory=dict)
     # 待审核项占总数超过该比例时，判定为环境/采集不可靠，整张不进逐项审核；
     # 元件太少时比例没有意义，至少达到该件数才启用。
     pending_ratio_limit: float = 0.5
@@ -317,6 +322,22 @@ def _deduction_for(
     return None
 
 
+def _luma_suspicious(
+    item: dict[str, Any], component_name: str, options: ScoringOptions
+) -> bool:
+    """中心亮度差是否超出该类别允许范围（仅作转人工证据）。"""
+
+    limits = options.luma_limits.get(component_name)
+    luma_delta = item.get("center_luma_delta")
+    if limits is None or luma_delta is None:
+        return False
+    lower, upper = limits
+    value = float(luma_delta)
+    return (lower is not None and value < lower) or (
+        upper is not None and value > upper
+    )
+
+
 def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
     """按 7.2 的顺序判定单个元件。
 
@@ -421,6 +442,23 @@ def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
     reversed_orientation = has_direction and (
         polarity_reversed or flipped_reversed
     )
+
+    # 分数已过阈值、但中心亮度变化异常：漏装/错装/装反会让本体颜色大变
+    # （2026-12-03 D-82DDC067：R12 漏装 -45、LED13 错装 +52、LED12 漏装 +17.5），
+    # 0° 分数却仍及格。证据不足以直接判缺陷，转人工复核。
+    if (
+        not reversed_orientation
+        and effective_score >= own_threshold
+        and _luma_suspicious(item, component_name, options)
+    ):
+        return _Assessment(
+            installed=None,
+            identity_correct=None,
+            orientation_correct=None,
+            position_correct=None,
+            has_direction=has_direction,
+            pending_review=True,
+        )
 
     installed = True
     identity_correct = True

@@ -109,6 +109,22 @@ DEFAULT_REGION_CATEGORY_SHIFT_PX: tuple[tuple[str, float], ...] = (
     ("蜂鸣器", 20.0),
 )
 
+# 分数已过匹配阈值、但中心亮度变化超出该范围时仍转人工。
+# 差值为「标准图 L 中位 - 待测图 L 中位」：（下界, 上界），None 表示该侧不限。
+# 2026-12-03 D-82DDC067 垂直拍摄实测：
+# 漏装 R12 -45、漏装 LED12 +17.5、错装 LED13 +52.4、装反 C1 +12.7；
+# 同板正常件：贴片电阻 -34~+23.5、贴片发光二极管 -17~-7、电解电容 -15~-11。
+# 这些阈值只用一块板标定，先作为「转人工」证据，不直接判漏装/错装。
+DEFAULT_SCORING_LUMA_LIMITS: tuple[
+    tuple[str, float | None, float | None], ...
+] = (
+    ("贴片发光二极管", None, 10.0),
+    ("发光二极管", None, 10.0),
+    ("贴片电阻", -40.0, 40.0),
+    ("色环电阻", -40.0, 40.0),
+    ("电解电容", None, 8.0),
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Settings:
@@ -254,6 +270,10 @@ class Settings:
     # 错装候选与次高分的差门槛；0.05 实测误判明显（接口认成电解电容 0.14、
     # 数码屏认成贴片电阻 0.05~0.08），提高到 0.10 再判错装。
     scoring_wrong_gap: float = 0.20
+    # 分数过阈值但中心亮度差异常（漏装/错装/装反的旁证）时转人工。
+    scoring_luma_limits: tuple[
+        tuple[str, float | None, float | None], ...
+    ] = DEFAULT_SCORING_LUMA_LIMITS
     # 偏移分档：超过 slight 扣 0.3，超过 obvious 扣 0.5；四维位置合格线仍是
     # region_shift_px。两档阈值尚未用真实板标定。
     scoring_shift_slight_px: float = 8.0
@@ -489,6 +509,7 @@ def load_settings(
             "PCB_SCORING_MISSING_DETAIL_HARD_RATIO", 0.10
         ),
         scoring_wrong_gap=_env_float("PCB_SCORING_WRONG_GAP", 0.20),
+        scoring_luma_limits=DEFAULT_SCORING_LUMA_LIMITS,
         scoring_shift_slight_px=_env_float(
             "PCB_SCORING_SHIFT_SLIGHT_PX", 8.0
         ),

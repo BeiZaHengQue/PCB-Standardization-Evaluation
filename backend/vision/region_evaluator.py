@@ -136,6 +136,9 @@ class RegionEvaluation:
     wrong_gap: float | None = None
     # 漏装证据：框中心区域与板面背景色的 Lab 色差。
     center_delta: float | None = None
+    # 中心区域亮度差（标准 L 中位 - 待测 L 中位）；漏装后本体被板面替换，
+    # 黑色电阻会大幅变亮（-45）、白色 LED 会大幅变暗（+17~+52）。
+    center_luma_delta: float | None = None
     # 焊点连通域数量（标准 patch / 待测 patch）；漏焊时待测明显少于标准。
     solder_points_ref: int | None = None
     solder_points_moving: int | None = None
@@ -279,6 +282,7 @@ def _evaluate_one(
     )
 
     detail_ratio = _detail_ratio(reference_patch, moving_patch)
+    center_luma_delta = _center_luma_delta(reference_color, moving_color, box)
     solder_ref = _solder_points(reference_patch)
     solder_moving = _solder_points(moving_patch)
     offset = float(np.hypot(offset_x, offset_y))
@@ -303,6 +307,7 @@ def _evaluate_one(
                 flipped_score=flipped_score,
                 detail_ratio=detail_ratio,
                 polarity_mismatch=polarity,
+                center_luma_delta=center_luma_delta,
             )
         return RegionEvaluation(
             annotation_id=annotation_id,
@@ -317,6 +322,7 @@ def _evaluate_one(
             flipped_score=flipped_score,
             detail_ratio=detail_ratio,
             polarity_mismatch=polarity,
+            center_luma_delta=center_luma_delta,
         )
 
     # 主模板不合格：做错装识别（其他类别模板）并记录漏装证据（中心色差）。
@@ -344,6 +350,7 @@ def _evaluate_one(
         wrong_score=wrong_score,
         wrong_gap=wrong_gap,
         center_delta=center_delta,
+        center_luma_delta=center_luma_delta,
         solder_points_ref=solder_ref,
         solder_points_moving=solder_moving,
     )
@@ -478,6 +485,43 @@ def _center_delta(
     return round(
         float(np.linalg.norm(center.astype(np.float32) - background_lab)), 1
     )
+
+
+def _center_luma_delta(
+    reference_color: np.ndarray,
+    moving_color: np.ndarray,
+    box: tuple[int, int, int, int],
+) -> float | None:
+    """框中心区域 Lab L 中位数差（标准 - 待测），用于漏装/错装证据。
+
+    漏装后本体被板面替换：黑色电阻大幅变亮（约 -45），白色 LED 大幅变暗
+    （约 +17~+52）。正常件因光照差异通常在小范围内波动。
+    """
+
+    if (
+        getattr(reference_color, "ndim", 0) < 3
+        or getattr(moving_color, "ndim", 0) < 3
+    ):
+        return None
+    x0, y0, x1, y1 = box
+    bw, bh = x1 - x0, y1 - y0
+    if bw < 6 or bh < 6:
+        return None
+    ref_patch = reference_color[
+        y0 + bh // 4:y1 - bh // 4, x0 + bw // 4:x1 - bw // 4
+    ]
+    mov_patch = moving_color[
+        y0 + bh // 4:y1 - bh // 4, x0 + bw // 4:x1 - bw // 4
+    ]
+    if ref_patch.size == 0 or mov_patch.size == 0:
+        return None
+    ref_l = np.median(
+        cv2.cvtColor(ref_patch, cv2.COLOR_BGR2LAB).reshape(-1, 3)[:, 0]
+    )
+    mov_l = np.median(
+        cv2.cvtColor(mov_patch, cv2.COLOR_BGR2LAB).reshape(-1, 3)[:, 0]
+    )
+    return round(float(ref_l) - float(mov_l), 1)
 
 
 def _polarity_result(

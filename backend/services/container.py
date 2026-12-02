@@ -180,6 +180,10 @@ class Container:
                 settings.region_category_pass_scores
             ),
             category_shift_px=dict(settings.region_category_shift_px),
+            luma_limits={
+                name: (lower, upper)
+                for name, lower, upper in settings.scoring_luma_limits
+            },
             score_ceiling=settings.scoring_score_ceiling,
             severity_missing=settings.scoring_severity_missing,
             severity_wrong=settings.scoring_severity_wrong,

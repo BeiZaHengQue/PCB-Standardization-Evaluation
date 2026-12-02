@@ -64,9 +64,9 @@ class RegionEvalOptions:
     上限 ``search_max_px``。旧 PyQt 实现用的是 ``max(10, min(w//3, h//3))``，
     这里保留同一口径：窄长框按短边外扩，避免搜到相邻元件。
 
-    参考图里近黑像素（``< dark_pixel_level``）或近白像素（``> bright_pixel_level``）
-    占比达到 ``outside_dark_ratio`` 时判为板外区域：矫正图的背景没有可比对的
-    板面，不参与通过/不通过结论。背景色可配（默认白），所以两侧都要判。
+    纯背景框（紧裁后填的白/黑背景）纹理极低，由 ``min_detail_std`` 判为
+    ``reference_region_has_low_detail``，不参与结论；不再按颜色占比猜板外，
+    避免黑色元件（接口、数码管）被误伤。
 
     ``enhance_contrast`` 为真时，模板或搜索区域的灰度标准差低于
     ``enhance_contrast_std`` 就做一次 CLAHE，抑制反光不均导致的假低分。
@@ -91,9 +91,6 @@ class RegionEvalOptions:
     # 匹配前把搜索窗直方图匹配到模板。实测对光照差异大的图反而更差
     # （窗口含背景，直方图不匹配），默认关闭，留作实验开关。
     match_histograms: bool = False
-    dark_pixel_level: int = 25
-    bright_pixel_level: int = 245
-    outside_dark_ratio: float = 0.3
     enhance_contrast: bool = True
     enhance_contrast_std: float = 35.0
     enhance_clip_limit: float = 1.5
@@ -222,17 +219,6 @@ def _evaluate_one(
         )
 
     reference_patch = reference[y0:y1, x0:x1]
-    dark_ratio = float(
-        (reference_patch < options.dark_pixel_level).mean()
-    )
-    brightest = (
-        reference_patch
-        if reference_patch.ndim == 2
-        else reference_patch.min(axis=2)
-    )
-    bright_ratio = float((brightest > options.bright_pixel_level).mean())
-    if max(dark_ratio, bright_ratio) >= options.outside_dark_ratio:
-        return _unknown(annotation_id, bbox_px, None, "region_outside_board")
     if float(reference_patch.std()) < options.min_detail_std:
         return _unknown(
             annotation_id, bbox_px, None, "reference_region_has_low_detail"

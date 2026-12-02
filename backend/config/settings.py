@@ -198,9 +198,6 @@ class Settings:
     # 拍摄距离不同也不会在评估前被缩放丢细节。
     board_target_width: int = 1774
     region_min_size_px: int = 8
-    # 参考框内近黑像素占比达到该比例即判为板外黑边，不参与结论。
-    # 实测板内框 0~0.03，板边/四角框 0.49~0.77，取 0.3 留出余量。
-    region_outside_dark_ratio: float = 0.3
     # 电解电容极性：白条纹极角差超过该值判装反。只对所列类别计算，
     # 圆柱判定失败或条纹不清晰时不出结论（None），不影响原有 flip 判据。
     region_polarity_enabled: bool = True
@@ -458,9 +455,6 @@ def load_settings(
         ),
         board_target_width=_env_int("PCB_BOARD_TARGET_WIDTH", 1774),
         region_min_size_px=_env_int("PCB_REGION_MIN_SIZE_PX", 8),
-        region_outside_dark_ratio=_env_float(
-            "PCB_REGION_OUTSIDE_DARK_RATIO", 0.3
-        ),
         region_polarity_enabled=_env_bool("PCB_REGION_POLARITY_ENABLED", True),
         region_polarity_min_angle_deg=_env_float(
             "PCB_REGION_POLARITY_MIN_ANGLE_DEG", 90.0

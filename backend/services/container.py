@@ -202,7 +202,6 @@ class Container:
                 shift_px=settings.region_shift_px,
                 category_shift_px=dict(settings.region_category_shift_px),
                 min_region_px=settings.region_min_size_px,
-                outside_dark_ratio=settings.region_outside_dark_ratio,
                 polarity=PolarityOptions(
                     enabled=settings.region_polarity_enabled,
                     categories=frozenset(

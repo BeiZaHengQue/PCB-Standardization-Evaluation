@@ -104,7 +104,27 @@ def test_tiny_region_is_unknown() -> None:
     assert result.reason == "region_too_small"
 
 
-def test_region_outside_board_is_unknown() -> None:
+def test_pure_background_region_falls_back_to_low_detail() -> None:
+    """纯白/纯黑背景没有可比对纹理，由低细节判据转 unknown。"""
+
+    for fill in (0, 255):
+        image = make_pcb_canvas(320, 240)
+        height, width = image.shape[:2]
+        y0 = int(BBOX["y"] * height)
+        y1 = int((BBOX["y"] + BBOX["height"]) * height)
+        x0 = int(BBOX["x"] * width)
+        x1 = int((BBOX["x"] + BBOX["width"]) * width)
+        image[y0:y1, x0:x1] = fill
+
+        [result] = evaluate_regions(image, image.copy(), [_annotation()])
+
+        assert result.status == STATUS_UNKNOWN
+        assert result.reason == "reference_region_has_low_detail"
+
+
+def test_dark_component_with_texture_is_evaluated() -> None:
+    """黑色接口/数码管有细节，不能因为颜色接近背景就被判板外。"""
+
     image = make_pcb_canvas(320, 240)
     height, width = image.shape[:2]
     y0 = int(BBOX["y"] * height)
@@ -112,28 +132,13 @@ def test_region_outside_board_is_unknown() -> None:
     x0 = int(BBOX["x"] * width)
     x1 = int((BBOX["x"] + BBOX["width"]) * width)
     image[y0:y1, x0:x1] = 0
+    # 白色丝印/触点，让区域内有足够纹理。
+    for offset in range(8, x1 - x0, 16):
+        image[y0 + 8 : y1 - 8, x0 + offset] = 200
 
     [result] = evaluate_regions(image, image.copy(), [_annotation()])
 
-    assert result.status == STATUS_UNKNOWN
-    assert result.reason == "region_outside_board"
-
-
-def test_region_outside_board_is_unknown_on_white_background() -> None:
-    """背景填白后，板外区域按近白像素判，不能当成板面参与比对。"""
-
-    image = make_pcb_canvas(320, 240)
-    height, width = image.shape[:2]
-    y0 = int(BBOX["y"] * height)
-    y1 = int((BBOX["y"] + BBOX["height"]) * height)
-    x0 = int(BBOX["x"] * width)
-    x1 = int((BBOX["x"] + BBOX["width"]) * width)
-    image[y0:y1, x0:x1] = 255
-
-    [result] = evaluate_regions(image, image.copy(), [_annotation()])
-
-    assert result.status == STATUS_UNKNOWN
-    assert result.reason == "region_outside_board"
+    assert result.status == STATUS_PASS
 
 
 def test_category_pass_score_relaxes_solder_joint() -> None:

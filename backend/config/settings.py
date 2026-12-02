@@ -87,8 +87,13 @@ DEFAULT_SCORING_DIRECTION_CATEGORIES: tuple[str, ...] = (
     "电源",
     "光敏电阻",
     "电位器",
+    # 拨动开关有方向要求：模拟 180° 后 180°分数 1.0、0° 0.73，
+    # 好板重拍翻转分 0.41~0.66（不高于 0°），列入不会误报。
+    "拨动开关",
 )
 
+# 按类偏移合格线。2026-12-03 复核：好板重拍与缺陷板的 offset 分布大幅重叠，
+# 暂保留 12-01 的视差容忍值，等垂直拍摄样本齐了再按数据重标。
 DEFAULT_REGION_CATEGORY_SHIFT_PX: tuple[tuple[str, float], ...] = (
     ("拨动开关", 25.0),
     ("按钮开关", 25.0),
@@ -237,9 +242,13 @@ class Settings:
     # 四维只展示不参与总分。系数与分档阈值都放在配置里，便于用真实板标定。
     scoring_pass_threshold: float = 60.0
     # 180° 匹配分比 0° 高出该值才判装反，避免对称元件抖动误报。
-    scoring_flip_margin: float = 0.05
-    # 待测与标准的细节强度比低于该值判漏装；尚无真实漏装样本标定，先用 0.35。
-    scoring_missing_detail_ratio: float = 0.35
+    # 2026-12-03 好板重拍：拨动开关 0°0.612 / 180°0.664 差 0.052 被误判装反；
+    # 模拟真装反差 0.27，取 0.10 可分开。
+    scoring_flip_margin: float = 0.10
+    # 待测与标准的细节强度比低于该值判漏装；焊点组合证据也用它。
+    # 2026-12-03 好板重拍实测：瓷片电容 detail 0.32、焊点 3→2 被误判漏装，
+    # 0.35 偏松，收到 0.30；真实漏装（填板色）detail 多在 0.03~0.28。
+    scoring_missing_detail_ratio: float = 0.30
     # 纹理极低（<该值）直接判漏装；排针实测最低约 0.11，不会被误伤。
     scoring_missing_detail_hard_ratio: float = 0.10
     # 错装候选与次高分的差门槛；0.05 实测误判明显（接口认成电解电容 0.14、
@@ -388,9 +397,9 @@ def load_settings(
     - PCB_REGION_MIN_SIZE_PX：可评估框的最小边长（默认 8）
     - PCB_REGION_OUTSIDE_DARK_RATIO：参考框近黑像素占比达到该值判板外（默认 0.3）
     - PCB_SCORING_PASS_THRESHOLD：装配质量评分合格线（默认 60）
-    - PCB_SCORING_FLIP_MARGIN：180° 分数高出多少判装反（默认 0.05）
-    - PCB_SCORING_MISSING_DETAIL_RATIO：细节强度比低于该值判漏装（默认 0.35，
-      尚未用真实漏装样本标定）
+    - PCB_SCORING_FLIP_MARGIN：180° 分数高出多少判装反（默认 0.10）
+    - PCB_SCORING_MISSING_DETAIL_RATIO：细节强度比低于该值判漏装（默认 0.30，
+      真实漏装样本仍待补）
     - PCB_SCORING_DIRECTION_CATEGORIES：有方向元件类别，逗号分隔；设为空字符串
       表示全部按无方向处理
     - PCB_FRONTEND_DIR：可选的静态前端目录（如前端构建产物 ``frontend/dist``）；
@@ -472,9 +481,9 @@ def load_settings(
         scoring_pass_threshold=_env_float(
             "PCB_SCORING_PASS_THRESHOLD", 60.0
         ),
-        scoring_flip_margin=_env_float("PCB_SCORING_FLIP_MARGIN", 0.05),
+        scoring_flip_margin=_env_float("PCB_SCORING_FLIP_MARGIN", 0.10),
         scoring_missing_detail_ratio=_env_float(
-            "PCB_SCORING_MISSING_DETAIL_RATIO", 0.35
+            "PCB_SCORING_MISSING_DETAIL_RATIO", 0.30
         ),
         scoring_missing_detail_hard_ratio=_env_float(
             "PCB_SCORING_MISSING_DETAIL_HARD_RATIO", 0.10

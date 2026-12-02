@@ -268,6 +268,27 @@ def align_to_reference(
     ratio_max = max(attempt.inlier_ratio for attempt in attempts)
 
     if inliers < 4 or inlier_ratio < opts.min_inlier_ratio:
+        # 低分辨率兜底：标准图是 720p 摄像头图时，放大到 1774 后细节模糊，
+        # 与手机 4K 待测图的 SIFT 特征差异大，大尺寸下匹配点很少；
+        # 两边缩到 960/640 再匹配，清晰度差异被抹平，内点比例反而更高。
+        # 命中后结果仍带 review 告警（内点低于稳定线），由人工复核兜底。
+        for dim in (960, 640):
+            if opts.max_working_dimension <= dim:
+                continue
+            retry = align_to_reference(
+                reference_bgr,
+                moving_bgr,
+                replace(opts, max_working_dimension=dim),
+            )
+            if retry.quality.passed:
+                logger.info(
+                    "大尺寸对齐失败（%s/%s），降到 %spx 后通过（内点 %.3f）",
+                    inliers,
+                    match_count,
+                    dim,
+                    retry.quality.inlier_ratio,
+                )
+                return retry
         return _failure(
             CODE_UNSTABLE_MATCHES,
             f"对齐失败：内点比例过低（{inliers}/{match_count}），匹配结果不稳定。",

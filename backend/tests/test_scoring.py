@@ -196,16 +196,23 @@ def test_reversed_component_deducts_eighty_percent_and_skips_position() -> None:
     assert result["passed"] is True
 
 
-def test_directional_component_passing_at_zero_degree_is_not_reversed() -> None:
-    # 2026-11-30 北子定：0° 已合格就不再拿镜像结果判装反，
-    # 「0° 碰巧及格、其实反了」这种情况暂不处理。
+def test_directional_component_reversed_even_if_zero_degree_passes() -> None:
+    # 2026-12-03 修正：装反后 0° 仍可能及格（结构对称/纹理相似），
+    # 只要 180° 分数显著更高就判装反（模拟：芯片 0°0.73 / 180°0.97）。
     items = [_item("a", "LED灯", score=0.80, flipped_score=0.95)]
 
     result = score_evaluation(items)
 
-    assert result["defects"] == []
-    assert result["dimensions"]["orientation"]["score"] == 100.0
-    assert result["score"] == 98.0
+    assert result["defects"] == [
+        {
+            "annotation_id": "a",
+            "reference_designator": None,
+            "component_name": "LED灯",
+            "types": [DEFECT_REVERSED],
+        }
+    ]
+    assert result["dimensions"]["orientation"]["score"] == 0.0
+    assert result["score"] == 20.0
 
 
 def test_non_directional_component_allows_mirror_match() -> None:

@@ -407,12 +407,15 @@ def _assess(item: dict[str, Any], options: ScoringOptions) -> _Assessment:
 
     # 电解电容的白条纹极角判不了时返回 None，不影响原有 flip 判据。
     polarity_reversed = item.get("polarity_mismatch") is True
-    # 2026-11-30 北子定：先看 0° 是否合格，不合格才用镜像结果判装反；
-    # 「0° 碰巧及格、其实是反的」这种情况暂不处理。
+    # 装反判定只看 180° 分数是否显著高于 0°：装反后 0° 仍可能及格
+    # （结构对称/纹理相似），不能要求 0° 低于阈值才判（2026-12-03 模拟验证：
+    # 芯片 0° 0.73 / 180° 0.97 被误判 pass，拨动开关被误判 shifted）。
+    # 只对 direction_categories 里的类别生效，无方向件不会误报。
     flipped_reversed = (
-        score < own_threshold
-        and flipped is not None
-        and flipped >= own_threshold
+        flipped is not None
+        # 翻转分要明显高于阈值，避免低分件的微小波动被当成装反
+        # （好板重拍实测：接口 0°0.396 / 180°0.456 只差 0.06）。
+        and flipped >= own_threshold + options.flip_margin
         and flipped > score + options.flip_margin
     )
     reversed_orientation = has_direction and (

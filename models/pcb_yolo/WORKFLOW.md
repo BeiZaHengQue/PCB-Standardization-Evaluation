@@ -193,14 +193,18 @@ python eval_two_stage.py --dataset dataset_field --det runs/pcb_field/weights/be
 
 ### 7.1 改配置
 
-`configs/pcb_inspect.yaml`：
+`configs/pcb_b.yaml`（或等价的 `pcb_inspect.yaml`，2026-12-02 起已指向 B 组）：
 
 ```yaml
-det_weights: ../checkpoint/PcbYolo26n-640-189-Field-Best.pt
-cls_weights: ../checkpoint/PcbClsYolo26n-224-60-Best.pt
-tile: 640          # 跟分辨率走，见下表
+det_weights: ../checkpoint/PcbB-Yolo26n-960-163-Best.pt
+cls_weights: ../checkpoint/PcbB-Cls-224-80-Best.pt
+tile: 0            # B 组整图推理；切片会掉召回
+imgsz: 960         # 与训练一致
 conf_class: 0.30   # 漏检多就降到 0.15，误报多就升到 0.45
 ```
+
+> 旧的 `PcbYolo26n-640-189-Field` / `PcbClsYolo26n-224-60` 已删除，
+> 下文的 tile 选择表只适用于旧切片流程，A/B 两组都固定 `tile: 0`。
 
 ### 7.2 tile 选择表（最容易出错的一项）
 

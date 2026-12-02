@@ -122,12 +122,19 @@ class Container:
                 review_inlier_ratio=settings.align_review_inlier_ratio
             ),
         )
+        detector_alt: DetectorAdapter | None = None
         if settings.detector_engine == "pcb_yolo":
             # 模型同事的两级流水线（暖光权重 + 切片 + 分类 + 规则），
             # 由适配器包一层，保持 DetectorAdapter 接口不变。
+            # 默认 B 组（正常环境）；A 组（外接摄像头）按图片来源路由，
+            # 懒加载，不推理不占内存，A 不可用时自动回退 B。
             detector: DetectorAdapter | None = PcbPipelineDetector(
                 settings.detector_pipeline_config_path
             )
+            if settings.detector_route_by_origin:
+                detector_alt = PcbPipelineDetector(
+                    settings.detector_pipeline_config_path_a
+                )
         else:
             weights = first_detector_weights(settings.detector_weight_candidates)
             detector = (
@@ -148,6 +155,11 @@ class Container:
             image_service,
             detector,
             model_result_service=model_result_service,
+            detector_alt=detector_alt,
+            route_by_origin=(
+                settings.detector_engine == "pcb_yolo"
+                and settings.detector_route_by_origin
+            ),
         )
         scoring_options = ScoringOptions(
             pass_threshold=settings.scoring_pass_threshold,

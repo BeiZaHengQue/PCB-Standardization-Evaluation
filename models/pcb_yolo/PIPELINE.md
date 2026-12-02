@@ -432,6 +432,8 @@ yolo export model=runs/pcb_det/weights/best.pt format=engine imgsz=640 quantize=
 | 数据目录 | `D:\datasets\pcb_rectified` | `D:\datasets\图片` |
 | 图片 / 框 | 14 张（train 11 / val 3）/ 192 框 | 35 张（train 28 / val 7）/ 1887 框 |
 | 数据特点 | 高清整板照，元件 **150~290 px**，画面几乎被板占满 | 混合来源（整板照+微距），贴片元件 **15~60 px**，板型多 |
+| 适用场景 | 外接摄像头 | 正常环境（当前默认使用） |
+| 调用规则 | 图片来源是外接摄像头拍照时调用 A 组 | 其他来源一律用 B 组 |
 | 类别 | 15 类有标注 | 22 类 |
 | 检测权重 | `PcbA-Yolo26n-640-174-Best.pt` | `PcbB-Yolo26n-960-163-Best.pt` |
 | 分类权重 | `PcbA-Cls-224-80-Best.pt` | `PcbB-Cls-224-80-Best.pt` |

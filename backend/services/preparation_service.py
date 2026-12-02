@@ -9,7 +9,7 @@ import numpy as np
 
 from backend.core.errors import FILE_NOT_FOUND, PREPARATION_NOT_FOUND, AppError
 from backend.services.artifact_service import ArtifactService
-from backend.services.image_service import ImageService
+from backend.services.image_service import IMAGE_ORIGIN_UPLOAD, ImageService
 from backend.services.pipeline_errors import PreparationError
 from backend.services.run_workspace import RunWorkspace
 from backend.storage.kit_store import KitStore
@@ -100,6 +100,8 @@ class PreparationService:
             "kit_id": kit_id,
             "source_image_id": source_image_id,
             "source_kind": source_kind,
+            # 矫正图沿用源图来源：模型输入是矫正图，自动标注靠它选 A/B。
+            "source_origin": self._source_origin(kit_id, source_image_id),
             "rectified_image_id": saved.file_id,
             "rectified_image_url": saved.relative_url,
             "width": saved.width,
@@ -137,6 +139,16 @@ class PreparationService:
             source_image_id=image_id,
             source_kind=str(asset.get("kind") or "image"),
         )
+
+    def _source_origin(self, kit_id: str, source_image_id: str | None) -> str:
+        """源图的来源；没有记录（历史数据、记录目录文件）按本地上传处理。"""
+
+        if not source_image_id:
+            return IMAGE_ORIGIN_UPLOAD
+        asset = self.image_service.get_image_asset(kit_id, source_image_id)
+        if asset is None:
+            return IMAGE_ORIGIN_UPLOAD
+        return str(asset.get("origin") or IMAGE_ORIGIN_UPLOAD)
 
     def get_record(
         self, kit_id: str, preparation_id: str

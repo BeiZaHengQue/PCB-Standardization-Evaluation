@@ -14,7 +14,7 @@ from backend.core.errors import (
     VALIDATION_ERROR,
     AppError,
 )
-from backend.services.image_service import ImageService
+from backend.services.image_service import IMAGE_ORIGIN_QR, ImageService
 from backend.services.kit_service import KitService
 from backend.services.job_service import JobService
 from backend.storage.capture_store import CaptureStore
@@ -186,13 +186,19 @@ class CaptureService:
             self.kit_service.assert_editable(kit, action="更换标准图")
             self.job_service.assert_kit_idle(kit["id"])
             result = self.image_service.upload_standard_image(
-                kit["id"], filename=filename, data=data
+                kit["id"],
+                filename=filename,
+                data=data,
+                origin=IMAGE_ORIGIN_QR,
             )
             record["status"] = STATUS_CONSUMED
         else:
             # 已发布套件允许继续补传待测图，标准侧仍然锁定。
             result = self.image_service.upload_detection_image(
-                kit["id"], filename=filename, data=data
+                kit["id"],
+                filename=filename,
+                data=data,
+                origin=IMAGE_ORIGIN_QR,
             )
 
         record["upload_count"] = record.get("upload_count", 0) + 1

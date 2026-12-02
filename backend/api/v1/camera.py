@@ -20,6 +20,7 @@ from backend.schemas.camera import (
     DeleteCaptureData,
 )
 from backend.schemas.common import SingleResponse
+from backend.services.image_service import IMAGE_ORIGIN_CAMERA
 
 logger = logging.getLogger(__name__)
 
@@ -233,12 +234,14 @@ def _finalize_captures(
                     str(kit_id),
                     filename=filename if isinstance(filename, str) else None,
                     data=data,
+                    origin=IMAGE_ORIGIN_CAMERA,
                 )
             else:
                 result = container.image_service.upload_detection_image(
                     str(kit_id),
                     filename=filename if isinstance(filename, str) else None,
                     data=data,
+                    origin=IMAGE_ORIGIN_CAMERA,
                 )
             _mark_capture_imported(
                 container, record, str(result["image"]["id"])

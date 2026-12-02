@@ -10,7 +10,11 @@ from uuid import uuid4
 import numpy as np
 
 from backend.core.errors import KIT_NOT_READY, STANDARD_SOURCE_INVALID, AppError
-from backend.services.image_service import DETECTION_IMAGE_KIND, ImageService
+from backend.services.image_service import (
+    DETECTION_IMAGE_KIND,
+    IMAGE_ORIGIN_UPLOAD,
+    ImageService,
+)
 from backend.services.kit_service import KitService
 from backend.services.pipeline_errors import TemplateError
 from backend.services.preparation_service import PreparationService, board_to_dict
@@ -90,6 +94,8 @@ class TemplateService:
             "kit_id": kit["id"],
             "preparation_id": preparation["id"],
             "source_image_id": preparation.get("source_image_id"),
+            # 冻结模板沿用矫正图的来源，自动标注据此选模型。
+            "source_origin": preparation.get("source_origin") or IMAGE_ORIGIN_UPLOAD,
             "rectified_image_id": preparation["rectified_image_id"],
             "rectified_image_url": preparation["rectified_image_url"],
             "board": preparation["board"],

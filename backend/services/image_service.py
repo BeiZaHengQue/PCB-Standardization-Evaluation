@@ -35,6 +35,12 @@ DETECTION_UPLOAD_SUBDIR = "detection/uploads"
 STANDARD_IMAGE_KIND = "standard_uploaded"
 DETECTION_IMAGE_KIND = "detection_uploaded"
 
+# 图片来源：自动标注按它选模型（电脑摄像头拍照走 A 组，其余走 B 组）。
+# 历史图片没有该字段，一律按上传处理，行为与加字段前一致。
+IMAGE_ORIGIN_UPLOAD = "upload"
+IMAGE_ORIGIN_QR = "qr"
+IMAGE_ORIGIN_CAMERA = "camera"
+
 
 class ImageService:
     def __init__(
@@ -58,10 +64,12 @@ class ImageService:
         *,
         filename: str | None,
         data: bytes,
+        origin: str = IMAGE_ORIGIN_UPLOAD,
     ) -> dict[str, Any]:
         """保存标准图并设为套件标准图。
 
         自动标注任务由 API 层在成功后创建，``ImageService`` 不依赖任务服务。
+        ``origin`` 记录来源（本地 / 扫码 / 电脑摄像头），供自动标注选模型。
         """
         kit = self.kit_service.get(kit_id)
         asset, absolute_path, duplicate = self._store_uploaded_image(
@@ -70,6 +78,7 @@ class ImageService:
             data=data,
             kind=STANDARD_IMAGE_KIND,
             subdir=STANDARD_UPLOAD_SUBDIR,
+            origin=origin,
         )
 
         # 自动标注任务由 API 层在保存成功后创建；这里只负责图片本身。
@@ -113,6 +122,7 @@ class ImageService:
         *,
         filename: str | None,
         data: bytes,
+        origin: str = IMAGE_ORIGIN_UPLOAD,
     ) -> dict[str, Any]:
         """待测板上传：只登记套件图片，不触碰 ``standard_image`` / ``standard_template``。"""
 
@@ -123,6 +133,7 @@ class ImageService:
             data=data,
             kind=DETECTION_IMAGE_KIND,
             subdir=DETECTION_UPLOAD_SUBDIR,
+            origin=origin,
         )
         logger.info(
             "上传待测图 kit_id=%s file_id=%s size=%sx%s duplicate=%s",
@@ -257,6 +268,7 @@ class ImageService:
         data: bytes,
         kind: str,
         subdir: str,
+        origin: str = IMAGE_ORIGIN_UPLOAD,
     ) -> tuple[dict[str, Any], Path, bool]:
         """校验、落盘并登记一张上传图，失败时回滚已写入的部分。
 
@@ -294,6 +306,8 @@ class ImageService:
         asset = {
             "id": file_id,
             "kind": kind,
+            # 来源不影响落盘内容，只用于自动标注选模型；旧记录没有该字段。
+            "origin": origin,
             "original_filename": safe_original_filename(filename),
             "content_type": decoded.content_type,
             "width": decoded.width,

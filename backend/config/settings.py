@@ -84,19 +84,25 @@ class Settings:
     # 16px 级残差已出现肉眼可见错位，7.9px 及以下未见错位。0 表示不按残差复核。
     chain_drift_review_px: float = 10.0
     # 检测引擎：
-    # - ``yolo``（默认）：旧的整图单模型，按 detector_default_weights 加载；
-    # - ``pcb_yolo``：models/pcb_yolo 的两级流水线（切片候选 + 裁图分类 + 几何规则），
-    #   使用模型同事交付的暖光权重，见 backend/vision/pcb_pipeline_detector.py。
+    # - ``pcb_yolo``（默认）：models/pcb_yolo 的两级流水线（检测 + 分类 + 几何规则），
+    #   使用模型同事交付的 A/B 两组权重，见 backend/vision/pcb_pipeline_detector.py；
+    # - ``yolo``：旧的整图单模型分支，仅保留代码兼容，已无专属权重，
+    #   显式启用时退回扫描 models/ 下的 .pt。
     # 用 PCB_DETECTOR_ENGINE 切换，默认值保持不变，随时可回退。
-    detector_engine: str = "yolo"
-    # pcb_yolo 引擎的推理配置；None 表示 models/pcb_yolo/configs/pcb_inspect.yaml。
+    detector_engine: str = "pcb_yolo"
+    # pcb_yolo 引擎的推理配置；None 表示 models/pcb_yolo/configs/pcb_b.yaml。
     detector_pipeline_config: Path | None = None
+    # A 组（外接摄像头）推理配置；None 表示 models/pcb_yolo/configs/pcb_a.yaml。
+    detector_pipeline_config_a: Path | None = None
+    # 自动标注按图片来源路由：外接摄像头拍照 → A 组，其他来源 → B 组。
+    # 关掉后用 PCB_DETECTOR_PIPELINE_CONFIG 的单一模型，行为与旧版一致。
+    detector_route_by_origin: bool = True
     # 检测权重文件或目录；None 表示优先用 models/checkpoint 下的默认权重，
     # 缺失时扫描 project_root/models。用 PCB_DETECTOR_WEIGHTS 可显式指定。
     detector_weights: Path | None = None
-    # 未显式配置时要优先加载的权重。14 类元件模型（YOLOv8n 微调）能直接
-    # 说出“电阻/电容/芯片”，旧的四类结构模型只能框出“有个东西”。
-    detector_default_weights: str = "YoloV8n-1024-200-Best.pt"
+    # 旧 yolo 引擎分支的默认权重；A/B 两组上线后旧 14 类权重已删除，
+    # 这里仅指向现存权重作为兼容兜底，正常流程不会走到。
+    detector_default_weights: str = "PcbB-Yolo26n-960-163-Best.pt"
     # 推理输入边长与置信度阈值。矫正图分辨率高（实测 2707x1103），
     # imgsz 过小会把小元件压缩到几乎没有像素，导致漏检。
     # conf 取 0.15：自动标注是「给候选框、人工删」，漏检比误检代价高。
@@ -303,6 +309,21 @@ class Settings:
             / "pcb_b.yaml"
         )
 
+    @property
+    def detector_pipeline_config_path_a(self) -> Path:
+        """A 组（外接摄像头）推理配置；未显式配置时用模型目录的默认配置。"""
+
+        if self.detector_pipeline_config_a is not None:
+            return self.detector_pipeline_config_a
+        # A 组训练数据是外接摄像头拍的高清整板照，元件大、画面满。
+        return (
+            self.project_root
+            / "models"
+            / "pcb_yolo"
+            / "configs"
+            / "pcb_a.yaml"
+        )
+
     def ensure_directories(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.kits_dir.mkdir(parents=True, exist_ok=True)
@@ -335,6 +356,10 @@ def load_settings(
     - PCB_ALIGN_REVIEW_INLIER_RATIO：对齐内点比例低于该值时即使通过也要人工复核
       （默认 0.55）
     - PCB_DETECTOR_WEIGHTS：检测权重文件或目录；未设置时扫描 project_root/models
+    - PCB_DETECTOR_PIPELINE_CONFIG / PCB_DETECTOR_PIPELINE_CONFIG_A：
+      pcb_yolo 引擎的 B/A 两组推理配置
+    - PCB_DETECTOR_ROUTE_BY_ORIGIN：自动标注是否按图片来源路由 A/B
+      （默认 true；设为 false 或 0 时所有来源都用 B 组）
     - PCB_DETECTOR_IMGSZ：检测推理输入边长（默认 1920）
     - PCB_DETECTOR_CONF：检测置信度阈值（默认 0.15）
     - PCB_REGION_EVAL_ENABLED：是否启用模板逐框元件评估（默认 true）
@@ -388,10 +413,17 @@ def load_settings(
         chain_drift_review_px=_env_float("PCB_CHAIN_DRIFT_REVIEW_PX", 10.0),
         align_review_inlier_ratio=_env_float("PCB_ALIGN_REVIEW_INLIER_RATIO", 0.55),
         detector_engine=(
-            os.environ.get("PCB_DETECTOR_ENGINE", "yolo").strip().lower() or "yolo"
+            os.environ.get("PCB_DETECTOR_ENGINE", "pcb_yolo").strip().lower()
+            or "pcb_yolo"
         ),
         detector_pipeline_config=_env_optional_path(
             "PCB_DETECTOR_PIPELINE_CONFIG"
+        ),
+        detector_pipeline_config_a=_env_optional_path(
+            "PCB_DETECTOR_PIPELINE_CONFIG_A"
+        ),
+        detector_route_by_origin=_env_bool(
+            "PCB_DETECTOR_ROUTE_BY_ORIGIN", True
         ),
         detector_weights=_env_optional_path("PCB_DETECTOR_WEIGHTS"),
         detector_imgsz=_env_int("PCB_DETECTOR_IMGSZ", 1920),

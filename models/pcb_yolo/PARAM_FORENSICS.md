@@ -3,6 +3,11 @@
 目的：别人那边跑出"完美结果"，要弄清他到底用了什么组合（权重 / tile / imgsz / conf / 后处理），
 以便在本机复现。**不需要问人**——参数要么在仓库代码里，要么可以从他给的结果 JSON 反查。
 
+> **2026-12-02 更新**：旧 14 类权重 `YoloV8n-1024-200`、`PcbYolo26n-640-156`、
+> `PcbYolo26n-640-189-Field`、`PcbClsYolo26n-224-60` 已从仓库删除。
+> 本文的历史对比数据保留备查，但当前实际运行的只有 A/B 两组：
+> A 组 `pcb_a.yaml`（外接摄像头）、B 组 `pcb_b.yaml`（正常环境，默认）。
+
 ---
 
 ## 1. 先搞清楚：可能是哪三条链路
@@ -11,8 +16,8 @@
 
 | 链路 | 权重 | 输入尺寸 | 后处理 | 在哪定义 |
 |---|---|---|---|---|
-| **A. backend 单模型**（默认） | `YoloV8n-1024-200-Best.pt`（14 类） | `imgsz=1920` | 同类 IoU 0.6 / 跨类 0.9 去重 | `backend/config/settings.py`、`backend/services/box_overlap.py` |
-| **B. backend 两级流水线** | `model.names` 为 22 类的那份 | 由 yaml 的 `tile`/`imgsz` 决定 | 几何规则 + 跨类去重 | `models/pcb_yolo/configs/pcb_inspect.yaml` |
+| **A. 旧 backend 单模型**（已删除） | `YoloV8n-1024-200-Best.pt`（14 类） | `imgsz=1920` | 同类 IoU 0.6 / 跨类 0.9 去重 | `backend/config/settings.py`、`backend/services/box_overlap.py` |
+| **B. backend 两级流水线**（当前默认） | `pcb_a.yaml` / `pcb_b.yaml`（22 类） | 由 yaml 的 `tile`/`imgsz` 决定 | 几何规则 + 跨类去重 | `models/pcb_yolo/configs/` |
 | **C. 离线脚本**（`pcb_api.py` / `eval_two_stage.py`） | `--model` / `--det` 指定 | `tile` + `imgsz` | 同 B | 命令行参数 |
 
 **B 和 C 用的是同一个 `pcb_api.PCBInspector`，所以参数可以逐项对齐；A 完全不是一套东西。**
@@ -23,11 +28,11 @@
 
 | 参数 | 值 | 出处 |
 |---|---|---|
-| 默认权重 | `YoloV8n-1024-200-Best.pt` | `backend/config/settings.py:96` |
-| 检测引擎 | `yolo`（整图单模型） | `settings.py:88`，可用 `PCB_DETECTOR_ENGINE` 切到 `pcb_yolo` |
-| `imgsz` | **1920** | `settings.py:102`、`backend/vision/detector.py:130` |
-| `conf` | **0.15** | `settings.py:103`、`detector.py:131` |
-| 两级配置路径 | `models/pcb_yolo/configs/pcb_inspect.yaml` | `settings.py:261-274` |
+| 默认引擎 | `pcb_yolo`（两级流水线） | `settings.py`，可用 `PCB_DETECTOR_ENGINE` 回退旧 `yolo` 分支 |
+| 默认配置 | `pcb_b.yaml`（B 组） | `settings.py` 的 `detector_pipeline_config_path` |
+| A 组配置 | `pcb_a.yaml`（外接摄像头） | `PCB_DETECTOR_PIPELINE_CONFIG_A` |
+| 路由器 | `pcb_inspect.yaml` 等价于 `pcb_b.yaml` | `models/pcb_yolo/configs/` |
+| 旧 `yolo` 分支 `imgsz` / `conf` | **1920** / **0.15** | `settings.py`、`backend/vision/detector.py` |
 | 去重：同类 | IoU ≥ **0.6** 只留最高分 | `backend/services/box_overlap.py:19` |
 | 去重：跨类 | IoU ≥ **0.9**（几乎只删完全重合） | `box_overlap.py:21` |
 | 重跑匹配 | IoU ≥ 0.5 视为同一元件 | `box_overlap.py:17` |
@@ -84,7 +89,7 @@ $env:PCB_DETECTOR_ENGINE; $env:PCB_DETECTOR_WEIGHTS; $env:PCB_DETECTOR_IMGSZ; $e
 ```powershell
 cd models\pcb_yolo
 python -c "import json; from pcb_api import load_inspector; i=load_inspector('configs/pcb_inspect.yaml'); print(json.dumps(i.cfg.__dict__, ensure_ascii=False, indent=2))"
-python -c "import torch; ck=torch.load(r'../checkpoint/YoloV8n-1024-200-Best.pt', map_location='cpu', weights_only=False); print('epoch',ck.get('epoch'),'date',ck.get('date'),'nc',len(ck.get('train_args',{}).get('names',{}) or {}))"
+python -c "import torch; ck=torch.load(r'../checkpoint/PcbB-Yolo26n-960-163-Best.pt', map_location='cpu', weights_only=False); print('epoch',ck.get('epoch'),'date',ck.get('date'),'nc',len(ck.get('train_args',{}).get('names',{}) or {}))"
 ```
 
 第二条同时给出**权重指纹**（epoch / 训练日期 / 类别数），比文件名可靠——
@@ -97,8 +102,8 @@ python -c "import torch; ck=torch.load(r'../checkpoint/YoloV8n-1024-200-Best.pt'
 ```powershell
 cd models\pcb_yolo
 python identify_run.py --image D:\e1_rectified.jpg --ref D:\his_result.json `
-  --weights ..\checkpoint\PcbYolo26n-640-189-Field-Best.pt ..\checkpoint\PcbYolo26n-640-156-Best.pt `
-  --tile 320 640 --imgsz 640 960 1920 --conf 0.10 0.15 0.30 --cross-iou 0.10 0.35
+  --weights ..\checkpoint\PcbA-Yolo26n-640-174-Best.pt ..\checkpoint\PcbB-Yolo26n-960-163-Best.pt `
+  --tile 0 320 640 --imgsz 640 960 1920 --conf 0.10 0.14 0.30 --cross-iou 0.10 0.20
 ```
 
 它把每个参数组合都真跑一遍，和他给的框做贪心 IoU(0.5) 匹配，按「命中率 − 多报率」排序：
@@ -147,10 +152,10 @@ python identify_run.py --image D:\e1_rectified.jpg --ref D:\his_result.json `
 
 | 问题 | 答案 |
 |---|---|
-| 他用的权重 | 若走 backend 默认：`checkpoint/YoloV8n-1024-200-Best.pt`（14 类）；若走两级：`configs/pcb_inspect.yaml` 里那份（22 类） |
-| tile | backend 单模型**没有切片**（SAHI 未接入，全图一次推理）；两级才有 `tile` |
-| conf | backend 默认 **0.15**；两级默认 `conf_class 0.30` / `conf_candidate 0.10` |
-| imgsz | backend 默认 **1920**；两级默认 640 |
+| 他用的权重 | 当前默认 B 组 `PcbB-Yolo26n-960-163`；外接摄像头走 A 组 `PcbA-Yolo26n-640-174` |
+| tile | A/B 两组都固定 `tile: 0`（整图推理） |
+| conf | 当前默认 `conf_candidate 0.14` / `conf_class 0.30` |
+| imgsz | B 组 **960**，A 组 **640** |
 | 他跑 e1 的输出 JSON | 拿到后按第 4 节反查即可精确定位；格式不限，三种都认 |
 
 要精确到"哪一个权重文件"，只有两条路：拿到他的 JSON 反查（第 4 节），或者拿到他的

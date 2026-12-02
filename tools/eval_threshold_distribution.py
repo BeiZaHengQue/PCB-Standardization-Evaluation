@@ -2,7 +2,7 @@
 
 用真实套件里的 confirmed 标注，在模板矫正图与对齐后的待测图上算归一化
 互相关分数；再用"板面上其他位置"的同尺寸窗口模拟错件，得到对照分布。
-类别标签来自当前默认权重（14 类）的推理结果，与真实框按 IoU 匹配。
+类别标签来自当前默认模型（B 组，正常环境）的推理结果，与真实框按 IoU 匹配。
 
 输出全局、按板（同板/跨板）、按类别的分布，用来决定
 ``region_category_pass_scores`` 该怎么配。
@@ -33,14 +33,16 @@ if str(ROOT) not in sys.path:
 
 from backend.vision.alignment import AlignOptions, align_to_reference  # noqa: E402
 from backend.vision.board import BoardOptions, extract_board  # noqa: E402
-from backend.vision.detector import DetectorError, YoloDetector  # noqa: E402
+from backend.vision.detector import DetectorAdapter, DetectorError  # noqa: E402
+from backend.vision.pcb_pipeline_detector import PcbPipelineDetector  # noqa: E402
 from backend.vision.region_evaluator import (  # noqa: E402
     RegionEvalOptions,
     evaluate_regions,
 )
 
 DATA_DIR = ROOT / "data"
-DEFAULT_WEIGHTS = ROOT / "models" / "checkpoint" / "YoloV8n-1024-200-Best.pt"
+# 类别标签用当前默认模型（B 组，正常环境）推理；旧的 14 类权重已删除。
+DEFAULT_CONFIG = ROOT / "models" / "pcb_yolo" / "configs" / "pcb_b.yaml"
 DETECTION_KINDS = {"detection_uploaded"}
 # 对齐内点比例达到稳定线，视为同一块板重拍；否则是跨板。
 SAME_BOARD_INLIER = 0.55
@@ -222,7 +224,7 @@ def suggested_threshold(
 def process_kit(
     kit_dir: Path,
     registry: dict[str, Any],
-    detector: YoloDetector,
+    detector: DetectorAdapter,
     options: RegionEvalOptions,
     *,
     sim_per_box: int,
@@ -466,7 +468,6 @@ def main() -> int:
     parser.add_argument("--kits", nargs="*", default=None, help="套件 id 前缀")
     parser.add_argument("--sim-per-box", type=int, default=3)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--imgsz", type=int, default=1920)
     parser.add_argument(
         "--out",
         type=Path,
@@ -475,9 +476,9 @@ def main() -> int:
     args = parser.parse_args()
 
     registry = load_json(DATA_DIR / "file_registry.json")
-    detector = YoloDetector(DEFAULT_WEIGHTS, imgsz=args.imgsz, conf=0.15)
+    detector = PcbPipelineDetector(DEFAULT_CONFIG)
     if not detector.available():
-        print("检测权重或 ultralytics 不可用，类别标签会全部是「未匹配」")
+        print("检测配置或 ultralytics 不可用，类别标签会全部是「未匹配」")
     options = RegionEvalOptions()
 
     kit_dirs = sorted(path for path in (DATA_DIR / "kits").iterdir() if path.is_dir())

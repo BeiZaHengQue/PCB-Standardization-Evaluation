@@ -27,6 +27,7 @@ from backend.schemas.image import (
     RestoreImageTrashData,
     StandardImageUploadData,
 )
+from backend.services.image_service import IMAGE_ORIGIN_CAMERA
 
 logger = logging.getLogger(__name__)
 
@@ -184,10 +185,12 @@ def import_standard_image_from_file(
 
     data, record = _read_registered_image(container, payload.file_id)
     filename = record.get("original_filename")
+    # 电脑摄像头入口：自动标注按来源走 A 组模型。
     result = container.image_service.upload_standard_image(
         str(kit_id),
         filename=filename if isinstance(filename, str) else None,
         data=data,
+        origin=IMAGE_ORIGIN_CAMERA,
     )
     _mark_capture_imported(container, record, str(result["image"]["id"]))
     if result["duplicate"]:
@@ -259,6 +262,7 @@ def import_detection_image_from_file(
         str(kit_id),
         filename=filename if isinstance(filename, str) else None,
         data=data,
+        origin=IMAGE_ORIGIN_CAMERA,
     )
     _mark_capture_imported(container, record, str(result["image"]["id"]))
     if result["duplicate"]:

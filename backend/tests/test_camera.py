@@ -761,6 +761,11 @@ def test_close_auto_imports_detection_capture(
         f"/api/v1/kits/{kit['id']}/images"
     ).json()["data"]
     assert [image["kind"] for image in images] == ["detection_uploaded"]
+    # 关会话自动导入的图也必须标成摄像头来源，自动标注才会走 A 组。
+    stored = capture_import_client.app.state.container.kit_store.list_images(
+        kit["id"]
+    )
+    assert [image["origin"] for image in stored] == ["camera"]
 
 
 def test_close_cleans_captures_already_imported(
@@ -807,6 +812,10 @@ def test_close_auto_imports_standard_capture(
     assert data["imported"] == 1
     detail = capture_import_client.get(f"/api/v1/kits/{kit['id']}").json()["data"]
     assert detail["standard_image"] is not None
+    stored = capture_import_client.app.state.container.kit_store.list_images(
+        kit["id"]
+    )
+    assert [image["origin"] for image in stored] == ["camera"]
 
 
 def test_idle_session_is_reaped_before_reopen(camera_client: TestClient) -> None:

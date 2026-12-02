@@ -1,33 +1,24 @@
-# PCB 元件识别 —— 默认推理配置
+# PCB 元件识别 —— 默认推理配置（等价于 pcb_b.yaml）
 # 用法: from pcb_api import load_inspector; insp = load_inspector("configs/pcb_inspect.yaml")
 # 相对路径以本文件所在目录（models/pcb_yolo）为基准。
+# 2026-12-02：A/B 两组上线，旧的 156 / 189-Field / Cls 权重已删除，
+# 本文件保留给同事脚本作默认入口，内容与 B 组（正常环境）一致。
 
-# 模型：权重统一放在 models/checkpoint/，走 Git LFS（见 models/README.md）
-# 默认用现场数据版：31 张图（15 张 640px 板 + 16 张现场照片）训练，适配 1000~2200px 的手机照片
-det_weights: ../checkpoint/PcbYolo26n-640-189-Field-Best.pt
-# 旧版权重（只适配 640px 图，保留备查）：../checkpoint/PcbYolo26n-640-156-Best.pt
-cls_weights: ../checkpoint/PcbClsYolo26n-224-60-Best.pt
-priors: rules_priors.json                               # L3 几何先验（补数据后重算）
-data_yaml: dataset/data.yaml                            # 类别 id 的权威来源
+det_weights: ../checkpoint/PcbB-Yolo26n-960-163-Best.pt
+cls_weights: ../checkpoint/PcbB-Cls-224-80-Best.pt
+priors: rules_b.json
+data_yaml: dataset_b/data.yaml
 
-# L1 切片候选：必须和图像分辨率匹配
-#   现场照片（短边 1000~2200px）→ 640
-#   原 640px 小图 → 320（想更细可 480）
-#   -1 = 按短边自适应（≤1200→640，>1200→320），与 backend 的覆盖规则一致
-tile: 640
-overlap: 0.25        # 防止元件被切在缝上
-imgsz: 640
-conf_candidate: 0.10 # 偏低，宁可多报
-
-# L2 分类
+tile: 0              # 整图推理；切片会让 B 组召回掉到 0.38~0.82
+overlap: 0.25
+imgsz: 960           # 与训练一致
+conf_candidate: 0.14 # 实测 0.14 时误报 17→10、召回不变
 cls_imgsz: 224
-conf_class: 0.30     # 低于此判 unknown（不输出）
-crop_pad: 0.15       # 裁框时留的上下文
-
-# L3 规则
+conf_class: 0.30
+crop_pad: 0.15
 apply_rules: true
-cross_iou: 0.10      # 跨类去重；密集板建议 0.15
+cross_iou: 0.20
 same_cls_iou: 0.55
+aspect_lo: 0.8
 min_side: 6
-
 device: "0"

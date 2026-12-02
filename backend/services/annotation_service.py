@@ -32,7 +32,11 @@ from backend.services.annotation_checks import (
     overlap_issue,
 )
 from backend.services.box_overlap import dedupe_boxes, match_boxes
-from backend.services.image_service import ImageService
+from backend.services.image_service import (
+    IMAGE_ORIGIN_CAMERA,
+    IMAGE_ORIGIN_UPLOAD,
+    ImageService,
+)
 from backend.services.kit_service import KitService
 from backend.services.model_result_service import ModelResultService
 from backend.storage.kit_store import KitStore
@@ -56,11 +60,17 @@ class AnnotationService:
         image_service: ImageService,
         detector: DetectorAdapter | None,
         model_result_service: ModelResultService | None = None,
+        *,
+        detector_alt: DetectorAdapter | None = None,
+        route_by_origin: bool = False,
     ) -> None:
         self.kit_service = kit_service
         self.kit_store = kit_store
         self.image_service = image_service
+        # 默认模型是 B 组（正常环境）；detector_alt 是 A 组（外接摄像头）。
         self.detector = detector
+        self.detector_alt = detector_alt
+        self.route_by_origin = route_by_origin
         self.model_result_service = model_result_service
 
     def list(
@@ -283,24 +293,32 @@ class AnnotationService:
 
         kit = self.kit_service.get(kit_id)
         self.kit_service.assert_editable(kit, action="修改标注")
-        if self.detector is None or not self.detector.available():
+
+        resolved_image_id = self._resolve_auto_image(kit, image_id)
+        origin = self._origin_for_image(kit, resolved_image_id)
+        detector = self._detector_for(origin)
+        if detector is None or not detector.available():
             raise AppError(
                 503,
                 MODEL_NOT_READY,
                 "检测模型不可用：请检查权重与推理依赖",
             )
 
-        resolved_image_id = self._resolve_auto_image(kit, image_id)
         image = self.image_service.load_image(resolved_image_id)
         height, width = image.shape[:2]
         if width <= 0 or height <= 0:
             raise AppError(422, VALIDATION_ERROR, "标注图片尺寸非法")
 
-        try:
-            boxes = self.detector.detect(image)
-        except DetectorError as exc:
-            logger.exception("自动标注推理失败 kit_id=%s", kit["id"])
-            raise AppError(500, INFERENCE_FAILED, str(exc)) from exc
+        boxes, detector = self._detect_with_fallback(
+            detector, image, kit["id"]
+        )
+        logger.info(
+            "自动标注选模型 kit_id=%s image_id=%s origin=%s detector=%s",
+            kit["id"],
+            resolved_image_id,
+            origin,
+            detector.name,
+        )
 
         timestamp = now_iso()
         detected: list[dict[str, Any]] = []
@@ -354,7 +372,7 @@ class AnnotationService:
                     resolved_image_id,
                     image,
                     detected,
-                    self.detector.name,
+                    detector.name,
                 )
             except Exception:
                 logger.exception(
@@ -365,7 +383,7 @@ class AnnotationService:
 
         result: dict[str, Any] = {
             "image_id": resolved_image_id,
-            "detector": self.detector.name,
+            "detector": detector.name,
             "created": len(created),
             "kept": len(kept),
             "replaced": replaced,
@@ -458,6 +476,73 @@ class AnnotationService:
                 # 旧检测器候选由本次结果替换
             # replace_existing_candidates=True：所有未确认候选都被替换
         return kept
+
+    def _origin_for_image(self, kit: dict[str, Any], image_id: str) -> str:
+        """本次自动标注图片的来源。
+
+        原图直接读 asset；矫正图（预处理/冻结模板产物）读记录里继承的
+        ``source_origin``；历史数据没有标记，一律按本地上传（走 B 组）。
+        """
+
+        asset = self.image_service.get_image_asset(kit["id"], image_id)
+        if asset is not None:
+            return str(asset.get("origin") or IMAGE_ORIGIN_UPLOAD)
+        for record in (
+            kit.get("standard_preparation") or {},
+            kit.get("standard_template") or {},
+        ):
+            if record.get("rectified_image_id") == image_id:
+                return str(record.get("source_origin") or IMAGE_ORIGIN_UPLOAD)
+        return IMAGE_ORIGIN_UPLOAD
+
+    def _detector_for(self, origin: str) -> DetectorAdapter | None:
+        """按来源选模型；A 组缺失或不可用时回退默认 B 组。"""
+
+        if (
+            self.route_by_origin
+            and origin == IMAGE_ORIGIN_CAMERA
+            and self.detector_alt is not None
+        ):
+            if self.detector_alt.available():
+                return self.detector_alt
+            logger.warning(
+                "A 组模型不可用（%s），回退 B 组",
+                getattr(self.detector_alt, "config_path", "unknown"),
+            )
+        return self.detector
+
+    def _detect_with_fallback(
+        self,
+        detector: DetectorAdapter,
+        image: Any,
+        kit_id: str,
+    ) -> tuple[list[Any], DetectorAdapter]:
+        """推理；A 组推理失败时回退 B 组重试一次，返回实际使用的模型。"""
+
+        try:
+            return detector.detect(image), detector
+        except DetectorError as exc:
+            if (
+                detector is not self.detector
+                and self.detector is not None
+                and self.detector.available()
+            ):
+                logger.warning(
+                    "A 组推理失败，回退 B 组重试 kit_id=%s reason=%s",
+                    kit_id,
+                    exc,
+                )
+                try:
+                    return self.detector.detect(image), self.detector
+                except DetectorError as fallback_exc:
+                    logger.exception(
+                        "自动标注推理失败（回退 B 后仍失败）kit_id=%s", kit_id
+                    )
+                    raise AppError(
+                        500, INFERENCE_FAILED, str(fallback_exc)
+                    ) from fallback_exc
+            logger.exception("自动标注推理失败 kit_id=%s", kit_id)
+            raise AppError(500, INFERENCE_FAILED, str(exc)) from exc
 
     def _resolve_auto_image(
         self, kit: dict[str, Any], image_id: str | None

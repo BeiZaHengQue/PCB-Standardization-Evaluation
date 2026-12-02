@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.metadata
 import importlib.util
 import platform
+from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
@@ -54,7 +55,10 @@ class StubCameraService:
 
 def test_capabilities_report_real_environment(settings: Settings) -> None:
     backend = FakeCameraBackend([CameraDeviceInfo(0, "Fake Camera", True, "fake")])
-    app = create_app(settings, camera_backend=backend)
+    # 这组断言针对旧 yolo 单模型分支；默认引擎已切到 pcb_yolo。
+    app = create_app(
+        replace(settings, detector_engine="yolo"), camera_backend=backend
+    )
 
     with TestClient(app) as client:
         response = client.get("/api/v1/system/capabilities")
@@ -122,7 +126,9 @@ def test_detector_weights_with_dependency_are_available(
     models_dir.mkdir()
     (models_dir / "detector.onnx").write_bytes(b"not-a-real-model")
 
-    service = CapabilitiesService(settings, StubCameraService())
+    service = CapabilitiesService(
+        replace(settings, detector_engine="yolo"), StubCameraService()
+    )
     detector = service.get_capabilities()["detector"]
 
     assert detector["status"] == "available"
@@ -142,7 +148,7 @@ def test_detector_ignores_git_lfs_pointer(settings: Settings) -> None:
     )
 
     detector = CapabilitiesService(
-        settings, StubCameraService()
+        replace(settings, detector_engine="yolo"), StubCameraService()
     ).get_capabilities()["detector"]
 
     assert detector["status"] == "not_ready"
@@ -155,7 +161,7 @@ def test_detector_finds_weights_in_checkpoint_subdirectory(settings: Settings) -
     (checkpoint / "detector.pt").write_bytes(b"not-a-real-model")
 
     detector = CapabilitiesService(
-        settings, StubCameraService()
+        replace(settings, detector_engine="yolo"), StubCameraService()
     ).get_capabilities()["detector"]
 
     assert detector["status"] == "available"
@@ -180,7 +186,9 @@ def test_detector_reports_missing_dependency(
         "backend.services.capabilities_service.importlib.util.find_spec",
         fake_find_spec,
     )
-    service = CapabilitiesService(settings, StubCameraService())
+    service = CapabilitiesService(
+        replace(settings, detector_engine="yolo"), StubCameraService()
+    )
     detector = service.get_capabilities()["detector"]
 
     assert detector["status"] == "not_ready"
